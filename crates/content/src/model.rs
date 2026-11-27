@@ -714,6 +714,9 @@ pub struct Settings {
     pub level_padding: f64,
     /// the highest level a map can use
     pub max_level: u8,
+    /// the lowest level a map's ground can be at (below 0: the ocean floor); a cell can also
+    /// be the Abyss (`ABYSS`), which has no floor at all
+    pub min_level: Level,
     /// how what's toon looks (props and creatures say whether they are)
     #[serde(skip_serializing_if = "is_default")]
     pub toon: Toon,
@@ -740,7 +743,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { id: "world".into(), character_height: 1.5, level_padding: 0.5, max_level: 9, toon: Toon::default(), start: Start::default(), wind: Wind::default(), light: Radiance::default(), lifeforce: 100, lifeforce_ko_cap: 20, bag: BagSettings::default() }
+        Settings { id: "world".into(), character_height: 1.5, level_padding: 0.5, max_level: 9, min_level: -20, toon: Toon::default(), start: Start::default(), wind: Wind::default(), light: Radiance::default(), lifeforce: 100, lifeforce_ko_cap: 20, bag: BagSettings::default() }
     }
 }
 
@@ -972,6 +975,11 @@ impl Settings {
     /// A building's floor's height, in cells: a character's and some room above it.
     pub fn floor_height(&self) -> f64 {
         self.character_height + self.level_padding
+    }
+
+    /// A level a cell can be at: `min_level` to `max_level`, or the Abyss.
+    pub fn cell_level_ok(&self, level: Level) -> bool {
+        level == ABYSS || (self.min_level as i32..=self.max_level as i32).contains(&(level as i32))
     }
 }
 
@@ -1813,7 +1821,7 @@ pub struct Placed {
     pub prop: String,
     /// the centre of its footprint's cells, in cells from the map's north-west corner
     pub at: [f64; 2],
-    pub level: u8,
+    pub level: Level,
     /// degrees around the vertical axis
     #[serde(skip_serializing_if = "is_default")]
     pub turn: f64,
@@ -1934,7 +1942,7 @@ pub struct Map {
     pub legend: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub terrain: Vec<String>,
-    /// the level of each cell's ground: 0-9, then a-z
+    /// the level of each cell's ground: 0-9, then a-z; below 0 and the Abyss: see `level_char`
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub levels: Vec<String>,
     /// the tree area each cell belongs to (its `mark`), '.' for none
@@ -1989,7 +1997,7 @@ pub struct Actor {
     /// "prop:<id>"
     pub look: String,
     pub at: [i32; 2],
-    pub level: u8,
+    pub level: Level,
     pub facing: f64,
     /// "still", "wander" (within `area`, idling between strolls) or "path" (`path`'s cells
     /// one after the other, round and round)
@@ -2074,7 +2082,8 @@ pub const ROWS_MAX: u16 = 256;
 /// One square of a chunked map's cells (`data/maps/<map>/<cx>_<cz>.json`): rows of
 /// numbers, north first, as many as the square has within the map. `terrain` indexes the
 /// map's `terrains`; `areas` and `zones` are 0 for none, else 1 + the index in the map's
-/// `tree_areas` / `zones`. A square with no file is blank: the first terrain, level 0,
+/// `tree_areas` / `zones`; `levels` are the cells' levels as numbers (below 0 the ocean
+/// floor, -128 the Abyss). A square with no file is blank: the first terrain, level 0,
 /// nothing on it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -2083,7 +2092,7 @@ pub struct Chunk {
     /// which square, in chunks: x, z
     pub chunk: [i32; 2],
     pub terrain: Vec<Vec<u16>>,
-    pub levels: Vec<Vec<u8>>,
+    pub levels: Vec<Vec<Level>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub areas: Vec<Vec<u8>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -2118,7 +2127,7 @@ impl Chunk {
 pub struct Cells {
     pub terrains: Vec<String>,
     pub terrain: Vec<u16>,
-    pub level: Vec<u8>,
+    pub level: Vec<Level>,
     pub area: Vec<u8>,
     pub zone: Vec<u8>,
 }
@@ -2179,18 +2188,18 @@ impl Map {
                     out.terrain[z * w + x] = ids.get(&c).copied().unwrap_or(0);
                 }
             }
-            let rows = |rows: &[String], grid: &mut [u8], f: &dyn Fn(char) -> u8| {
+            fn rows<T>(rows: &[String], grid: &mut [T], (w, h): (usize, usize), f: &dyn Fn(char) -> T) {
                 for (z, row) in rows.iter().take(h).enumerate() {
                     for (x, c) in row.chars().take(w).enumerate() {
                         grid[z * w + x] = f(c);
                     }
                 }
-            };
-            rows(&self.levels, &mut out.level, &|c| char_level(c).unwrap_or(0));
+            }
+            rows(&self.levels, &mut out.level, (w, h), &|c| char_level(c).unwrap_or(0));
             let marks: BTreeMap<char, u8> = self.tree_areas.iter().enumerate().filter_map(|(i, a)| a.mark.chars().next().map(|c| (c, i as u8 + 1))).collect();
-            rows(&self.areas, &mut out.area, &|c| marks.get(&c).copied().unwrap_or(0));
+            rows(&self.areas, &mut out.area, (w, h), &|c| marks.get(&c).copied().unwrap_or(0));
             let zmarks: BTreeMap<char, u8> = self.zones.iter().enumerate().filter_map(|(i, z)| z.mark.chars().next().map(|c| (c, i as u8 + 1))).collect();
-            rows(&self.zone_cells, &mut out.zone, &|c| zmarks.get(&c).copied().unwrap_or(0));
+            rows(&self.zone_cells, &mut out.zone, (w, h), &|c| zmarks.get(&c).copied().unwrap_or(0));
         }
         if out.terrains.is_empty() {
             out.terrains.push("grass".into());
@@ -2309,7 +2318,7 @@ pub struct Seam {
 }
 
 /// A map's size (cells) and its cells' levels, for the seams.
-pub type Levels = (u16, u16, Vec<u8>);
+pub type Levels = (u16, u16, Vec<Level>);
 
 impl World {
     pub fn piece_of(&self, map: &str) -> Option<&Piece> {
@@ -2351,7 +2360,7 @@ impl World {
     /// a map it can't give is left out).
     pub fn seams(&self, levels: &dyn Fn(&str) -> Option<Levels>) -> Vec<Seam> {
         let known: Vec<(&Piece, Levels)> = self.pieces.iter().filter_map(|r| levels(&r.map).map(|l| (r, l))).collect();
-        let at = |l: &[u8], i: i32| l.get(i.max(0) as usize).copied().unwrap_or(0);
+        let at = |l: &[Level], i: i32| l.get(i.max(0) as usize).copied().unwrap_or(0);
         let mut out = vec![];
         for (a, (aw, ah, al)) in &known {
             for (b, (bw, bh, bl)) in &known {
@@ -2391,7 +2400,7 @@ mod tests {
         m.legend.insert("g".into(), "grass".into());
         m.legend.insert("s".into(), "sand".into());
         m.terrain = (0..20).map(|z| (0..70).map(|x| if (x + z) % 7 == 0 { 's' } else { 'g' }).collect()).collect();
-        m.levels = (0..20).map(|z| (0..70).map(|x| level_char(((x / 10 + z / 5) % 4) as u8)).collect()).collect();
+        m.levels = (0..20).map(|z| (0..70).map(|x| level_char(((x / 10 + z / 5) % 4) as Level)).collect()).collect();
         m.tree_areas.push(TreeArea { mark: "a".into(), ..Default::default() });
         m.areas = (0..20).map(|_| (0..70).map(|x| if x < 3 { 'a' } else { '.' }).collect()).collect();
         let cells = m.cells(&[]);
@@ -2409,6 +2418,52 @@ mod tests {
         assert!(blank.with_chunks(&blank.cells(&[])).1.is_empty(), "blank squares have no file");
         assert_eq!(Chunk::parse_name("3_1.json"), Some((3, 1)));
         assert_eq!(Chunk::parse_name("3-1.json"), None);
+    }
+
+    #[test]
+    fn levels_below_0_and_the_abyss_have_their_characters() {
+        // 0-9 then a-z as ever, uppercase read as lowercase
+        assert_eq!((0..36).map(level_char).collect::<String>(), "0123456789abcdefghijklmnopqrstuvwxyz");
+        assert_eq!((char_level('7'), char_level('c'), char_level('C')), (Some(7), Some(12), Some(12)));
+        // below 0 and the Abyss: each its own character, none a level or a "none" mark already
+        let below: String = (-20..0).rev().map(level_char).collect();
+        assert_eq!(below, "!#$%&()*+,-/:;<=>?@[");
+        assert_eq!(level_char(ABYSS), '~');
+        for l in (-20..36).chain([ABYSS]) {
+            assert_eq!(char_level(level_char(l)), Some(l), "level {l}");
+        }
+        assert!(below.chars().chain(['~']).all(|c| c != '.' && c.to_digit(36).is_none()));
+        assert_eq!((char_level('.'), char_level('"'), char_level(' ')), (None, None, None));
+        // past what a character can say: 0, as before
+        assert_eq!((level_char(-21), level_char(36)), ('0', '0'));
+    }
+
+    #[test]
+    fn levels_below_0_and_the_abyss_round_trip_in_rows_and_chunks() {
+        let mut m = Map { id: "deep".into(), width: 5, height: 2, ..Default::default() };
+        m.legend.insert("g".into(), "grass".into());
+        m.terrain = vec!["ggggg".into(), "ggggg".into()];
+        let levels: Vec<Level> = vec![-20, -1, 0, 9, ABYSS, ABYSS, -3, 1, 0, -20];
+        let cells = Cells { terrains: vec!["grass".into()], terrain: vec![0; 10], level: levels.clone(), area: vec![0; 10], zone: vec![0; 10] };
+        // rows: the characters, read back to the same cells, written the same again
+        let rows = m.with_rows(&cells);
+        assert_eq!(rows.levels, ["[!09~", "~$10["]);
+        assert_eq!(rows.cells(&[]).level, levels);
+        let text = crate::to_text(&rows);
+        let back: Map = serde_json::from_str(&text).unwrap();
+        assert_eq!(crate::to_text(&back.with_rows(&back.cells(&[]))), text);
+        // chunks: the numbers, -128 for the Abyss
+        let (header, chunks) = m.with_chunks(&cells);
+        assert_eq!(chunks.len(), 1);
+        assert_eq!(chunks[0].levels, [vec![-20, -1, 0, 9, ABYSS], vec![ABYSS, -3, 1, 0, -20]]);
+        let text = crate::to_text(&chunks[0]);
+        assert!(text.contains("[-20, -1, 0, 9, -128]"), "{text}");
+        let back: Chunk = serde_json::from_str(&text).unwrap();
+        assert_eq!(header.cells(std::slice::from_ref(&back)).level, levels);
+        assert_eq!(crate::to_text(&header.with_chunks(&header.cells(&[back])).1[0]), text);
+        // a square of the ocean floor alone isn't blank: it keeps its file
+        let floor = Cells { level: vec![-1; 10], ..cells.clone() };
+        assert_eq!(m.with_chunks(&floor).1.len(), 1);
     }
 
     #[test]
@@ -2503,11 +2558,39 @@ pub struct Spawns {
     pub zones: BTreeMap<String, BTreeMap<String, Vec<(String, u8)>>>,
 }
 
-/// A level as a map character: 0-9, then a-z.
-pub fn level_char(level: u8) -> char {
+/// A cell's level (one step of elevation): 0 up to the world's `max_level`, below 0 down to
+/// its `min_level` (the ocean floor), or `ABYSS`.
+pub type Level = i8;
+
+/// The Abyss: a cell with no floor at all, never reachable by walking (kept for quests and
+/// zones to come). Its number in chunk files.
+pub const ABYSS: Level = i8::MIN;
+
+/// The row characters of levels -1, -2, ... -20, in that order (none needs escaping in JSON,
+/// none is a level, an area's or a zone's "none" mark already).
+const NEGATIVE: &str = "!#$%&()*+,-/:;<=>?@[";
+
+/// The Abyss's row character.
+const ABYSS_CHAR: char = '~';
+
+/// A level as a map character: 0-9, then a-z; -1 to -20 as `NEGATIVE`'s characters, the
+/// Abyss as '~'.
+pub fn level_char(level: Level) -> char {
+    if level == ABYSS {
+        return ABYSS_CHAR;
+    }
+    if level < 0 {
+        return NEGATIVE.chars().nth((-(level as i32) - 1) as usize).unwrap_or('0');
+    }
     std::char::from_digit(level as u32, 36).unwrap_or('0')
 }
 
-pub fn char_level(c: char) -> Option<u8> {
-    c.to_digit(36).map(|d| d as u8)
+pub fn char_level(c: char) -> Option<Level> {
+    if c == ABYSS_CHAR {
+        return Some(ABYSS);
+    }
+    if let Some(i) = NEGATIVE.chars().position(|n| n == c) {
+        return Some(-(i as Level) - 1);
+    }
+    c.to_digit(36).map(|d| d as Level)
 }

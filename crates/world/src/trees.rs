@@ -287,7 +287,8 @@ impl Wood {
                 return None;
             }
         }
-        let level = map.level_at(p[0].floor() as i32, p[1].floor() as i32).unwrap_or(0);
+        // (none on the Abyss: no ground to stand on)
+        let level = map.ground_at(p[0].floor() as i32, p[1].floor() as i32)?;
         let scale = plan.lo + (plan.hi - plan.lo) * dice.next();
         Some(Stand { order, p, r: plan.radius[kind], kind, y: map.ground_y(p[0], p[1], level, level_height), scale, turn: dice.next() * 360.0 })
     }
@@ -423,7 +424,7 @@ impl Wood {
             for j in j0.max(0)..=j1.min(self.h - 1) {
                 for i in i0.max(0)..=i1.min(self.w - 1) {
                     for s in self.bins[(j * self.w + i) as usize].iter_mut().filter(|s| foot(s.p) == (x, z)) {
-                        let y = map.ground_y(s.p[0], s.p[1], map.level_at(x, z).unwrap_or(0), level_height);
+                        let y = map.ground_y(s.p[0], s.p[1], map.ground_at(x, z).unwrap_or(0), level_height);
                         if y.to_bits() != s.y.to_bits() {
                             s.y = y;
                             moved.push((x, z));
@@ -475,7 +476,7 @@ pub struct Woods {
     size: (usize, usize),
     level_height: f32,
     area: Vec<u8>,
-    level: Vec<u8>,
+    level: Vec<content::Level>,
     ramps: Vec<Ramp>,
     /// how many cells hold each mark (an area's, or one an area gone left)
     marks: Vec<usize>,
@@ -508,6 +509,8 @@ impl Woods {
         let areas = map.tree_areas.len().max(self.woods.len());
         let (mut came, mut left) = (vec![vec![]; areas], vec![vec![]; areas]);
         let mut ground = vec![];
+        // (those that became the Abyss or ground again: their trees go, or come, as it allows)
+        let mut holes = vec![];
         for z in 0..map.height {
             let row = z * w..(z + 1) * w;
             if !same(&self.area[row.clone()], &map.area[row.clone()]) {
@@ -528,6 +531,7 @@ impl Woods {
             }
             if !same(&self.level[row.clone()], &map.level[row.clone()]) {
                 ground.extend(self.level[row.clone()].iter().zip(&map.level[row.clone()]).enumerate().filter(|(_, (a, b))| a != b).map(|(x, _)| (x as i32, z as i32)));
+                holes.extend(self.level[row.clone()].iter().zip(&map.level[row.clone()]).enumerate().filter(|(_, (&a, &b))| (a == content::ABYSS) != (b == content::ABYSS)).map(|(x, _)| (x as i32, z as i32)));
                 self.level[row.clone()].copy_from_slice(&map.level[row]);
             }
         }
@@ -558,6 +562,9 @@ impl Woods {
         if !ground.is_empty() {
             for wood in &mut self.woods {
                 wood.lift(map, level_height, &ground, &mut moved);
+                if !holes.is_empty() && !wood.bins.is_empty() {
+                    wood.replace(map, level_height, &holes, &mut moved);
+                }
             }
         }
         Some(moved)
@@ -617,6 +624,36 @@ mod tests {
         content.props.put(Prop { id: "oak".into(), category: "tree".into(), footprint: [1, 1], height: 10.0, parts: vec![sphere(6.4, [0.0, 3.4, 0.0]), sphere(3.8, [-1.1, 5.4, -0.8])], ..Default::default() }, Space::Content);
         content.props.put(Prop { id: "bush".into(), category: "flora".into(), footprint: [1, 1], height: 0.8, parts: vec![sphere(1.0, [0.0, 0.0, 0.0])], ..Default::default() }, Space::Content);
         content
+    }
+
+    /// A tree area over the Abyss: no tree stands on it, placed at first or again after it's
+    /// painted; the others stand on their ground below 0.
+    #[test]
+    fn no_tree_stands_on_the_abyss() {
+        let content = woods();
+        let mut m = WorldMap::new("t", "Test", 30, 30, "grass");
+        m.level.fill(-3);
+        area(&mut m, &["oak", "bush"]);
+        let on_abyss = |m: &WorldMap, t: &Tree| m.level_at(t.pos[0].floor() as i32, t.pos[2].floor() as i32) == Some(content::ABYSS);
+        let mut woods = Woods::new(&m, &content, 2.0);
+        assert!(woods.trees().iter().all(|t| (t.pos[1] + 6.0).abs() < 1e-4), "on -3");
+        // a hole in the middle of the woods, and its edge
+        for z in 8..20 {
+            for x in 2..20 {
+                m.level[z * 30 + x] = content::ABYSS;
+            }
+        }
+        woods.update(&m, &content, 2.0);
+        let after = woods.trees();
+        assert!(!after.is_empty() && !after.iter().any(|t| on_abyss(&m, t)), "after painting");
+        let fresh = trees(&m, &content, 2.0);
+        assert!(!fresh.is_empty() && !fresh.iter().any(|t| on_abyss(&m, t)) && fresh.iter().all(|t| (t.pos[1] + 6.0).abs() < 1e-4), "placed at first");
+        // ground again: trees on it once more, as many as before
+        m.level.fill(-3);
+        woods.update(&m, &content, 2.0);
+        let back = woods.trees();
+        assert!(back.iter().any(|t| (2.0..20.0).contains(&t.pos[0]) && (8.0..20.0).contains(&t.pos[2])), "none back where the hole was");
+        assert_eq!(back.len(), Woods::new(&m, &content, 2.0).trees().len());
     }
 
     #[test]
@@ -746,7 +783,8 @@ mod tests {
             let pick = |t: f32| ((t * area.trees.len() as f32) as usize).min(area.trees.len() - 1);
             let mut put = |bins: &mut Bins, p: [f32; 2], kind: usize, dice: &mut Dice| {
                 bins.add(p, radius[kind]);
-                let level = map.level_at(p[0].floor() as i32, p[1].floor() as i32).unwrap_or(0);
+                // (none on the Abyss: no ground to stand on)
+                let Some(level) = map.ground_at(p[0].floor() as i32, p[1].floor() as i32) else { return };
                 let scale = lo + (hi - lo) * dice.next();
                 out.push(Tree { prop: area.trees[kind].clone(), pos: [p[0], map.ground_y(p[0], p[1], level, level_height), p[1]], scale, turn: dice.next() * 360.0 });
             };
@@ -808,7 +846,7 @@ mod tests {
     }
 
     /// Paints a square of cells to a level.
-    fn raise(m: &mut WorldMap, (cx, cz): (i32, i32), r: i32, level: u8) {
+    fn raise(m: &mut WorldMap, (cx, cz): (i32, i32), r: i32, level: content::Level) {
         for z in cz - r..=cz + r {
             for x in cx - r..=cx + r {
                 if let Some(i) = m.index(x, z) {
@@ -836,7 +874,7 @@ mod tests {
         for _ in 0..6 {
             let c = (rng.below(70), rng.below(60));
             let r = 1 + rng.below(6);
-            raise(&mut m, c, r, 1 + (r % 3) as u8);
+            raise(&mut m, c, r, 1 + (r % 3) as content::Level);
         }
         m.ramps.push(Ramp { at: [30, 20], size: [6, 1], up: "n".into(), ..Default::default() });
         m
@@ -887,7 +925,7 @@ mod tests {
                     // a level painted
                     6 => {
                         let c = (rng.below(70), rng.below(60));
-                        let (r, level) = (rng.below(3), rng.below(3) as u8);
+                        let (r, level) = (rng.below(3), rng.below(3) as content::Level);
                         raise(&mut m, c, r, level);
                     }
                     // a new area, painted

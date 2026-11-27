@@ -185,9 +185,12 @@ mod tests {
             let t = ((p - a).dot(ab) / ab.length_squared()).clamp(0.0, 1.0);
             (a + ab * t - p).length() < 2e-3
         };
+        // (the skirt's foot round the map is open: 0.6 under the lowest ground, or under 0)
+        let lowest = map.level.iter().copied().filter(|&l| l != content::ABYSS).min().unwrap_or(0).min(0);
+        let skirt = lowest as f32 * level_height - 0.6;
         let mut out = vec![];
         for (i, &(a, b)) in open.iter().enumerate() {
-            if a.y <= -0.6 + 1e-3 && b.y <= -0.6 + 1e-3 {
+            if a.y <= skirt + 1e-3 && b.y <= skirt + 1e-3 {
                 continue;
             }
             for s in [0.1, 0.3, 0.5, 0.7, 0.9] {
@@ -380,7 +383,7 @@ mod tests {
         let mut map = crate::WorldMap::new("seams", "Seams", rows[0].len(), rows.len(), "grass");
         for (z, row) in rows.iter().enumerate() {
             for (x, l) in row.bytes().enumerate() {
-                map.level[z * rows[0].len() + x] = l - b'0';
+                map.level[z * rows[0].len() + x] = (l - b'0') as content::Level;
             }
         }
         map.ramps = ramps;
@@ -438,6 +441,36 @@ mod tests {
         }
         map.ramps.push(Ramp { at: [3, 3], size: [2, 1], up: "n".into(), rough: 0.5, seed: 3 });
         map
+    }
+
+    /// A ramp from -1 up to 0: allowed, walked up and down, its ground a level under the same
+    /// ramp's from 0 to 1, and no seam open round it.
+    #[test]
+    fn a_ramp_from_below_0_up_to_0() {
+        let mut map = hill();
+        for l in &mut map.level {
+            *l -= 1;
+        }
+        let r = map.ramps[0].clone();
+        assert!(r.problems(&|x, z| map.level_at(x, z), -20).is_empty(), "{:?}", r.problems(&|x, z| map.level_at(x, z), -20));
+        assert_eq!(Ramp::rising(r.at, r.size, (0.0, 1.0), &|x, z| map.level_at(x, z), -20).as_deref(), Ok("n"));
+        let path = [(3, 5), (3, 4), (3, 3), (3, 2)];
+        for w in path.windows(2) {
+            assert!(map.ground_steps(w[0], w[1]) && map.ground_steps(w[1], w[0]), "{:?}", w);
+        }
+        assert!(!map.ground_steps((3, 3), (2, 3)) && !map.ground_steps((2, 3), (2, 4)));
+        let up = hill();
+        for (px, pz) in [(3.5, 4.0 - 1e-4), (3.5, 3.5), (4.2, 3.2), (3.5, 3.0 + 1e-4)] {
+            assert!((map.ground_y(px, pz, 0, 2.0) - (up.ground_y(px, pz, 1, 2.0) - 2.0)).abs() < 1e-4, "at {px}, {pz}");
+        }
+        assert!((map.ground_y(3.5, 4.0 - 1e-4, 0, 2.0) + 2.0).abs() < 1e-2 && map.ground_y(3.5, 3.0 + 1e-4, 0, 2.0).abs() < 1e-2);
+        assert!(open_seams(&map, 2.0).is_empty(), "{:?}", open_seams(&map, 2.0));
+        // the Abyss beside the ramp's foot and in the lowland: its faces close round it
+        for c in [(5, 4), (7, 7), (6, 7)] {
+            let i = map.index(c.0, c.1).unwrap();
+            map.level[i] = content::ABYSS;
+        }
+        assert!(open_seams(&map, 2.0).is_empty(), "{:?}", open_seams(&map, 2.0));
     }
 
     #[test]
@@ -519,7 +552,7 @@ mod tests {
     }
 
     /// Placed on a ramp's centre, on its level.
-    fn on(r: &Ramp, id: &str, level: u8) -> content::Placed {
+    fn on(r: &Ramp, id: &str, level: content::Level) -> content::Placed {
         content::Placed { prop: id.into(), at: [r.at[0] as f64 + r.size[0] as f64 / 2.0, r.at[1] as f64 + r.size[1] as f64 / 2.0], level, ..Default::default() }
     }
 
@@ -540,7 +573,7 @@ mod tests {
         ];
         let content = with(&[slide("stretch")]);
         for r in &ramps {
-            assert!(r.problems(&|x, z| map.level_at(x, z)).is_empty(), "{r:?}");
+            assert!(r.problems(&|x, z| map.level_at(x, z), 0).is_empty(), "{r:?}");
             let mut m = map.clone();
             m.ramps = vec![r.clone()];
             m.props = vec![on(r, "slide", 1)];

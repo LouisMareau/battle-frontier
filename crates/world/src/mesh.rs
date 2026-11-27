@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::f32::consts::TAU;
 
-use content::{Content, Part, Prop};
+use content::{Content, Level, Part, Prop};
 use glam::{Mat3, Mat4, Vec3};
 
 use crate::trees::{trees, Tree};
@@ -534,10 +534,10 @@ pub(crate) fn hash(x: i32, z: i32, k: i32) -> f32 {
 }
 
 /// The cells past a map's edge, from the maps next to it in the world, in the map's own
-/// coordinates: a cell's level, and its terrain (its index in the content's terrains, as
-/// the palette has them); none where no map is.
+/// coordinates: a cell's level (the Abyss too: it's drawn as no ground), and its terrain (its
+/// index in the content's terrains, as the palette has them); none where no map is.
 pub trait Beyond {
-    fn level(&self, x: i32, z: i32) -> Option<u8>;
+    fn level(&self, x: i32, z: i32) -> Option<Level>;
     fn terrain(&self, x: i32, z: i32) -> Option<u8>;
 }
 
@@ -545,7 +545,7 @@ pub trait Beyond {
 pub struct Alone;
 
 impl Beyond for Alone {
-    fn level(&self, _: i32, _: i32) -> Option<u8> {
+    fn level(&self, _: i32, _: i32) -> Option<Level> {
         None
     }
 
@@ -562,7 +562,8 @@ pub fn terrain_index(content: &Content, id: &str) -> u8 {
 
 /// The cells' texture (what changes when terrain is painted): (width + 2) x (height + 2)
 /// texels, a ring of the cells around the map first (the maps' next to it, else its own
-/// edge's again): the terrain's column in the palette, the level, 0, 255.
+/// edge's again): the terrain's column in the palette, the level (as a byte, two's complement:
+/// -1 is 255, the Abyss 128; the shader reads it back signed), 0, 255.
 pub fn cells_texture(map: &WorldMap, content: &Content, beyond: &dyn Beyond) -> Vec<u8> {
     let columns: Vec<u8> = map.terrains.iter().map(|id| terrain_index(content, id)).collect();
     let (w, h) = (map.width as i32, map.height as i32);
@@ -583,12 +584,12 @@ fn texel(map: &WorldMap, columns: &[u8], beyond: &dyn Beyond, x: i32, z: i32) ->
     let (w, h) = (map.width as i32, map.height as i32);
     let own = |x: i32, z: i32| {
         let i = map.index(x.clamp(0, w - 1), z.clamp(0, h - 1)).unwrap_or(0);
-        (columns.get(map.terrain[i] as usize).copied().unwrap_or(255), map.level[i])
+        (columns.get(map.terrain[i] as usize).copied().unwrap_or(255), map.level[i] as u8)
     };
     match map.index(x, z) {
         Some(_) => own(x, z),
         None => match (beyond.terrain(x, z), beyond.level(x, z)) {
-            (Some(t), Some(l)) => (t, l),
+            (Some(t), Some(l)) => (t, l as u8),
             _ => own(x, z),
         },
     }
@@ -720,8 +721,29 @@ fn in_region(region: [i32; 4], x: i32, z: i32) -> bool {
 /// ground below rising into it) and its outer corners (cut off down its height).
 pub const CHAMFER: f32 = 0.22;
 
-/// Where the faces around the map go down to.
+/// Where the faces around the map go down to (on a map with ground under 0: this far under
+/// its lowest ground, all round, so the map's outline has no notch).
 const SKIRT: f32 = -0.6;
+
+/// How many levels the faces round the Abyss go down under the map's lowest ground (or 0):
+/// it has no floor, they go on past what one sees.
+pub const ABYSS_DEPTH: f32 = 4.0;
+
+/// Where a face going down into a hole stops, `bottom` the height of the map's lowest ground
+/// (0 when none is under 0): at the map's edge, the skirt's foot; into the Abyss,
+/// `ABYSS_DEPTH` levels further down. The same for every face, so they meet.
+fn hole_foot(abyss: bool, bottom: f32, level_height: f32) -> f32 {
+    if abyss {
+        bottom - ABYSS_DEPTH * level_height
+    } else {
+        bottom + SKIRT
+    }
+}
+
+/// The height of a map's lowest ground, or 0 when none is under 0 (`hole_foot`).
+fn bottom(map: &WorldMap, level_height: f32) -> f32 {
+    map.level.iter().copied().filter(|&l| l != content::ABYSS).min().unwrap_or(0).min(0) as f32 * level_height
+}
 
 /// The cells across a cell's sides (north, south, west, east).
 const SIDES: [(i32, i32); 4] = [(0, -1), (0, 1), (-1, 0), (1, 0)];
@@ -746,7 +768,7 @@ struct Edges {
 }
 
 impl Edges {
-    fn of(level: &dyn Fn(i32, i32) -> Option<u8>, flat: &dyn Fn(i32, i32) -> bool, x: i32, z: i32) -> Edges {
+    fn of(level: &dyn Fn(i32, i32) -> Option<Level>, flat: &dyn Fn(i32, i32) -> bool, x: i32, z: i32) -> Edges {
         let own = level(x, z).unwrap_or(0);
         let at = |(dx, dz): (i32, i32)| level(x + dx, z + dz);
         let low = SIDES.map(|d| at(d).map(|l| l < own).unwrap_or(true));
@@ -1382,7 +1404,8 @@ pub fn ground_region_all(map: &WorldMap, content: &Content, level_height: f32, r
     let mut cliffs = Mesh::default();
     let mut grass = Mesh::default();
     let c = CHAMFER;
-    let level = |x: i32, z: i32| map.level_at(x, z).or_else(|| beyond.level(x, z));
+    // the ground's level (none on the Abyss: no ground, as past the edge with no map there)
+    let level = |x: i32, z: i32| if map.inside(x, z) { map.ground_at(x, z) } else { beyond.level(x, z).filter(|&l| l != content::ABYSS) };
     let terrain = |x: i32, z: i32| map.terrain_at(x, z).and_then(|id| content.terrains.get(id));
     let water: Vec<bool> = content.terrains.iter().map(|t| t.walk == "water").collect();
     let flat = |x: i32, z: i32| match map.terrain_at(x, z) {
@@ -1402,22 +1425,27 @@ pub fn ground_region_all(map: &WorldMap, content: &Content, level_height: f32, r
     let ground = |r: &content::Ramp, top: f32, px: f32, pz: f32| if even(r) { ramps::even(r, top, level_height, px, pz) } else { ramps::height(r, top, level_height, px, pz) };
     // the levels around a cell on `own`, as it sees them: a ramp's cell is level with it
     // when it's on the ramp's level or a level down (the ramp's walls fill in between)
-    let seen = |own: Option<u8>| {
-        move |x: i32, z: i32| -> Option<u8> {
+    let seen = |own: Option<Level>| {
+        move |x: i32, z: i32| -> Option<Level> {
             let l = level(x, z);
             match (own, l) {
-                (Some(o), Some(r)) if (o == r || o + 1 == r) && ramp(x, z).is_some() => Some(o),
+                (Some(o), Some(r)) if (o == r || o as i32 + 1 == r as i32) && ramp(x, z).is_some() => Some(o),
                 _ => l,
             }
         }
     };
-    // a cell's top at a point on it (world x, z); off the map, the skirt's foot
+    let abyss = |x: i32, z: i32| if map.inside(x, z) { map.level_at(x, z) } else { beyond.level(x, z) } == Some(content::ABYSS);
+    // (the map's lowest ground: looked for once, and only if a face goes down into a hole)
+    let deepest = std::cell::OnceCell::new();
+    let hole = |x: i32, z: i32| hole_foot(abyss(x, z), *deepest.get_or_init(|| bottom(map, level_height)), level_height);
+    // a cell's top at a point on it (world x, z); off the map or on the Abyss, where a face
+    // down into it stops (`hole_foot`)
     let surface = |x: i32, z: i32, px: f32, pz: f32| match level(x, z) {
         Some(l) => match ramp(x, z) {
             Some(r) => ground(r, l as f32 * level_height, px, pz),
             None => l as f32 * level_height + Edges::of(&seen(Some(l)), &flat, x, z).height(px - x as f32, pz - z as f32),
         },
-        None => SKIRT,
+        None => hole(x, z),
     };
     // a tiled copy's foot: the lowest of its cells' tops (their middles and their sides'
     // middles: down a rim's bevel too, so it never stands over it in the air)
@@ -1434,7 +1462,8 @@ pub fn ground_region_all(map: &WorldMap, content: &Content, level_height: f32, r
     };
     for (x, z) in region_cells(map, region) {
         let own = level(x, z);
-        let y = own.unwrap_or(0) as f32 * level_height;
+        // the Abyss: nothing at all (its neighbours' faces go down past it, as at the edge)
+        let Some(y) = own.map(|l| l as f32 * level_height) else { continue };
         let (fx, fz) = (x as f32, z as f32);
         let uv = [fx + 0.5, fz + 0.5];
         // each side's run along the cell's edge, seen from outside, and its corners
@@ -1522,7 +1551,7 @@ pub fn ground_region_all(map: &WorldMap, content: &Content, level_height: f32, r
             }
             let (dx, dz) = SIDES[k];
             let across = level(x + dx, z + dz);
-            let foot = across.map(|l| l as f32 * level_height).unwrap_or(SKIRT);
+            let foot = across.map(|l| l as f32 * level_height).unwrap_or_else(|| hole(x + dx, z + dz));
             let rows = ((y - c - foot) / 0.5).ceil().max(1.0) as usize;
             let (ex, ez) = ((bx - ax) as i32, (bz - az) as i32);
             // (not into a ramp: its walls meet the face where it stops, pinned; nor on from a
@@ -1620,7 +1649,7 @@ pub fn props_region_as<'c>(map: &WorldMap, content: &'c Content, level_height: f
     // slope)
     for t in map.floors.iter().filter(|t| in_region(region, t.cell[0], t.cell[1])) {
         let [x, z] = t.cell;
-        let (Some(prop), Some(level)) = (content.props.get(&t.tile), map.level_at(x, z)) else { continue };
+        let (Some(prop), Some(level)) = (content.props.get(&t.tile), map.ground_at(x, z)) else { continue };
         if map.ramp_at(x, z).is_some() {
             continue;
         }
@@ -1663,7 +1692,9 @@ pub fn far_region(map: &WorldMap, content: &Content, level_height: f32, region: 
     if x1 <= x0 || z1 <= z0 {
         return (tops, plain);
     }
-    let level = |x: i32, z: i32| map.level_at(x.min(w - 1), z.min(h - 1)).unwrap_or(0) as f32 * level_height;
+    // (a corner on the Abyss drops into it, as its faces do near by)
+    let deepest = std::cell::OnceCell::new();
+    let level = |x: i32, z: i32| map.ground_at(x.min(w - 1), z.min(h - 1)).map(|l| l as f32 * level_height).unwrap_or_else(|| hole_foot(true, *deepest.get_or_init(|| bottom(map, level_height)), level_height));
     let canopy = color("#2d6a38");
     // the woods' canopy: about two thirds of the way up their tallest trees
     let crowns = map
@@ -1686,7 +1717,7 @@ pub fn far_region(map: &WorldMap, content: &Content, level_height: f32, region: 
             let (mut n, mut forest, mut sum) = (0, 0, 0.0f32);
             for cz in z..zb {
                 for cx in x..xb {
-                    if let Some(idx) = map.index(cx, cz) {
+                    if let Some(idx) = map.index(cx, cz).filter(|&i| map.level[i] != content::ABYSS) {
                         n += 1;
                         forest += (map.area[idx] > 0) as i32;
                         sum += map.level[idx] as f32;
@@ -1727,10 +1758,10 @@ mod bevel_tests {
     /// lone pillar; '.' is off the map.
     const ROWS: [&str; 7] = ["0000000.", "0111110.", "0110110.", "0111110.", "0001000.", "0000020.", "00000000"];
 
-    fn level(x: i32, z: i32) -> Option<u8> {
+    fn level(x: i32, z: i32) -> Option<Level> {
         let row = ROWS.get(usize::try_from(z).ok()?)?;
         let c = *row.as_bytes().get(usize::try_from(x).ok()?)?;
-        (c != b'.').then(|| c - b'0')
+        (c != b'.').then(|| (c - b'0') as Level)
     }
 
     fn dry(_: i32, _: i32) -> bool {
@@ -1776,7 +1807,7 @@ mod bevel_tests {
     struct East;
 
     impl Beyond for East {
-        fn level(&self, x: i32, z: i32) -> Option<u8> {
+        fn level(&self, x: i32, z: i32) -> Option<Level> {
             (x >= 8 && (0..7).contains(&z)).then_some(if (1..4).contains(&z) { 1 } else { 0 })
         }
 
@@ -1810,7 +1841,7 @@ mod bevel_tests {
         let ring = |x: i32, z: i32| ((z + 1) * 10 + x + 1) as usize * 4;
         assert_eq!(&cells[ring(8, 2)..ring(8, 2) + 2], &[2, 1]);
         // where no map is, the edge's own cell again
-        assert_eq!(cells[ring(-1, 3) + 1], level(0, 3).unwrap());
+        assert_eq!(cells[ring(-1, 3) + 1], level(0, 3).unwrap() as u8);
         assert_eq!(cell_texel(&map, 0, 0), Some(11));
     }
 
@@ -2480,5 +2511,88 @@ mod jump_tests {
         assert!(sides.iter().any(|v| at(v).y < 2.0 - KICK_DIP) && sides.iter().all(|v| (at(v).z - 3.5).abs() > KICK_HALF + KICK_BEVEL - 1e-4), "its sides");
         let under: Vec<&Vertex> = ramp.iter().filter(|v| v.normal == [0.0, -1.0, 0.0]).collect();
         assert!(under.len() == 6 && under.iter().all(|v| (at(v).y - foot).abs() < 1e-4 && at(v).x >= 3.0 - 1e-4), "{}", under.len());
+    }
+
+    /// Columns of ground on -20, -1, 0, the Abyss, 0 and 0, three cells deep: each top on its
+    /// level, nothing over the Abyss and the faces round it going down into it, and every face
+    /// going down from its top, never up (the map's edge under 0 too).
+    #[test]
+    fn ground_below_0_stands_on_its_level_and_the_abyss_has_no_floor() {
+        let lh = 2.0;
+        let columns: [Level; 6] = [-20, -1, 0, content::ABYSS, 0, 0];
+        let mut map = WorldMap::new("deep", "Deep", 6, 3, "grass");
+        for z in 0..3 {
+            for (x, &l) in columns.iter().enumerate() {
+                map.level[z * 6 + x] = l;
+            }
+        }
+        let (tops, cliffs, _) = ground_region(&map, &Content::default(), lh, whole(&map), &Alone);
+        // the tops' points well inside each column (past the bevels), on the middle row
+        let inside = |m: &Mesh, x: usize| -> Vec<f32> {
+            let (lo, hi) = (x as f32 + CHAMFER - 1e-3, x as f32 + 1.0 - CHAMFER + 1e-3);
+            m.vertices.iter().filter(|v| v.pos[0] > lo && v.pos[0] < hi && v.pos[2] > 1.0 + CHAMFER - 1e-3 && v.pos[2] < 2.0 - CHAMFER + 1e-3).map(|v| v.pos[1]).collect()
+        };
+        for x in [0, 1, 2, 4, 5] {
+            let ys = inside(&tops, x);
+            let want = columns[x] as f32 * lh;
+            assert!(!ys.is_empty() && ys.iter().all(|&y| (y - want).abs() < 1e-4), "column {x} (level {}): {ys:?}", columns[x]);
+        }
+        // the Abyss: no top at all over it
+        assert!(!tops.vertices.iter().any(|v| v.pos[0] > 3.0 + 1e-3 && v.pos[0] < 4.0 - 1e-3), "a top over the Abyss");
+        // the faces either side of it go down ABYSS_DEPTH levels under the lowest ground
+        let face = |at: f32, east: bool| -> Vec<f32> { cliffs.vertices.iter().filter(|v| (v.pos[0] - at).abs() < 1e-4 && (v.normal[0] > 0.5) == east && v.normal[0].abs() > 0.5).map(|v| v.pos[1]).collect() };
+        for (at, east) in [(3.0, true), (4.0, false)] {
+            let ys = face(at, east);
+            let low = ys.iter().copied().fold(f32::MAX, f32::min);
+            assert!((low + (20.0 + ABYSS_DEPTH) * lh).abs() < 1e-3, "into the Abyss at x {at}: down to {low}");
+        }
+        // the cliff from 0 down to -1: one level
+        let ys = face(2.0, false);
+        let (low, high) = (ys.iter().copied().fold(f32::MAX, f32::min), ys.iter().copied().fold(f32::MIN, f32::max));
+        assert!((low + lh).abs() < 1e-3 && high <= 1e-3 && high > -CHAMFER - 1e-3, "0 down to -1: {low} to {high}");
+        // the cliff from -1 down to -20
+        let low = face(1.0, false).into_iter().fold(f32::MAX, f32::min);
+        assert!((low + 20.0 * lh).abs() < 1e-3, "-1 down to -20: {low}");
+        // the map's west edge, on -20: its skirt goes down from there, not up to the old one
+        let edge = face(0.0, false);
+        assert!(!edge.is_empty() && edge.iter().all(|&y| y <= -20.0 * lh + 1e-3), "{edge:?}");
+        assert!(edge.iter().any(|&y| (y - (-20.0 * lh + SKIRT)).abs() < 1e-3));
+        // the cells texture holds the levels as signed bytes
+        let cells = cells_texture(&map, &Content::default(), &Alone);
+        let texel = |x: i32| cells[cell_texel(&map, x, 1).unwrap() * 4 + 1];
+        assert_eq!([texel(0), texel(1), texel(2), texel(3)], [(-20i8) as u8, 255, 0, 128]);
+        // seen from afar too: the Abyss's corners go down into it, the rest on their levels
+        let (far, _) = far_region(&map, &Content::default(), lh, whole(&map));
+        assert!(far.vertices.iter().any(|v| v.pos[0] == 0.0 && v.pos[1] == -20.0 * lh));
+        assert!(far.vertices.iter().all(|v| v.pos[1] >= -20.0 * lh - ABYSS_DEPTH * lh - 1e-3));
+    }
+
+    /// A map on 0 to 2 and the same a level lower: every point of its tops the same, a level
+    /// down, and its faces as high (the rock's lumps go by where they are, so not point for
+    /// point).
+    #[test]
+    fn a_map_a_level_lower_is_the_same_ground_a_level_down() {
+        let lh = 2.0;
+        let rows = ["0000000", "0122100", "0121100", "0111000", "0000000"];
+        let mut map = WorldMap::new("t", "t", 7, 5, "grass");
+        for (z, row) in rows.iter().enumerate() {
+            for (x, c) in row.bytes().enumerate() {
+                map.level[z * 7 + x] = (c - b'0') as Level;
+            }
+        }
+        map.ramps.push(content::Ramp { at: [2, 3], size: [2, 1], up: "n".into(), rough: 0.5, seed: 3 });
+        let mut low = map.clone();
+        for l in &mut low.level {
+            *l -= 1;
+        }
+        let a = ground_region(&map, &Content::default(), lh, whole(&map), &Alone);
+        let b = ground_region(&low, &Content::default(), lh, whole(&low), &Alone);
+        assert_eq!((a.0.vertices.len(), a.0.indices.len()), (b.0.vertices.len(), b.0.indices.len()));
+        for (u, v) in a.0.vertices.iter().zip(&b.0.vertices) {
+            assert!(u.pos[0] == v.pos[0] && u.pos[2] == v.pos[2] && (u.pos[1] - lh - v.pos[1]).abs() < 1e-4, "{:?} and {:?}", u.pos, v.pos);
+        }
+        let span = |m: &Mesh| m.vertices.iter().fold((f32::MAX, f32::MIN), |(lo, hi), v| (lo.min(v.pos[1]), hi.max(v.pos[1])));
+        let ((alo, ahi), (blo, bhi)) = (span(&a.1), span(&b.1));
+        assert!((alo - lh - blo).abs() < 1e-3 && (ahi - lh - bhi).abs() < 0.05, "faces from {alo} to {ahi}, a level lower from {blo} to {bhi}");
     }
 }

@@ -7,6 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::building::side_step;
+use crate::model::{Level, ABYSS};
 
 /// How uneven a new ramp's ground is (`Ramp::rough`).
 pub const ROUGH: f64 = 0.5;
@@ -97,12 +98,16 @@ impl Ramp {
     /// The way a ramp on these cells (a row along the top of a step, `level` giving the cells'
     /// levels, None off the map) would rise: from the side whose ground past it is all a level
     /// down. Where two sides are (a ridge, a corner), the one whose foot looks most `towards`
-    /// (x, z: the camera's side, say). Why not, when it can't be.
-    pub fn rising(at: [i32; 2], size: [u16; 2], towards: (f32, f32), level: &dyn Fn(i32, i32) -> Option<u8>) -> Result<String, String> {
+    /// (x, z: the camera's side, say), the lowest level ground can be at `min_level`. Why not,
+    /// when it can't be.
+    pub fn rising(at: [i32; 2], size: [u16; 2], towards: (f32, f32), level: &dyn Fn(i32, i32) -> Option<Level>, min_level: Level) -> Result<String, String> {
         let probe = Ramp { at, size, ..Default::default() };
         let cells = probe.cells();
         let Some(&first) = cells.first() else { return Err("A ramp needs a cell at least".into()) };
         let Some(top) = level(first.0, first.1) else { return Err("The ramp goes off the map".into()) };
+        if top == ABYSS {
+            return Err("No ramp there: the Abyss has no ground to go down from".into());
+        }
         if let Some(other) = cells.iter().filter_map(|&(x, z)| level(x, z)).find(|&l| l != top) {
             return Err(format!("A ramp's cells are on one level: these are on {top} and {other}"));
         }
@@ -116,18 +121,18 @@ impl Ramp {
             if r.depth() != 1 {
                 continue;
             }
-            let past: Vec<Option<u8>> = r.past_foot().into_iter().map(|(x, z)| level(x, z)).collect();
-            if !past.is_empty() && top > 0 && past.iter().all(|&l| l == Some(top - 1)) {
+            let past: Vec<Option<Level>> = r.past_foot().into_iter().map(|(x, z)| level(x, z)).collect();
+            if !past.is_empty() && top > min_level && past.iter().all(|&l| l == Some(top - 1)) {
                 ways.push(r);
             } else {
-                lows.extend(past.into_iter().flatten().filter(|&l| l + 1 < top));
+                lows.extend(past.into_iter().flatten().filter(|&l| l != ABYSS && (l as i32) + 1 < top as i32));
             }
         }
         let pick = match ways.len() {
             0 => {
                 let why = match lows.iter().min() {
                     Some(&low) => format!("the ground below is on {low}: a ramp goes down one level only ({top} to {})", top - 1),
-                    None if top == 0 => "there's nothing below level 0 to go down to".to_string(),
+                    None if top <= min_level => format!("there's nothing below level {top} to go down to"),
                     None => format!("these cells don't step down to ground a level below ({})", top - 1),
                 };
                 return Err(format!("No ramp there: {why}"));
@@ -145,8 +150,9 @@ impl Ramp {
         Ok(pick.up)
     }
 
-    /// What's wrong with it on a map whose cells' levels `level` gives (None off the map).
-    pub fn problems(&self, level: &dyn Fn(i32, i32) -> Option<u8>) -> Vec<String> {
+    /// What's wrong with it on a map whose cells' levels `level` gives (None off the map),
+    /// the lowest level ground can be at `min_level` (the world's).
+    pub fn problems(&self, level: &dyn Fn(i32, i32) -> Option<Level>, min_level: Level) -> Vec<String> {
         let at = format!("the ramp at {}, {}", self.at[0], self.at[1]);
         let mut out = vec![];
         if side_step(&self.up).is_none() {
@@ -163,8 +169,8 @@ impl Ramp {
         if !(0.0..=1.0).contains(&self.rough) {
             out.push(format!("{at}: rough {}, 0 to 1", self.rough));
         }
-        let levels: Vec<Option<u8>> = self.cells().into_iter().map(|(x, z)| level(x, z)).collect();
-        let Some(top) = levels.iter().copied().collect::<Option<Vec<u8>>>().and_then(|l| l.first().copied()) else {
+        let levels: Vec<Option<Level>> = self.cells().into_iter().map(|(x, z)| level(x, z)).collect();
+        let Some(top) = levels.iter().copied().collect::<Option<Vec<Level>>>().and_then(|l| l.first().copied()) else {
             out.push(format!("{at} goes off the map"));
             return out;
         };
@@ -172,8 +178,12 @@ impl Ramp {
             out.push(format!("{at}: its cells must be on one level (they're on {top} and {other})"));
             return out;
         }
-        if top == 0 {
-            out.push(format!("{at} is on level 0: there's nothing below it to go down to"));
+        if top == ABYSS {
+            out.push(format!("{at} is on the Abyss: there's no ground to go down from"));
+            return out;
+        }
+        if top <= min_level {
+            out.push(format!("{at} is on level {top}: there's nothing below it to go down to"));
             return out;
         }
         for (x, z) in self.past_foot() {
@@ -182,7 +192,11 @@ impl Ramp {
                     out.push(format!("{at}: its foot is past the map's edge"));
                     break;
                 }
-                Some(l) if l + 1 != top => {
+                Some(ABYSS) => {
+                    out.push(format!("{at}: past its foot is the Abyss (at {x}, {z})"));
+                    break;
+                }
+                Some(l) if l as i32 + 1 != top as i32 => {
                     out.push(format!("{at}: a ramp goes down one level, {top} to {}, but past its foot the ground is on {l} (at {x}, {z})", top - 1));
                     break;
                 }
@@ -260,14 +274,36 @@ mod tests {
         Some(if z >= 4 { 1 } else if x >= 6 { 3 } else { 2 })
     }
 
+    /// `level` as a map's cells have it.
+    fn signed(x: i32, z: i32) -> Option<Level> {
+        level(x, z).map(|l| l as Level)
+    }
+
+    #[test]
+    fn ramps_go_down_below_0_but_not_off_the_floor() {
+        // the same map lowered by 2: the plateau on 0, the tower on 1, the lowland on -1
+        let low = |x: i32, z: i32| signed(x, z).map(|l| l - 2);
+        let r = Ramp { at: [2, 3], size: [2, 1], up: "n".into(), ..Default::default() };
+        assert!(r.problems(&low, -20).is_empty(), "0 down to -1: {:?}", r.problems(&low, -20));
+        assert!(r.problems(&low, 0)[0].contains("on level 0: there's nothing below it"), "a world whose ground stops at 0");
+        // on the lowest level there's nothing to go down to
+        let floor = |x: i32, z: i32| ((0..8).contains(&x) && (0..8).contains(&z)).then_some(-20);
+        assert!(Ramp { at: [2, 3], size: [2, 1], up: "n".into(), ..Default::default() }.problems(&floor, -20)[0].contains("nothing below it"));
+        // the Abyss: no ramp on it, none down into it
+        let abyss_below = |x: i32, z: i32| low(x, z).map(|l| if z >= 4 { ABYSS } else { l });
+        assert!(r.problems(&abyss_below, -20)[0].contains("past its foot is the Abyss"), "{:?}", r.problems(&abyss_below, -20));
+        let abyss_top = |x: i32, z: i32| low(x, z).map(|l| if z < 4 { ABYSS } else { l });
+        assert!(r.problems(&abyss_top, -20)[0].contains("on the Abyss"), "{:?}", r.problems(&abyss_top, -20));
+    }
+
     #[test]
     fn a_ramp_goes_down_from_the_top_of_a_step() {
         // two long, on the plateau's edge, its foot on the lowland south of it
-        assert_eq!(Ramp::rising([2, 3], [2, 1], (0.0, 1.0), &level).as_deref(), Ok("n"));
+        assert_eq!(Ramp::rising([2, 3], [2, 1], (0.0, 1.0), &signed, 0).as_deref(), Ok("n"));
         let r = Ramp { at: [2, 3], size: [2, 1], up: "n".into(), ..Default::default() };
         assert_eq!((r.depth(), r.length()), (1, 2));
         assert_eq!(r.past_foot(), [(2, 4), (3, 4)]);
-        assert!(r.problems(&level).is_empty(), "{:?}", r.problems(&level));
+        assert!(r.problems(&signed, 0).is_empty(), "{:?}", r.problems(&signed, 0));
         // its foot at the south edge, its top at the north one, along it from west to east
         assert_eq!(r.along(3.0, 4.0), (0.0, 0.5));
         assert_eq!(r.along(3.0, 3.0), (1.0, 0.5));
@@ -277,22 +313,22 @@ mod tests {
     #[test]
     fn one_cell_deep_one_level_down() {
         // the tower's edge: 3 down to 1
-        let why = Ramp::rising([6, 3], [2, 1], (0.0, 1.0), &level).unwrap_err();
+        let why = Ramp::rising([6, 3], [2, 1], (0.0, 1.0), &signed, 0).unwrap_err();
         assert!(why.contains("on 1") && why.contains("one level only (3 to 2)"), "{why}");
         let r = Ramp { at: [6, 3], size: [2, 1], up: "n".into(), ..Default::default() };
-        assert!(r.problems(&level)[0].contains("past its foot the ground is on 1"), "{:?}", r.problems(&level));
+        assert!(r.problems(&signed, 0)[0].contains("past its foot the ground is on 1"), "{:?}", r.problems(&signed, 0));
         // the middle of the plateau: nothing steps down
-        assert!(Ramp::rising([2, 1], [2, 1], (0.0, 1.0), &level).unwrap_err().contains("don't step down"));
+        assert!(Ramp::rising([2, 1], [2, 1], (0.0, 1.0), &signed, 0).unwrap_err().contains("don't step down"));
         // two rows deep
-        assert!(Ramp::rising([2, 2], [2, 2], (0.0, 1.0), &level).unwrap_err().contains("one cell deep"));
-        assert!(Ramp { at: [2, 2], size: [2, 2], ..Default::default() }.problems(&level)[0].contains("2 cells deep"));
+        assert!(Ramp::rising([2, 2], [2, 2], (0.0, 1.0), &signed, 0).unwrap_err().contains("one cell deep"));
+        assert!(Ramp { at: [2, 2], size: [2, 2], ..Default::default() }.problems(&signed, 0)[0].contains("2 cells deep"));
         // cells on two levels
-        assert!(Ramp::rising([2, 3], [1, 2], (0.0, 1.0), &level).unwrap_err().contains("on one level"));
+        assert!(Ramp::rising([2, 3], [1, 2], (0.0, 1.0), &signed, 0).unwrap_err().contains("on one level"));
         // nothing below level 0; off the map; a way that isn't one
         let flat = |x: i32, z: i32| ((0..8).contains(&x) && (0..8).contains(&z)).then_some(0);
-        assert!(Ramp::rising([2, 2], [1, 1], (0.0, 1.0), &flat).unwrap_err().contains("nothing below level 0"));
-        assert!(Ramp { at: [7, 3], size: [2, 1], ..Default::default() }.problems(&level)[0].contains("off the map"));
-        assert!(Ramp { up: "up".into(), ..Default::default() }.problems(&level)[0].contains("n, e, s or w"));
+        assert!(Ramp::rising([2, 2], [1, 1], (0.0, 1.0), &flat, 0).unwrap_err().contains("nothing below level 0"));
+        assert!(Ramp { at: [7, 3], size: [2, 1], ..Default::default() }.problems(&signed, 0)[0].contains("off the map"));
+        assert!(Ramp { up: "up".into(), ..Default::default() }.problems(&signed, 0)[0].contains("n, e, s or w"));
     }
 
     #[test]
@@ -300,8 +336,8 @@ mod tests {
         // a plateau's south-east corner cell (3, 3) steps down south and east
         let corner = |x: i32, z: i32| ((0..8).contains(&x) && (0..8).contains(&z)).then_some(if x < 4 && z < 4 { 2 } else { 1 });
         // seen from the south, its foot south: it rises north
-        assert_eq!(Ramp::rising([3, 3], [1, 1], (0.0, 1.0), &corner).as_deref(), Ok("n"));
+        assert_eq!(Ramp::rising([3, 3], [1, 1], (0.0, 1.0), &corner, 0).as_deref(), Ok("n"));
         // seen from the east, its foot east: it rises west
-        assert_eq!(Ramp::rising([3, 3], [1, 1], (1.0, 0.0), &corner).as_deref(), Ok("w"));
+        assert_eq!(Ramp::rising([3, 3], [1, 1], (1.0, 0.0), &corner, 0).as_deref(), Ok("w"));
     }
 }

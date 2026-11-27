@@ -48,7 +48,7 @@ pub(super) struct GpuState {
     /// the cells changed since that the texture hasn't caught up with, and the squares whose
     /// ground digest hasn't
     seen_terrain: Vec<u16>,
-    seen_level: Vec<u8>,
+    seen_level: Vec<content::Level>,
     texels_due: Vec<(i32, i32)>,
     ground_due: BTreeSet<(i32, i32)>,
     /// the cells' texture as sent, and the focus marked on it

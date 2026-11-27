@@ -44,7 +44,7 @@ pub(super) fn clash(ed: &MapEditor, new: &str, cells: &[(i32, i32)], others: &[P
 
 /// What stands on the map's ground at a level: its props and what stands outside its
 /// buildings (in map coordinates), but `except` (a prop of the map).
-pub(super) fn ground_items(ed: &MapEditor, level: u8, except: Option<usize>) -> Vec<Placed> {
+pub(super) fn ground_items(ed: &MapEditor, level: content::Level, except: Option<usize>) -> Vec<Placed> {
     let mut out: Vec<Placed> = ed.map.props.iter().enumerate().filter(|(i, p)| p.level == level && Some(*i) != except).map(|(_, p)| p.clone()).collect();
     for b in ed.map.buildings.iter().filter(|b| b.level == level) {
         out.extend(on_map(b, &b.outside, b.level));
@@ -53,7 +53,7 @@ pub(super) fn ground_items(ed: &MapEditor, level: u8, except: Option<usize>) -> 
 }
 
 /// A building's items as map placements (from relative to map coordinates).
-fn on_map(b: &Building, items: &[Placed], level: u8) -> Vec<Placed> {
+fn on_map(b: &Building, items: &[Placed], level: content::Level) -> Vec<Placed> {
     items.iter().map(|p| Placed { at: [p.at[0] + b.at[0] as f64, p.at[1] + b.at[1] as f64], level, ..p.clone() }).collect()
 }
 

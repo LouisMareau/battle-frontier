@@ -328,6 +328,36 @@ mod tests {
     use super::*;
     use content::{SpawnLink, TreeArea, Zone};
 
+    /// A zone half over the Abyss, on ground below 0: creatures show up and roam on its
+    /// ground only, never on the Abyss.
+    #[test]
+    fn no_creature_shows_up_or_roams_on_the_abyss() {
+        let mut m = WorldMap::new("t", "Test", 12, 8, "grass");
+        m.level.fill(-5);
+        m.zones.push(Zone { mark: "a".into(), count: 6, appear_inside: true, stay: [3.0, 4.0], ..Default::default() });
+        for z in 1..7 {
+            for x in 1..11 {
+                m.zone[z * 12 + x] = 1;
+                if x >= 6 {
+                    m.level[z * 12 + x] = content::ABYSS;
+                }
+            }
+        }
+        let blocked = m.blocked(&content::Content::default());
+        let pools: Pools = vec![vec![("critter".into(), 5)]];
+        let mut s = Spawner::new(7);
+        let mut seen = 0;
+        for _ in 0..(60 * 60) {
+            s.step(&m, &blocked, &pools, 1.0 / 60.0);
+            for r in &s.roamers {
+                let cell = (r.pos.x.floor() as i32, r.pos.y.floor() as i32);
+                assert_ne!(m.level_at(cell.0, cell.1), Some(content::ABYSS), "a creature on the Abyss at {:?}", r.pos);
+                seen += 1;
+            }
+        }
+        assert!(seen > 0, "nobody showed up");
+    }
+
     #[test]
     fn creatures_come_out_of_the_treeline_and_roam_their_zone() {
         let mut m = WorldMap::new("t", "Test", 20, 12, "grass");

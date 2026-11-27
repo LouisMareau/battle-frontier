@@ -77,7 +77,7 @@ pub(super) struct Next<'a> {
 }
 
 impl Beyond for Next<'_> {
-    fn level(&self, x: i32, z: i32) -> Option<u8> {
+    fn level(&self, x: i32, z: i32) -> Option<content::Level> {
         self.maps.iter().find_map(|(m, o, _)| m.level_at(x - o[0], z - o[1]))
     }
 
@@ -301,7 +301,7 @@ impl MapEditor {
 
     /// Whether the walker can step onto a cell of a map around this one: on the same level,
     /// nothing blocking there. None: that map isn't here (yet).
-    pub(super) fn can_cross(&self, id: &str, cell: (i32, i32), level: u8) -> Option<bool> {
+    pub(super) fn can_cross(&self, id: &str, cell: (i32, i32), level: content::Level) -> Option<bool> {
         let n = self.around.maps.get(id)?;
         let i = n.map.index(cell.0, cell.1)?;
         Some(n.map.level[i] == level && !n.blocked.get(i).copied().unwrap_or(false))

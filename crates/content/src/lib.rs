@@ -860,24 +860,70 @@ impl Content {
 
     /// A map's ramps on its cells: each on one level, the ground past its foot a level down,
     /// never on water.
-    fn check_ramps(&self, at: &str, m: &Map, cells: &Cells) -> Vec<String> {
+    fn check_ramps(&self, at: &str, m: &Map, cells: &Cells, world: &Settings) -> Vec<String> {
         let (w, h) = (m.width as i32, m.height as i32);
         let index = |x: i32, z: i32| (x >= 0 && z >= 0 && x < w && z < h).then(|| (z * w + x) as usize);
         let level = |x: i32, z: i32| index(x, z).and_then(|i| cells.level.get(i).copied());
         let water = |i: usize| cells.terrain.get(i).and_then(|&t| cells.terrains.get(t as usize)).and_then(|id| self.terrains.get(id)).map(|t| t.walk == "water").unwrap_or(false);
         let mut out = vec![];
         for r in &m.ramps {
-            out.extend(r.problems(&level).into_iter().map(|p| format!("{at}: {p}")));
+            out.extend(r.problems(&level, world.min_level).into_iter().map(|p| format!("{at}: {p}")));
             if r.cells().into_iter().filter_map(|(x, z)| index(x, z)).any(water) {
                 out.push(format!("{at}: the ramp at {}, {} is on water", r.at[0], r.at[1]));
             }
             // what lies along it, on its level
             let top = level(r.at[0], r.at[1]);
             for p in m.props.iter().filter(|p| self.props.get(&p.prop).is_some_and(|q| q.ramp.is_some()) && r.has(p.at[0].floor() as i32, p.at[1].floor() as i32)) {
-                if top.is_some_and(|l| l != p.level) {
+                if top.is_some_and(|l| l as i32 != p.level as i32) {
                     out.push(format!("{at}: \"{}\" lies along the ramp at {}, {} on level {}, but the ramp is on {}", p.prop, r.at[0], r.at[1], p.level, top.unwrap_or(0)));
                 }
             }
+        }
+        out
+    }
+
+    /// What stands or happens on a map's Abyss cells, where nothing can: the Abyss has no
+    /// floor and is never reached by walking (zones and tree areas may cover it).
+    fn check_abyss(&self, at: &str, m: &Map, cells: &Cells, world: &Settings) -> Vec<String> {
+        let (w, h) = (m.width as i32, m.height as i32);
+        let abyss = |x: i32, z: i32| x >= 0 && z >= 0 && x < w && z < h && cells.level.get((z * w + x) as usize) == Some(&ABYSS);
+        let mut out = vec![];
+        let mut on = |what: String, x: i32, z: i32| {
+            if abyss(x, z) {
+                out.push(format!("{at}: {what} is on the Abyss at {x}, {z}: nothing can be there"));
+            }
+        };
+        for a in &m.actors {
+            on(format!("actor \"{}\"", a.id), a.at[0], a.at[1]);
+        }
+        for p in &m.props {
+            on(format!("\"{}\"", p.prop), p.at[0].floor() as i32, p.at[1].floor() as i32);
+        }
+        for b in &m.buildings {
+            if let Some((x, z)) = b.map_cells().into_iter().find(|&(x, z)| abyss(x, z)) {
+                on(format!("building \"{}\"", b.id), x, z);
+            }
+        }
+        for t in &m.floors {
+            on("flooring".into(), t.cell[0], t.cell[1]);
+        }
+        for r in &m.ramps {
+            if let Some((x, z)) = r.cells().into_iter().find(|&(x, z)| abyss(x, z)) {
+                on(format!("the ramp at {}, {}", r.at[0], r.at[1]), x, z);
+            }
+        }
+        for j in &m.jumps {
+            for c in [j.from, j.to] {
+                on(format!("the jump from {}, {} to {}, {}", j.from[0], j.from[1], j.to[0], j.to[1]), c[0], c[1]);
+            }
+        }
+        for l in &m.links {
+            if let Some(c) = l.treeline.iter().find(|c| abyss(c[0], c[1])) {
+                on(format!("the treeline of the link to \"{}\"", l.zone), c[0], c[1]);
+            }
+        }
+        if world.start.map == m.id {
+            on("the start of new games".into(), world.start.at[0], world.start.at[1]);
         }
         out
     }
@@ -962,8 +1008,8 @@ impl Content {
         if !unknown.is_empty() {
             out.push(format!("{at}: terrain characters {unknown:?} aren't in the legend"));
         }
-        if m.levels.iter().flat_map(|r| r.chars()).any(|c| char_level(c).map(|l| l > world.max_level).unwrap_or(true)) {
-            out.push(format!("{at}: levels must be 0 to {}", world.max_level));
+        if m.levels.iter().flat_map(|r| r.chars()).any(|c| !char_level(c).is_some_and(|l| world.cell_level_ok(l))) {
+            out.push(format!("{at}: levels must be {} to {}, or the Abyss", world.min_level, world.max_level));
         }
         let marks: std::collections::BTreeSet<String> = m.tree_areas.iter().map(|a| a.mark.clone()).collect();
         if m.areas.iter().flat_map(|r| r.chars()).any(|c| c != '.' && !marks.contains(&c.to_string())) {
@@ -1025,7 +1071,7 @@ impl Content {
                     break;
                 }
             }
-            if b.level > world.max_level {
+            if b.level == ABYSS || !world.cell_level_ok(b.level) {
                 out.push(format!("{at}: building \"{}\" on level {}", b.id, b.level));
             }
         }
@@ -1068,7 +1114,7 @@ impl Content {
             }
         }
         if !m.chunked() && !m.ramps.is_empty() {
-            out.extend(self.check_ramps(&at, m, &m.cells(&[])));
+            out.extend(self.check_ramps(&at, m, &m.cells(&[]), world));
         }
         // the jumps: ends in a line with one cell between, on the map, on no ramp nor under a
         // building, each once (on one level, not water: `check_jumps`)
@@ -1092,6 +1138,9 @@ impl Content {
         }
         if !m.chunked() && !m.jumps.is_empty() {
             out.extend(self.check_jumps(&at, m, &m.cells(&[])));
+        }
+        if !m.chunked() {
+            out.extend(self.check_abyss(&at, m, &m.cells(&[]), world));
         }
         // where props stand within their cells
         for p in &m.props {
@@ -1446,14 +1495,15 @@ pub mod disk {
                 }
                 let n = m.chunk as usize;
                 let shape = |rows: &[Vec<u8>]| rows.len() <= n && rows.iter().all(|r| r.len() <= n);
-                if c.terrain.len() > n || c.terrain.iter().any(|r| r.len() > n) || !shape(&c.levels) || !shape(&c.areas) || !shape(&c.zones) {
+                let level_shape = c.levels.len() <= n && c.levels.iter().all(|r| r.len() <= n);
+                if c.terrain.len() > n || c.terrain.iter().any(|r| r.len() > n) || !level_shape || !shape(&c.areas) || !shape(&c.zones) {
                     out.push(format!("{at}: chunk {name} has rows past {n} cells"));
                 }
                 if c.terrain.iter().flatten().any(|&t| t as usize >= m.terrains.len()) {
                     out.push(format!("{at}: chunk {name} uses a terrain past the map's list of {}", m.terrains.len()));
                 }
-                if c.levels.iter().flatten().any(|&l| l > world.max_level) {
-                    out.push(format!("{at}: chunk {name}: levels must be 0 to {}", world.max_level));
+                if c.levels.iter().flatten().any(|&l| !world.cell_level_ok(l)) {
+                    out.push(format!("{at}: chunk {name}: levels must be {} to {}, or the Abyss ({ABYSS})", world.min_level, world.max_level));
                 }
                 if c.areas.iter().flatten().any(|&a| a as usize > m.tree_areas.len()) {
                     out.push(format!("{at}: chunk {name} names a tree area the map doesn't have"));
@@ -1462,12 +1512,11 @@ pub mod disk {
                     out.push(format!("{at}: chunk {name} names a zone the map doesn't have"));
                 }
             }
-            if !m.ramps.is_empty() || !m.jumps.is_empty() {
-                if let Ok(chunks) = read_chunks(root, e.space, m) {
-                    let cells = m.cells(&chunks);
-                    out.extend(content.check_ramps(&at, m, &cells));
-                    out.extend(content.check_jumps(&at, m, &cells));
-                }
+            if let Ok(chunks) = read_chunks(root, e.space, m) {
+                let cells = m.cells(&chunks);
+                out.extend(content.check_ramps(&at, m, &cells, &world));
+                out.extend(content.check_jumps(&at, m, &cells));
+                out.extend(content.check_abyss(&at, m, &cells, &world));
             }
         }
         out
@@ -1536,6 +1585,107 @@ pub fn from_bundles(bundles: &[&str]) -> Content {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every map of the game (rows and chunks, levels 0 to 9) reads to its cells and writes
+    /// back, from those cells, to the very same text: maps made before levels went below 0
+    /// need nothing done to them.
+    #[test]
+    fn the_games_maps_write_back_as_they_were() {
+        use std::path::Path;
+        // (BF_MAPS_ROOT: another tree's, e.g. a copy of a checkout with maps not committed yet)
+        let root = std::env::var_os("BF_MAPS_ROOT").map(std::path::PathBuf::from).unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."));
+        let dir = root.join("content/data/maps");
+        let text = |p: &Path| std::fs::read_to_string(p).unwrap().replace("\r\n", "\n");
+        let mut seen = 0;
+        for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.extension().is_none_or(|e| e != "json") {
+                continue;
+            }
+            let was = text(&path);
+            let m: Map = serde_json::from_str(&was).unwrap();
+            assert_eq!(to_text(&m), was, "{}: read and written as it is", m.id);
+            if m.chunked() {
+                let chunks = disk::read_chunks(&root, Space::Content, &m).unwrap();
+                let cells = m.cells(&chunks);
+                let (header, again) = m.with_chunks(&cells);
+                assert_eq!(to_text(&header), was, "{}: its header from its cells", m.id);
+                let mut files: Vec<(String, String)> = std::fs::read_dir(dir.join(&m.id)).unwrap().flatten().map(|e| (e.file_name().to_string_lossy().to_string(), text(&e.path()))).collect();
+                files.sort();
+                let mut written: Vec<(String, String)> = again.iter().map(|c| (format!("{}_{}.json", c.chunk[0], c.chunk[1]), to_text(c))).collect();
+                written.sort();
+                assert_eq!(written, files, "{}: its chunk files from its cells", m.id);
+                assert_eq!(header.cells(&again), cells);
+            } else {
+                let cells = m.cells(&[]);
+                assert!(cells.level.iter().all(|&l| l >= 0), "{}: an old map's levels", m.id);
+                assert_eq!(to_text(&m.with_rows(&cells)), was, "{}: its rows from its cells", m.id);
+            }
+            seen += 1;
+        }
+        assert!(seen >= 2, "the game's maps: {seen}");
+    }
+
+    /// Cell levels are the world's `min_level` to `max_level` or the Abyss, in rows and in
+    /// chunks; nothing stands or starts on the Abyss.
+    #[test]
+    fn levels_out_of_range_and_things_on_the_abyss_are_said() {
+        let mut c = Content::default();
+        c.terrains.put(Terrain { id: "grass".into(), pattern: "grass".into(), walk: "walk".into(), ..Default::default() }, Space::Content);
+        c.props.put(Prop { id: "rock".into(), name: "Rock".into(), category: "rock".into(), footprint: [1, 1], height: 0.5, ..Default::default() }, Space::Content);
+        let mut m = Map { id: "deep".into(), name: "Deep".into(), width: 4, height: 2, ..Default::default() };
+        m.legend.insert("g".into(), "grass".into());
+        m.terrain = vec!["gggg".into(), "gggg".into()];
+        let said = |c: &Content, m: &Map| {
+            let mut c = c.clone();
+            c.maps.put(m.clone(), Space::Content);
+            c.validate().into_iter().filter(|p| p.starts_with("maps/deep")).collect::<Vec<_>>()
+        };
+        // -20 to 9 and the Abyss: nothing said
+        m.levels = vec!["[!09".into(), "~~00".into()];
+        assert!(said(&c, &m).is_empty(), "{:?}", said(&c, &m));
+        // past 9 (a), a character that isn't a level (.)
+        for row in ["a000", ".000"] {
+            let bad = Map { levels: vec![row.into(), "0000".into()], ..m.clone() };
+            assert_eq!(said(&c, &bad), ["maps/deep: levels must be -20 to 9, or the Abyss"], "{row}");
+        }
+        // a world whose ground stops at 0: -1 is out
+        let mut shallow = c.clone();
+        shallow.settings.put(Settings { min_level: 0, ..Default::default() }, Space::Content);
+        assert_eq!(said(&shallow, &m), ["maps/deep: levels must be 0 to 9, or the Abyss"]);
+        // on the Abyss (0, 1 and 1, 1): a prop, an actor, the start of new games
+        let mut on = m.clone();
+        on.props.push(Placed { prop: "rock".into(), at: [0.5, 1.5], ..Default::default() });
+        on.actors.push(Actor { id: "diver".into(), look: "prop:rock".into(), at: [1, 1], ..Default::default() });
+        on.props.push(Placed { prop: "rock".into(), at: [2.5, 1.5], ..Default::default() });
+        let mut started = c.clone();
+        started.settings.put(Settings { start: Start { map: "deep".into(), at: [1, 1], facing: 0.0 }, ..Default::default() }, Space::Content);
+        let p = said(&started, &on);
+        assert_eq!(p.len(), 3, "{p:?}");
+        for word in ["\"rock\" is on the Abyss at 0, 1", "actor \"diver\" is on the Abyss at 1, 1", "the start of new games is on the Abyss at 1, 1"] {
+            assert!(p.iter().any(|s| s.contains(word)), "{word}: {p:?}");
+        }
+        // chunks: numbers, -128 the Abyss; -21 and 10 said
+        let root = std::env::temp_dir().join(format!("bf_levels_{}", std::process::id()));
+        let maps = root.join("content/data/maps");
+        std::fs::create_dir_all(maps.join("deep")).unwrap();
+        let chunked = Map { chunk: 8, terrains: vec!["grass".into()], legend: BTreeMap::new(), terrain: vec![], levels: vec![], ..on.clone() };
+        let chunk = |levels: Vec<Vec<Level>>| Chunk { map: "deep".into(), chunk: [0, 0], terrain: vec![vec![0; 4]; 2], levels, ..Default::default() };
+        let mut cc = started.clone();
+        cc.maps.put(chunked.clone(), Space::Content);
+        let check = |levels: Vec<Vec<Level>>| {
+            std::fs::write(maps.join("deep/0_0.json"), to_text(&chunk(levels))).unwrap();
+            disk::check_chunks(&root, &cc)
+        };
+        let p = check(vec![vec![-20, -1, 0, 9], vec![ABYSS, ABYSS, 0, 0]]);
+        assert_eq!(p.len(), 3, "the prop, the actor and the start on the Abyss: {p:?}");
+        assert!(p.iter().all(|s| s.contains("on the Abyss")), "{p:?}");
+        for bad in [-21, 10] {
+            let p = check(vec![vec![bad, 0, 0, 0], vec![0; 4]]);
+            assert_eq!(p, ["maps/deep: chunk 0_0.json: levels must be -20 to 9, or the Abyss (-128)"], "{bad}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     /// A tall terrain growing grass props: none said of it when all is well; a prop that isn't
     /// there, a weight of nothing, sizes the wrong way round, too thick, and growth on ground
@@ -1781,7 +1931,7 @@ mod tests {
         legend.insert("g".to_string(), "grass".to_string());
         let levels = ["22222222", "22222222", "11111111", "11111111", "11111111", "11111111"].map(String::from).to_vec();
         let ramps = vec![Ramp { at: [1, 1], size: [2, 1], up: "n".into(), ..Default::default() }, Ramp { at: [5, 1], size: [2, 1], up: "n".into(), ..Default::default() }];
-        let placed = |id: &str, at: [f64; 2], level: u8| Placed { prop: id.into(), at, level, ..Default::default() };
+        let placed = |id: &str, at: [f64; 2], level: Level| Placed { prop: id.into(), at, level, ..Default::default() };
         let props = vec![
             // on the first ramp, its centre; then another one there
             placed("steps", [2.0, 1.5], 2),

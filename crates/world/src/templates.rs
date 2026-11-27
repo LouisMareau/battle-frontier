@@ -6,7 +6,7 @@
 
 use std::collections::HashSet;
 
-use content::{script, Actor, Building, Content, Event, Placed, Template};
+use content::{script, Actor, Building, Content, Event, Level, Placed, Template};
 
 use crate::WorldMap;
 
@@ -46,12 +46,12 @@ impl Picks {
     }
 }
 
-/// The lowest ground under an area (0 when none of it is on the map).
-pub fn base_level(map: &WorldMap, area: [i32; 4]) -> u8 {
-    let mut lowest: Option<u8> = None;
+/// The lowest ground under an area (0 when none of it is on the map; the Abyss isn't ground).
+pub fn base_level(map: &WorldMap, area: [i32; 4]) -> Level {
+    let mut lowest: Option<Level> = None;
     for z in area[1]..area[1] + area[3] {
         for x in area[0]..area[0] + area[2] {
-            if let Some(l) = map.level_at(x, z) {
+            if let Some(l) = map.ground_at(x, z) {
                 lowest = Some(lowest.map_or(l, |m| m.min(l)));
             }
         }
@@ -67,7 +67,7 @@ fn moved_event(e: &Event, by: [i32; 2], renames: &[(String, String)], id: String
     Event { id, area: moved_area(e.area, by), script: script::shift(&e.script, by, renames), ..e.clone() }
 }
 
-fn moved_actor(a: &Actor, by: [i32; 2], level: u8, renames: &[(String, String)], id: String, event_id: &mut dyn FnMut(&str) -> String) -> Actor {
+fn moved_actor(a: &Actor, by: [i32; 2], level: Level, renames: &[(String, String)], id: String, event_id: &mut dyn FnMut(&str) -> String) -> Actor {
     Actor {
         id,
         at: [a.at[0] + by[0], a.at[1] + by[1]],
@@ -83,7 +83,7 @@ fn moved_actor(a: &Actor, by: [i32; 2], level: u8, renames: &[(String, String)],
 pub fn capture(map: &WorldMap, id: &str, name: &str, area: [i32; 4], picks: &Picks) -> Template {
     let by = [-area[0], -area[1]];
     let base = base_level(map, area);
-    let rel = |l: u8| l.saturating_sub(base);
+    let rel = |l: Level| l.saturating_sub(base).max(0);
     let none: Vec<(String, String)> = vec![];
     Template {
         id: id.to_string(),
@@ -122,7 +122,9 @@ fn unique(id: &str, taken: &mut HashSet<String>) -> String {
 
 /// Puts a copy of a template down with its north-west corner on cell `at`. Refused when
 /// part of it would go off the map, or a building of it onto another building's cells.
-pub fn stamp(map: &mut WorldMap, t: &Template, at: [i32; 2], max_level: u8) -> Result<Stamped, String> {
+/// What it brings stands on its levels from the lowest ground there, kept within
+/// `min_level..=max_level`.
+pub fn stamp(map: &mut WorldMap, t: &Template, at: [i32; 2], min_level: Level, max_level: u8) -> Result<Stamped, String> {
     let (w, h) = (t.size[0].max(1) as i32, t.size[1].max(1) as i32);
     if at[0] < 0 || at[1] < 0 || at[0] + w > map.width as i32 || at[1] + h > map.height as i32 {
         return Err(format!("{} doesn't fit there: part of it would go off the map", t.name));
@@ -134,7 +136,7 @@ pub fn stamp(map: &mut WorldMap, t: &Template, at: [i32; 2], max_level: u8) -> R
         }
     }
     let base = base_level(map, [at[0], at[1], w, h]);
-    let level = |l: u8| base.saturating_add(l).min(max_level);
+    let level = |l: Level| base.saturating_add(l).clamp(min_level, max_level.min(Level::MAX as u8) as Level);
     let mut out = Stamped::default();
     // the ids it brings, made unique on this map
     let mut actor_ids: HashSet<String> = map.actors.iter().map(|a| a.id.clone()).collect();
@@ -220,7 +222,7 @@ mod tests {
         let (mut m, content) = map();
         let t = capture(&m, "square", "Square", [2, 2, 8, 6], &Picks::inside(&m, &content, [2, 2, 8, 6]));
         // on flat ground at level 0, twenty cells east
-        let s = stamp(&mut m, &t, [20, 12], 9).expect("room there");
+        let s = stamp(&mut m, &t, [20, 12], -20, 9).expect("room there");
         assert_eq!((s.props, s.buildings.len(), s.actors, s.events), (2, 1, 1, 1));
         let lamp = &m.props[3];
         assert_eq!((lamp.at, lamp.level, lamp.offset), ([22.5, 13.5], 0, [0.2, -0.1]));
@@ -236,12 +238,38 @@ mod tests {
         assert_eq!((step.id.as_str(), step.area, step.script.clone()), ("step_2", [21, 16, 2, 1], vec!["face bo_2 player".to_string()]));
         assert!(s.renamed.contains(&("bo".into(), "bo_2".into())) && s.renamed.contains(&("hut".into(), "hut_2".into())));
         // a second copy: ids go on counting
-        stamp(&mut m, &t, [20, 3], 9).unwrap();
+        stamp(&mut m, &t, [20, 3], -20, 9).unwrap();
         assert_eq!(m.actors.last().unwrap().id, "bo_3");
         // off the map, or on a building: refused, the map unchanged
         let before = (m.props.len(), m.buildings.len());
-        assert!(stamp(&mut m, &t, [25, 15], 9).unwrap_err().contains("off the map"));
-        assert!(stamp(&mut m, &t, [21, 13], 9).unwrap_err().contains("another building"));
+        assert!(stamp(&mut m, &t, [25, 15], -20, 9).unwrap_err().contains("off the map"));
+        assert!(stamp(&mut m, &t, [21, 13], -20, 9).unwrap_err().contains("another building"));
         assert_eq!((m.props.len(), m.buildings.len()), before);
+    }
+
+    #[test]
+    fn stamps_stand_on_ground_below_0_within_the_levels() {
+        let (mut m, content) = map();
+        let t = capture(&m, "square", "Square", [2, 2, 8, 6], &Picks::inside(&m, &content, [2, 2, 8, 6]));
+        // the ground there on -3, a cell of it the Abyss (not ground: the lowest is -3)
+        for z in 12..18 {
+            for x in 20..28 {
+                let i = m.index(x, z).unwrap();
+                m.level[i] = -3;
+            }
+        }
+        let hole = m.index(21, 12).unwrap();
+        m.level[hole] = content::ABYSS;
+        assert_eq!(base_level(&m, [20, 12, 8, 6]), -3);
+        let s = stamp(&mut m, &t, [20, 12], -20, 9).unwrap();
+        assert_eq!((m.props[3].level, m.buildings[s.buildings[0]].level), (-3, -2), "the lamp on the ground, the hut a level up as it was");
+        // kept within the world's levels, below and above
+        let mut low = map().0;
+        assert!(stamp(&mut low, &t, [20, 12], 0, 0).is_ok());
+        assert_eq!(low.buildings.last().unwrap().level, 0, "the hut held at the top level");
+        // captured on ground below 0, the levels from the lowest ground there
+        let back = capture(&m, "again", "Again", [20, 12, 8, 6], &Picks::inside(&m, &content, [20, 12, 8, 6]));
+        assert_eq!(back.buildings[0].level, 1);
+        assert!(back.props.iter().all(|p| p.level == 0));
     }
 }

@@ -37,7 +37,7 @@ pub(super) struct Templates {
 #[derive(Clone, Debug)]
 pub(super) enum Ghost {
     Template { id: String, corner: [i32; 2], fits: bool },
-    Prop { id: String, at: [f64; 2], level: u8 },
+    Prop { id: String, at: [f64; 2], level: content::Level },
 }
 
 fn slug(name: &str) -> String {
@@ -285,7 +285,7 @@ impl MapEditor {
             Some(id) => self.content.templates.get(id).map(|t| {
                 let corner = [x - t.size[0] as i32 / 2, z - t.size[1] as i32 / 2];
                 let mut probe = self.map.clone();
-                let fits = stamp(&mut probe, t, corner, self.max_level).is_ok();
+                let fits = stamp(&mut probe, t, corner, self.min_level, self.max_level).is_ok();
                 Ghost::Template { id: id.to_string(), corner, fits }
             }),
             None => self.content.props.get(payload).map(|_| {
@@ -304,7 +304,7 @@ impl MapEditor {
                 let Some(t) = self.content.templates.get(&id).cloned() else { return };
                 super::make_room(&self.map);
                 let before = self.map.clone();
-                match stamp(&mut self.map, &t, corner, self.max_level) {
+                match stamp(&mut self.map, &t, corner, self.min_level, self.max_level) {
                     Ok(s) => {
                         self.undo.push(before);
                         self.redo.clear();

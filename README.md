@@ -90,7 +90,7 @@ node tools/rampcheck.mjs               # ramps: one dragged along a step's top, 
 node tools/grasscheck.mjs              # grown grass as copies: a field of a made-up 16,000-vertex grass, culled on the GPU, its vertices within what the picture shows near, mid and far (the finest levels up close, none far off), the frame rate, no error
 node tools/bladecheck.mjs [--webgl]    # a meadow made on the GPU: a field of grass, daisies and poppies, culled on the GPU, the finest templates up close and the simplest far off, only a few of a cell's blades from the farthest, its vertices within what the picture shows, the frame rate, no error; the blades swaying in the wind up close (the picture changing moment to moment), still when the wind is calm and when the plants are rigid, giving way round the walker's feet (the picture there differs with the trampling on and off, not further off); --webgl: on WebGL 2 (WebGPU hidden), culled on the CPU patch by patch
 node tools/jumpcheck.mjs               # jumps: two clicks two cells apart over a ditch, refused onto another level and into a pond (saying why), jumped over and back on foot in an arc, a ledge jumped down with Shift (not without, never back up), one way (there, never back) and turned round, an end's level kept under the brush, removed with Delete and back with an undo, saved
-node tools/levelcheck.mjs              # painting levels: the brush on the cell under the pointer, on its own ground, whatever the level picked (raised from the lowland, sunk from a hill's top), a stroke held still painting its own cells and no more, ground raised to meet a hill's top joining it with no seam, saved
+node tools/levelcheck.mjs              # painting levels: the brush on the cell under the pointer, on its own ground, whatever the level picked (raised from the lowland, sunk from a hill's top), a stroke held still painting its own cells and no more, ground raised to meet a hill's top joining it with no seam, a pit sunk below 0 and the Abyss painted in it (both found by the pointer), saved
 node tools/zonecheck.mjs               # creatures roaming, the debug view, a zone painted and linked to a treeline
 node tools/menucheck.mjs               # the main menu: Continue, New game (and its question), the Options kept, the Editor's welcome and Menu, where new games start ("Start new games here", picked on the map: clicked, dragged to face a way, turned, marked, in the World view), Publish in the browser against a stand-in GitHub (its sign-in starting with a token, signed in by a code instead, the start saved sent as a pull request from a fork, signed out; a code GitHub keeps turning away given up on, a token pasted), and what the editor saves kept in the browser (nothing downloaded: a cell painted saved by itself, all of it there when the page opens again, listed in "Saved in this browser", one zip of it, then forgotten)
 node tools/padcheck.mjs                # controllers (stand-ins for the Gamepad API): taking over and handing back, the menu, the Options, the overworld
@@ -172,7 +172,8 @@ runs before every web build; the import writes temporary/'s). A deployed site on
 A map is a grid. Each cell has a terrain and the level its ground stands at; a level is one
 cell high: half a building's floor, which is the main character's height plus some room
 (`settings/world.json`: 1.5 + 0.5 cells), so floors of buildings stack on every other step. Cells are stored as rows of characters
-(`terrain` with a `legend`, `levels` as 0-9 then a-z, `areas` for tree areas), props as a
+(`terrain` with a `legend`, `levels` as 0-9 then a-z, below 0 and the Abyss as symbols: see
+**Levels below 0 and the Abyss** below, `areas` for tree areas), props as a
 list (`prop`, `at` in cells, `level`, `turn`, `scale`, `offset`), the flooring out of doors as
 `floors` (each cell's `tile` and `turn`, `flip` for one mirrored, `by_hand` for one put by
 hand). A placed prop stays on
@@ -204,8 +205,9 @@ A map is 2048 cells a side at most (a cell is about a metre: two kilometres); pa
 it's kept in **chunk files** (the editor switches to them, and the content check says so of a
 record in rows). A big map is stored as **chunk files** instead: the record keeps its lists and says
 `"chunk": 64` with a `terrains` list, and the cells live in `data/maps/<id>/<x>_<z>.json`,
-one file per 64 × 64 square, as rows of numbers (the terrain's index in that list, the level
-as a number, so neither has a limit) with the tree areas and zones the same way. A square with
+one file per 64 × 64 square, as rows of numbers (the terrain's index in that list, with no
+limit, and the level as a number: -20 to 9, -128 for the Abyss) with the tree areas and zones
+the same way. A square with
 no file is blank, so a large, mostly empty world costs little; an edit touches few files. The
 editor reads either form and saves the one the map asks for ("Chunk files" in the inspector,
 or in the New map box); `content chunk MAP` and `unchunk MAP` convert; `content check` reads
@@ -214,6 +216,26 @@ within reach of the camera are built (a few per frame, nearest first) and the fa
 and an edit rebuilds only the squares it touched and works out again only what it can reach,
 so even a 2000 × 1500 map takes any stroke or undo in under 26 ms a frame (Performance, big
 maps).
+
+**Levels below 0 and the Abyss.** The ground goes from the world's `min_level` (-20, the ocean
+floor) to its `max_level` (9), both in `settings/world.json`; a record that doesn't say
+`min_level` gets -20. A level below 0 stands that many levels down, cliffs and ramps as above
+(a ramp can go from 0 down to -1; none goes down from the lowest level). A cell can also be
+the **Abyss**: a hole with no floor, kept for quests and zones to come. Nothing is drawn on
+it (no ground, no grass, no trees); the cliffs round it go straight down to four levels under the
+map's lowest ground (or under 0, if none is lower). Nobody walks onto it or out of it, no creature spawns on it, and the
+content check refuses anything put on it: a prop, an actor, a building, a flooring, a ramp, a
+jump's end, a link's treeline or the start of new games (zones, tree areas and events may
+cover it). In rows, 0-9 and a-z keep their meaning (A-Z reads as a-z) and the new levels
+have characters of their own:
+
+| level | -1 | -2 | -3 | -4 | -5 | -6 | -7 | -8 | -9 | -10 | -11 | -12 | -13 | -14 | -15 | -16 | -17 | -18 | -19 | -20 | Abyss |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| row | `!` | `#` | `$` | `%` | `&` | `(` | `)` | `*` | `+` | `,` | `-` | `/` | `:` | `;` | `<` | `=` | `>` | `?` | `@` | `[` | `~` |
+
+In chunk files a level is its number, and the Abyss is -128. Maps made with levels 0 to 9
+need nothing done to them: they read and save as before, character for character (a test
+reads every map in `content/data/maps` and writes it back to the same text).
 
 - **Terrains** are painted per cell; the border between two is drawn by the ground shader
   (the four nearest cells vote with noise and priority), so edges come out organic and
@@ -242,7 +264,10 @@ maps).
   terrain's Rigidity (how stiff what grows on it is, to the wind and to feet alike: see the
   meadows below) and Grows
   here's plants are cards whose headers line up (colour and name, how often and ✕), their
-  settings in boxes; the Paint tab's brush is pinned at the Toolbox's foot. Raised cells get
+  settings in boxes; the Paint tab's brush is pinned at the Toolbox's foot. Its **Paint the
+  Abyss (reserved)**, in red, makes holes with no floor of what it paints, whatever the level
+  picked (never under a building, a prop, an actor, a flooring or a jump's end: the bottom bar
+  says what's there); a right-click on the Abyss picks it. Raised cells get
   cliff faces of rock (layered
   slabs, cracks, lumps; in the terrain's side colour), every edge bevelled: the top edge
   goes down, the ground at the foot comes up into it (not water), and an outer corner
@@ -586,7 +611,7 @@ the next row when one doesn't fit. Its
 **Menu** goes back to the main menu, to the **Content** (every
 record, both spaces) and to the **Test battles** (every encounter by region, to try it, with
 the party at its level or the AI on your side; a battle goes back to them), and shows the
-welcome again ("About the editor"). The tools and the level (PageUp/PageDown) are
+welcome again ("About the editor"). The tools and the level (-20 to 9, PageUp/PageDown) are
 at the top of the **Toolbox** (on the left), the tool's settings under them; the **Inspector**
 (on the right) shows what's selected (a prop, a building), or the map itself (name, size,
 what's on it), its rows as wide as it is; the bar at the bottom shows the cell under the

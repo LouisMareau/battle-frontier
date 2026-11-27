@@ -608,8 +608,9 @@ impl MapEditor {
             return None;
         }
         let next = (cell.0 + d.0, cell.1 + d.1);
-        let (here, there) = (self.map.level_at(cell.0, cell.1)?, self.map.level_at(next.0, next.1)?);
-        if here != there + 1 {
+        // (never down into the Abyss: it has no ground)
+        let (here, there) = (self.map.ground_at(cell.0, cell.1)?, self.map.ground_at(next.0, next.1)?);
+        if here as i32 != there as i32 + 1 {
             return None;
         }
         let indoors = |c: (i32, i32)| self.map.buildings.iter().any(|b| b.covers(c));

@@ -24,7 +24,7 @@ pub mod trees;
 use std::collections::{BTreeMap, HashMap};
 use std::hash::{BuildHasherDefault, Hasher};
 
-use content::{side_step, Actor, Ambience, Building, Cells, Chunk, Content, Event, Map, Placed, Ramp, SpawnLink, TreeArea, Zone};
+use content::{side_step, Actor, Ambience, Building, Cells, Chunk, Content, Event, Level, Map, Placed, Ramp, SpawnLink, TreeArea, Zone};
 
 /// Whether two runs of cells are the same: a big map's rows are looked over after each edit
 /// for what changed, so eight bytes at a time.
@@ -94,7 +94,7 @@ pub struct WorldMap {
     /// terrain ids, by index (what `terrain` holds)
     pub terrains: Vec<String>,
     pub terrain: Vec<u16>,
-    pub level: Vec<u8>,
+    pub level: Vec<Level>,
     /// 0: none, else 1 + the index in `tree_areas`
     pub area: Vec<u8>,
     pub tree_areas: Vec<TreeArea>,
@@ -253,8 +253,15 @@ impl WorldMap {
         self.inside(x, z).then(|| z as usize * self.width + x as usize)
     }
 
-    pub fn level_at(&self, x: i32, z: i32) -> Option<u8> {
+    /// A cell's level as painted (the Abyss too); None off the map.
+    pub fn level_at(&self, x: i32, z: i32) -> Option<Level> {
         self.index(x, z).map(|i| self.level[i])
+    }
+
+    /// The level of a cell's ground: None off the map and on the Abyss, which has no floor
+    /// (nothing is drawn there, nothing stands or steps on it, as past the map's edge).
+    pub fn ground_at(&self, x: i32, z: i32) -> Option<Level> {
+        self.level_at(x, z).filter(|&l| l != content::ABYSS)
     }
 
     pub fn terrain_at(&self, x: i32, z: i32) -> Option<&str> {
@@ -439,13 +446,13 @@ impl WorldMap {
     }
 
     /// Which cells the player can't walk on (on foot): tree areas, blocking terrain and
-    /// water, blocking props. Cliffs are edges between cells, see `can_step`.
+    /// water, blocking props, the Abyss. Cliffs are edges between cells, see `can_step`.
     pub fn blocked(&self, content: &Content) -> Vec<bool> {
         let mut out = vec![false; self.width * self.height];
         // each of the map's terrains, walked on or not (looked up once, not for every cell)
         let walks: Vec<bool> = self.terrains.iter().map(|id| content.terrains.get(id).map(|t| t.walk == "walk").unwrap_or(true)).collect();
         for (i, b) in out.iter_mut().enumerate() {
-            *b = self.area[i] > 0 || !walks.get(self.terrain[i] as usize).copied().unwrap_or(true);
+            *b = self.area[i] > 0 || !walks.get(self.terrain[i] as usize).copied().unwrap_or(true) || self.level[i] == content::ABYSS;
         }
         // what stands on the ground floor of buildings, and outside them
         for b in &self.buildings {
@@ -500,7 +507,7 @@ impl WorldMap {
 
     /// The ground's height at a point (in cells) of a cell on `level`: the level's, or where a
     /// ramp goes down from that level, the ramp's there.
-    pub fn ground_y(&self, px: f32, pz: f32, level: u8, level_height: f32) -> f32 {
+    pub fn ground_y(&self, px: f32, pz: f32, level: Level, level_height: f32) -> f32 {
         let (x, z) = (px.floor() as i32, pz.floor() as i32);
         let base = level as f32 * level_height;
         match self.ramp_at(x, z) {
@@ -510,9 +517,10 @@ impl WorldMap {
     }
 
     /// How high a cell's ground is, in levels, halfway along its side towards (dx, dz): its
-    /// level, or on a ramp the ramp's (smooth) height there, a level down at its foot.
+    /// level, or on a ramp the ramp's (smooth) height there, a level down at its foot. None
+    /// off the map and on the Abyss.
     pub fn edge_level(&self, x: i32, z: i32, (dx, dz): (i32, i32)) -> Option<f32> {
-        let l = self.level_at(x, z)? as f32;
+        let l = self.ground_at(x, z)? as f32;
         Some(match self.ramp_at(x, z) {
             Some(r) => l - 1.0 + ramps::profile(r.along(x as f64 + 0.5 + dx as f64 * 0.5, z as f64 + 0.5 + dz as f64 * 0.5).0 as f32),
             None => l,
@@ -532,15 +540,17 @@ impl WorldMap {
 
     /// Is there a building's wall (and no door) between two side-by-side cells, at a level
     /// (its floors `content::FLOOR_LEVELS` levels each)?
-    pub fn wall_between(&self, a: (i32, i32), b: (i32, i32), level: u8) -> bool {
+    pub fn wall_between(&self, a: (i32, i32), b: (i32, i32), level: Level) -> bool {
         let dir = (b.0 - a.0, b.1 - a.1);
         let side_of = |d: (i32, i32)| ["n", "e", "s", "w"].into_iter().find(|s| side_step(s) == Some(d));
-        let span = content::FLOOR_LEVELS as usize;
+        let span = content::FLOOR_LEVELS as i32;
         for bd in &self.buildings {
-            if level < bd.level || level as usize >= bd.level as usize + bd.floors.len() * span {
+            // how far up the building, in levels (below 0 too: in i32, never wrapping)
+            let up = level as i32 - bd.level as i32;
+            if up < 0 || up >= bd.floors.len() as i32 * span {
                 continue;
             }
-            let floor = &bd.floors[(level - bd.level) as usize / span];
+            let floor = &bd.floors[(up / span) as usize];
             let (ra, rb) = ((a.0 - bd.at[0], a.1 - bd.at[1]), (b.0 - bd.at[0], b.1 - bd.at[1]));
             // the wall segment crossed: on the inside cell, facing the outside one
             let (cell, side) = match (bd.has(ra.0, ra.1), bd.has(rb.0, rb.1)) {
@@ -659,6 +669,124 @@ mod tests {
         assert!(!m.can_step(&blocked, (5, 2), (4, 2)), "the east wall");
         assert!(m.can_step(&blocked, (3, 3), (2, 3)), "inside");
         assert!(m.can_step(&blocked, (6, 2), (5, 2)), "outside");
+    }
+
+    #[test]
+    fn the_abyss_is_never_walked_on_nor_stood_on() {
+        let mut m = WorldMap::new("t", "Test", 5, 3, "grass");
+        m.level.fill(-2);
+        let abyss = m.index(2, 1).unwrap();
+        m.level[abyss] = content::ABYSS;
+        assert_eq!((m.level_at(2, 1), m.ground_at(2, 1), m.ground_at(1, 1)), (Some(content::ABYSS), None, Some(-2)));
+        let blocked = m.blocked(&Content::default());
+        assert!(blocked[abyss] && blocked.iter().filter(|&&b| b).count() == 1, "only the Abyss blocks");
+        for from in [(1, 1), (3, 1), (2, 0), (2, 2)] {
+            let d = (2 - from.0, 1 - from.1);
+            assert!(!m.ground_steps(from, (2, 1)) && !m.ground_steps((2, 1), from), "{from:?}");
+            assert!(!m.can_step(&blocked, from, (2, 1)) && !m.can_step(&[false; 15], from, (2, 1)), "{from:?}");
+            assert_eq!(m.edge_level(2, 1, (-d.0, -d.1)), None);
+        }
+        // on ground below 0, walking goes on as on 0
+        assert!(m.can_step(&blocked, (0, 0), (1, 0)) && m.can_step(&blocked, (1, 0), (2, 0)));
+        assert_eq!(m.ground_y(0.5, 0.5, -2, 2.0), -4.0);
+        // the round trip keeps it
+        let back = WorldMap::from_record(&m.to_record());
+        assert_eq!(back.level, m.level);
+    }
+
+    #[test]
+    fn walls_stand_on_ground_below_0_too() {
+        let mut m = WorldMap::new("t", "Test", 8, 8, "grass");
+        m.level.fill(-3);
+        m.buildings.push(Building {
+            id: "hut".into(),
+            at: [2, 2],
+            level: -3,
+            cells: vec!["##".into(), "##".into()],
+            floors: vec![Floor::default(), Floor::default()],
+            ..Default::default()
+        });
+        // two floors of two levels each: -3 to 0, the roof from 1
+        for level in [-3, -2, -1, 0] {
+            assert!(m.wall_between((1, 2), (2, 2), level), "level {level}");
+        }
+        for level in [-4, 1, 9, content::ABYSS] {
+            assert!(!m.wall_between((1, 2), (2, 2), level), "level {level}");
+        }
+        assert!(!m.can_step(&[false; 64], (1, 2), (2, 2)) && m.can_step(&[false; 64], (1, 1), (2, 1)));
+    }
+
+    /// A small map as a mapper saves it, on -20, -1, 0 and the Abyss (rows: '[' -20, '!' -1,
+    /// '~' the Abyss): valid, read into the engine's map at its levels, drawn and walked as
+    /// they say, and written back word for word, in rows and in chunks.
+    #[test]
+    fn a_map_below_0_with_the_abyss_from_its_file_to_its_ground() {
+        let saved = r#"{"id": "deep", "name": "Deep", "width": 5, "height": 3, "legend": {"g": "grass"}, "terrain": ["ggggg", "ggggg", "ggggg"], "levels": ["[[!0~", "[[!0~", "[!!00"]}"#;
+        let m: Map = serde_json::from_str(saved).unwrap();
+        let mut c = Content::default();
+        c.terrains.put(content::Terrain { id: "grass".into(), pattern: "grass".into(), walk: "walk".into(), ..Default::default() }, content::Space::Content);
+        c.maps.put(m.clone(), content::Space::Content);
+        let problems: Vec<String> = c.validate().into_iter().filter(|p| p.starts_with("maps/deep")).collect();
+        assert!(problems.is_empty(), "{problems:?}");
+        let w = WorldMap::from_record(&m);
+        assert_eq!([w.level_at(0, 0), w.level_at(2, 0), w.level_at(3, 0), w.level_at(4, 0), w.level_at(1, 2)], [Some(-20), Some(-1), Some(0), Some(content::ABYSS), Some(-1)]);
+        assert_eq!((w.ground_at(4, 1), w.ground_y(0.5, 0.5, -20, 2.0), w.ground_y(2.5, 0.5, -1, 2.0)), (None, -40.0, -2.0));
+        // walked: along -20 and onto -1 ... no (a cliff); off 0 into the Abyss: no
+        let blocked = w.blocked(&c);
+        assert!(blocked[4] && blocked[9] && !blocked[14] && blocked.iter().filter(|&&b| b).count() == 2);
+        assert!(w.can_step(&blocked, (0, 0), (1, 0)) && !w.can_step(&blocked, (1, 0), (2, 0)) && !w.can_step(&blocked, (3, 0), (4, 0)));
+        assert!(w.can_step(&blocked, (1, 2), (2, 2)) && w.can_step(&blocked, (3, 2), (4, 2)));
+        // drawn: a top on -20 at its height, none over the Abyss
+        let (tops, _, _) = mesh::ground_region(&w, &c, 2.0, mesh::whole(&w), &mesh::Alone);
+        assert!(tops.vertices.iter().any(|v| v.pos[0] > 0.2 && v.pos[0] < 0.8 && (v.pos[1] + 40.0).abs() < 1e-4));
+        assert!(!tops.vertices.iter().any(|v| v.pos[0] > 4.01 && v.pos[2] < 1.99), "a top over the Abyss");
+        // written back: the same rows
+        assert_eq!(content::to_text(&w.to_record()), content::to_text(&m));
+        assert_eq!(w.to_record().levels, ["[[!0~", "[[!0~", "[!!00"]);
+        // in chunks: numbers, -128 the Abyss; read back from their text, the same cells
+        let mut big = w.clone();
+        big.chunk = content::CHUNK;
+        let (header, chunks) = big.records();
+        let text = content::to_text(&chunks[0]);
+        assert!(text.contains("[-20, -20, -1, 0, -128]") && text.contains("[-20, -1, -1, 0, 0]"), "{text}");
+        let read: Chunk = serde_json::from_str(&text).unwrap();
+        let back = WorldMap::from_chunks(&header, &[read]);
+        assert_eq!(back.level, w.level);
+        assert_eq!(content::to_text(&back.to_chunks()[0]), text);
+    }
+
+    /// Every map of the game's (`BF_MAPS_ROOT`: another tree's) through the engine's map and
+    /// back: the same record and chunk files, word for word; its levels the old ones (0 up).
+    #[test]
+    fn the_games_maps_go_through_the_engine_unchanged() {
+        use std::path::{Path, PathBuf};
+        let root = std::env::var_os("BF_MAPS_ROOT").map(PathBuf::from).unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."));
+        let text = |p: &Path| std::fs::read_to_string(p).unwrap().replace("\r\n", "\n");
+        let mut seen = vec![];
+        for entry in std::fs::read_dir(root.join("content/data/maps")).unwrap().flatten() {
+            let path = entry.path();
+            if path.extension().is_none_or(|e| e != "json") {
+                continue;
+            }
+            let was = text(&path);
+            let m: Map = serde_json::from_str(&was).unwrap();
+            let chunks = if m.chunked() { content::disk::read_chunks(&root, content::Space::Content, &m).unwrap() } else { vec![] };
+            let w = WorldMap::from_chunks(&m, &chunks);
+            assert!(w.level.iter().all(|&l| l >= 0), "{}: an old map's levels", m.id);
+            let (header, again) = w.records();
+            assert_eq!(content::to_text(&header), was, "{}: its record", m.id);
+            let mut files: Vec<(String, String)> = chunks.iter().map(|c| format!("{}_{}.json", c.chunk[0], c.chunk[1])).map(|f| { let t = text(&path.with_extension("").join(&f)); (f, t) }).collect();
+            files.sort();
+            let mut written: Vec<(String, String)> = again.iter().map(|c| (format!("{}_{}.json", c.chunk[0], c.chunk[1]), content::to_text(c))).collect();
+            written.sort();
+            assert_eq!(written, files, "{}: its chunk files", m.id);
+            // and once more, from what it wrote: the same cells
+            let back = WorldMap::from_chunks(&header, &again);
+            assert!(back.level == w.level && back.terrain == w.terrain && back.area == w.area && back.zone == w.zone, "{}: the cells", m.id);
+            seen.push(m.id);
+        }
+        seen.sort();
+        assert!(seen.len() >= 3, "the game's maps: {seen:?}");
     }
 
     #[test]

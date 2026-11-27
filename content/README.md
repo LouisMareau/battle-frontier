@@ -26,6 +26,17 @@ Check everything resolves: `cargo run -p engine-content --bin content -- check`.
 Big maps are chunk files: `data/maps/<id>.json` says `"chunk": 64` and lists its
 `terrains`, and `data/maps/<id>/<x>_<z>.json` holds each 64 × 64 square's cells as rows of
 numbers (terrain index, level, tree area, zone); a square with no file is blank.
+
+Levels go from the world's `min_level` (-20, the ocean floor) to its `max_level` (9), both in
+`data/settings/world.json` (a record without `min_level` gets -20). In map rows, 0-9 then a-z
+are as ever; -1 to -20 are `!#$%&()*+,-/:;<=>?@[` in that order, and `~` is the **Abyss**. In
+chunk files a level is its number, and the Abyss is -128. Maps made with 0 to 9 load and save
+unchanged.
+
+The Abyss is a hole with no floor, reserved for quests and zones to come: nobody can walk
+onto it, nothing is drawn there, and the content check refuses anything placed on it (props,
+actors, buildings, floorings, ramps, jump ends, link treelines, the start of new games). Zones,
+tree areas and events may cover it. Paint it with the Ground tool's "Paint the Abyss".
 `content chunk MAP` converts a map, `unchunk MAP` converts it back. Worlds (`data/worlds/`)
 place maps as pieces on one grid of cells; pieces may touch (a seam, walked across where the
 levels match) but never overlap.

@@ -558,11 +558,13 @@ fn fbm(p: vec2<f32>) -> f32 {
 }
 
 // a cell of the map (its own coordinates; the texture has a ring of the cells around the
-// map first, the next maps' where there are some)
+// map first, the next maps' where there are some); its level is a signed byte (128 up are
+// below 0: -1 is 255, the Abyss -128)
 fn cell_at(c: vec2<i32>) -> vec2<i32> {
     let size = vec2<i32>(textureDimensions(cells));
     let t = textureLoad(cells, clamp(c + vec2<i32>(1, 1), vec2<i32>(0, 0), size - vec2<i32>(1, 1)), 0);
-    return vec2<i32>(i32(round(t.r * 255.0)), i32(round(t.g * 255.0)));
+    let l = i32(round(t.g * 255.0));
+    return vec2<i32>(i32(round(t.r * 255.0)), select(l, l - 256, l >= 128));
 }
 
 // is the cell in the editor's focus (the cells texture's blue channel)?

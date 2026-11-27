@@ -5,7 +5,10 @@
 // cells and no more (the cells it's raised don't pull it towards the camera); with level 0
 // picked, a cell of the hill's top sinks, the one under the pointer; ground raised to meet the
 // hill's top joins it with no seam (the ground shader told the cells' new levels: it shaded the
-// old cliff's foot along the join); the map saved, its levels changed there and nowhere else. Screenshots to screenshots/level-*.png. Exits 1 when
+// old cliff's foot along the join); below 0: PageDown past 0 picks -1 and a 3 x 3 dab sinks
+// lowland to it (the pointer finds the pit's floor), the Abyss (the Ground brush's reserved
+// option) makes a hole of its middle; the map saved, its levels changed there and nowhere
+// else ('!' for -1, '~' for the Abyss). Screenshots to screenshots/level-*.png. Exits 1 when
 // something fails.
 //     node tools/levelcheck.mjs
 import { mkdirSync, readFileSync, rmSync } from 'node:fs';
@@ -163,11 +166,34 @@ try {
   check('  raised to meet the hill: no seam where they join, the ground as light on both sides', mean(byJoin) > mean(onHill) * 0.93,
     `${mean(byJoin).toFixed(0)} by the join, ${mean(onHill).toFixed(0)} on the hill`);
 
+  // 3c. below 0: level -1 picked, a 3 x 3 pit of the lowland sunk to it; the Abyss in its
+  // middle (a pit one cell wide hides its floor behind the cell in front, seen from the south)
+  await browser.click(700, 889); // the status bar: the canvas gets the keys
+  for (let i = 0; i < 3; i++) await browser.key('PageDown');
+  check('level -1 picked, below 0', (await data('level')) === '-1', await data('level'));
+  await cmd('view:9,11,20,0,52');
+  await cmd('brush:1');
+  await sleep(600);
+  const low = await hover(8, 12, 0);
+  check('level -1 picked, the brush aims at the lowland cell under the pointer', low.under === '8,12,0', low.under);
+  await browser.click(...low.p);
+  await sleep(500);
+  await cmd('brush:0');
+  const below = await hover(8, 12, -1);
+  check('  a click sinks a pit below 0, and the pointer finds its floor', below.under === '8,12,-1', below.under);
+  await press('uiAbyss');
+  await browser.click(...(await hover(8, 12, -1)).p);
+  await sleep(500);
+  const abyss = await hover(8, 12, -1);
+  check('  the Abyss painted in its middle, found where the lowest ground is', abyss.under === '8,12,-128', abyss.under);
+  await shot('6-below-and-abyss');
+  await press('uiAbyss');
+
   // 4. saved: the levels changed there, and nowhere else
   await press('uiSave');
   await sleep(1500);
   const saved = JSON.parse(readFileSync(join(downloads, 'level_test.json'), 'utf8'));
-  const want = base.map((row, z) => [...row].map((c, x) => (x === 6 && z === 10) || (x >= 2 && x <= 4 && z >= 8 && z <= 10) || (z === 6 && (x === 12 || x === 13)) ? '2' : x === 14 && z === 5 ? '0' : c).join(''));
+  const want = base.map((row, z) => [...row].map((c, x) => (x === 6 && z === 10) || (x >= 2 && x <= 4 && z >= 8 && z <= 10) || (z === 6 && (x === 12 || x === 13)) ? '2' : x === 14 && z === 5 ? '0' : x === 8 && z === 12 ? '~' : x >= 7 && x <= 9 && z >= 11 && z <= 13 ? '!' : c).join(''));
   const off = [];
   for (let z = 0; z < H; z++) {
     for (let x = 0; x < W; x++) {

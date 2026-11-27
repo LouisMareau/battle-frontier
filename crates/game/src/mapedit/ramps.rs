@@ -147,7 +147,7 @@ impl MapEditor {
         }
         let (at, size) = ([x0, z0], [(x1 - x0 + 1) as u16, (z1 - z0 + 1) as u16]);
         let yaw = self.cam.yaw.to_radians();
-        let up = Ramp::rising(at, size, (yaw.sin(), yaw.cos()), &level)?;
+        let up = Ramp::rising(at, size, (yaw.sin(), yaw.cos()), &level, self.min_level)?;
         let r = Ramp { at, size, up, seed: seed_of(at, size), ..Default::default() };
         for (x, z) in r.cells() {
             if map.buildings.iter().any(|b| b.covers((x, z))) {
@@ -423,7 +423,11 @@ mod tests {
         assert!(ed.make_ramp((9, 6), (10, 7)).unwrap_err().contains("one cell deep"));
         assert!(ed.make_ramp((19, 7), (20, 7)).unwrap_err().contains("one level only"));
         assert!(ed.make_ramp((10, 3), (12, 3)).unwrap_err().contains("don't step down"));
+        // (on 0, level ground round it: 0 isn't the bottom any more, nothing steps down)
+        assert!(ed.make_ramp((3, 9), (6, 9)).unwrap_err().contains("don't step down"));
+        ed.min_level = 0;
         assert!(ed.make_ramp((3, 9), (6, 9)).unwrap_err().contains("nothing below level 0"));
+        ed.min_level = -20;
         assert_eq!(ed.map.ramps.len(), 1);
         // undone, and gone; one of a cell, and taken away
         ed.undo();

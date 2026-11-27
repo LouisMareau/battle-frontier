@@ -194,6 +194,8 @@ pub struct MapEditor {
     content: Arc<Content>,
     level_height: f32,
     max_level: u8,
+    /// the lowest level ground can be at (the world's)
+    min_level: content::Level,
     map: WorldMap,
     /// where the map came from (a new one is the game's own)
     space: Space,
@@ -206,11 +208,14 @@ pub struct MapEditor {
     lamps: bool,
     tool: Tool,
     /// the level tools work on
-    level: u8,
+    level: content::Level,
     /// 0: one cell, 1: 3x3, 2: 5x5...
     brush: i32,
     terrain: String,
     set_level: bool,
+    /// the Ground brush makes the Abyss of what it paints (reserved: a hole with no floor,
+    /// never reached on foot), whatever the level picked
+    abyss: bool,
     /// the Ground tool's ramps
     ramp: ramps::RampTool,
     /// the Ground tool's Floors tab: flooring out of doors
@@ -784,6 +789,7 @@ impl MapEditor {
         let mut ed = MapEditor {
             level_height: world.level_height() as f32,
             max_level: world.max_level,
+            min_level: world.min_level,
             cam: Camera { target: Vec3::ZERO, yaw: 0.0, pitch: 52.0, distance: 40.0, zoom: 1.0 },
             hours: 12.0,
             grid: true,
@@ -793,6 +799,7 @@ impl MapEditor {
             brush: 0,
             terrain,
             set_level: true,
+            abyss: false,
             ramp: ramps::RampTool::default(),
             floorer: floors::Floorer::default(),
             jump: jumps::JumpTool::default(),
@@ -1405,17 +1412,21 @@ impl MapEditor {
 
     /// The first cell top the ray meets on a map (the one open, or as it was).
     fn ground(map: &WorldMap, lh: f32, origin: Vec3, dir: Vec3) -> Option<(i32, i32)> {
-        let top = map.level.iter().copied().max().unwrap_or(0) as f32 * lh;
+        let floors = || map.level.iter().copied().filter(|&l| l != content::ABYSS);
+        let top = floors().max().unwrap_or(0) as f32 * lh;
+        // the lowest ground (0 at most); the Abyss, which has no floor, is picked there
+        let low = floors().min().unwrap_or(0).min(0) as f32 * lh;
         // start where the ray comes down to the highest ground
         let mut t = if origin.y > top && dir.y < 0.0 { (origin.y - top) / -dir.y } else { 0.0 };
         for _ in 0..6000 {
             let p = origin + dir * t;
-            if p.y < -1.0 {
+            if p.y < low - 1.0 {
                 return None;
             }
             let (x, z) = (p.x.floor() as i32, p.z.floor() as i32);
             if let Some(l) = map.level_at(x, z) {
-                if p.y <= map.ground_y(p.x, p.z, l, lh) + 0.001 {
+                let y = if l == content::ABYSS { low } else { map.ground_y(p.x, p.z, l, lh) };
+                if p.y <= y + 0.001 {
                     return Some((x, z));
                 }
             }
@@ -1518,14 +1529,21 @@ impl MapEditor {
                 self.need_cells = true;
                 self.stroke_ground = true;
             }
-            if self.set_level && self.map.level[i] != self.level {
+            let level = if self.abyss { content::ABYSS } else { self.level };
+            if (self.set_level || self.abyss) && self.map.level[i] != level {
                 // a jump's ends keep their level (one level, the two of them): their ground
                 // paints, no more
                 if self.map.jump_end(x, z) {
                     self.status = "A jump's ends keep their level: take the jump away to raise or sink them (their ground still paints)".into();
                     continue;
                 }
-                self.map.level[i] = self.level;
+                if self.abyss {
+                    if let Some(why) = self.abyss_taken(x, z) {
+                        self.status = format!("Nothing can stand on the Abyss: {why} is at {x}, {z} (its ground still paints)");
+                        continue;
+                    }
+                }
+                self.map.level[i] = level;
                 self.need_ground = true;
                 // what stood on the old ground keeps standing on it
                 self.need_trees = true;
@@ -1542,6 +1560,31 @@ impl MapEditor {
         if fresh {
             self.need_ground = true;
         }
+    }
+
+    /// What stands on a cell, that the Abyss can't have under it (a jump's ends are said apart).
+    fn abyss_taken(&self, x: i32, z: i32) -> Option<String> {
+        let on = |at: [f64; 2]| at[0].floor() as i32 == x && at[1].floor() as i32 == z;
+        if let Some(b) = self.map.buildings.iter().find(|b| b.covers((x, z))) {
+            return Some(format!("building \"{}\"", b.id));
+        }
+        if let Some(p) = self.map.props.iter().find(|p| on(p.at)) {
+            return Some(format!("\"{}\"", p.prop));
+        }
+        if let Some(a) = self.map.actors.iter().find(|a| a.at == [x, z]) {
+            return Some(format!("actor \"{}\"", a.id));
+        }
+        if self.map.floors.iter().any(|t| t.cell == [x, z]) {
+            return Some("a flooring".into());
+        }
+        None
+    }
+
+    /// The level a level key goes to: one up or down, from `min_level` to `max_level` (never
+    /// the Abyss: that's the Ground brush's own).
+    fn step_level(&self, up: bool) -> content::Level {
+        let l = self.level as i32 + if up { 1 } else { -1 };
+        l.clamp(self.min_level as i32, self.max_level as i32) as content::Level
     }
 
     fn paint_area(&mut self, centre: (i32, i32), remove: bool) {
@@ -1879,9 +1922,12 @@ impl MapEditor {
                 ui.label(RichText::new(format!("{} · {}×{}", self.map.id, self.map.width, self.map.height)).size(12.0));
                 if let Some((x, z)) = self.ground_hit {
                     let t = self.map.terrain_at(x, z).unwrap_or("?");
-                    let l = self.map.level_at(x, z).unwrap_or(0);
+                    let l = match self.map.level_at(x, z).unwrap_or(0) {
+                        content::ABYSS => "the Abyss".to_string(),
+                        l => format!("level {l}"),
+                    };
                     ui.separator();
-                    ui.label(RichText::new(format!("{x}, {z} · {t} · level {l}")).size(12.0).color(Color32::from_gray(150)));
+                    ui.label(RichText::new(format!("{x}, {z} · {t} · {l}")).size(12.0).color(Color32::from_gray(150)));
                 } else if let Some(id) = self.plane_hit.and_then(|p| self.around_at(p)) {
                     let name = self.around.maps.get(id).map(|n| n.map.name.clone()).unwrap_or_default();
                     ui.separator();
@@ -2250,7 +2296,7 @@ impl MapEditor {
                 self.level_height
             );
             ui.label(RichText::new("Level").size(11.5).color(Color32::from_gray(150))).on_hover_text(&about);
-            for l in 0..=self.max_level {
+            for l in self.min_level..=self.max_level as content::Level {
                 if ui.selectable_label(self.level == l, RichText::new(l.to_string()).size(11.5)).on_hover_text(&about).clicked() {
                     self.level = l;
                 }
@@ -2391,7 +2437,13 @@ impl MapEditor {
                 mark("uiBrush", &r);
                 ui.end_row();
             });
-            ui.checkbox(&mut self.set_level, format!("Set the level to {}", self.level)).on_hover_text("Painted cells rise or sink to the chosen level; off: only the terrain changes");
+            ui.add_enabled(!self.abyss, egui::Checkbox::new(&mut self.set_level, format!("Set the level to {}", self.level))).on_hover_text("Painted cells rise or sink to the chosen level; off: only the terrain changes");
+            const ABYSS_ABOUT: &str = "Reserved: the Abyss is a hole with no floor, kept for quests and zones to come. Nothing stands on it and no one walks onto it.";
+            let r = ui.checkbox(&mut self.abyss, RichText::new("Paint the Abyss (reserved)").color(Color32::from_rgb(220, 120, 110))).on_hover_text(ABYSS_ABOUT);
+            mark("uiAbyss", &r);
+            if self.abyss {
+                hint(ui, ABYSS_ABOUT);
+            }
             hint(ui, "Right-click picks a cell's terrain and level.");
         });
     }
@@ -2766,10 +2818,10 @@ impl MapEditor {
             }
         }
         if pressed(egui::Key::PageUp) || pressed(egui::Key::Plus) || pressed(egui::Key::Equals) {
-            self.level = (self.level + 1).min(self.max_level);
+            self.level = self.step_level(true);
         }
         if pressed(egui::Key::PageDown) || pressed(egui::Key::Minus) {
-            self.level = self.level.saturating_sub(1);
+            self.level = self.step_level(false);
         }
         if pressed(egui::Key::G) {
             self.grid = !self.grid;
@@ -2890,7 +2942,7 @@ impl MapEditor {
             self.plane_hit = Self::plane(o, d, self.level as f32 * self.level_height);
             // a stroke raising or sinking cells goes by the ground as it was when it began (the
             // undo step it made): the cells it's moved aren't what the pointer is over
-            let moving = self.stroke && self.tool == Tool::Ground && self.set_level && !self.ramp.on;
+            let moving = self.stroke && self.tool == Tool::Ground && (self.set_level || self.abyss) && !self.ramp.on;
             let was = if moving { self.undo.last().unwrap_or(&self.map) } else { &self.map };
             self.ground_hit = Self::ground(was, self.level_height, o, d);
         }
@@ -2947,7 +2999,10 @@ impl MapEditor {
                 if secondary_clicked {
                     if let Some((x, z)) = self.ground_hit {
                         self.terrain = self.map.terrain_at(x, z).unwrap_or("grass").to_string();
-                        self.level = self.map.level_at(x, z).unwrap_or(0);
+                        match self.map.level_at(x, z).unwrap_or(0) {
+                            content::ABYSS => self.abyss = true,
+                            l => (self.level, self.abyss) = (l, false),
+                        }
                     }
                 }
                 if self.ramp.on {
@@ -3187,19 +3242,20 @@ impl MapEditor {
                 // on the cell under the pointer, on its own ground
                 if let Some((x, z)) = self.ground_hit {
                     let size = (self.brush * 2 + 1) as f32;
-                    let l = self.map.level_at(x, z).unwrap_or(0);
-                    let color = if self.tool == Tool::Trees && (self.remove_cells) { [1.0, 0.35, 0.3, 0.4] } else { [1.0, 1.0, 1.0, 0.35] };
+                    let l = self.map.ground_at(x, z).unwrap_or(0);
+                    let abyss = self.tool == Tool::Ground && self.abyss && !self.ramp.on && !self.floorer.on;
+                    let color = if (self.tool == Tool::Trees && self.remove_cells) || abyss { [1.0, 0.35, 0.3, 0.4] } else { [1.0, 1.0, 1.0, 0.35] };
                     shapes.push(rect_at(x as f32 + 0.5, l as f32 * lh + 0.04, z as f32 + 0.5, size, size, color));
                     // painting a level: where it rises or sinks to, outlined (seen through the
                     // ground it sinks into)
-                    if self.tool == Tool::Ground && self.set_level && l != self.level {
+                    if self.tool == Tool::Ground && self.set_level && !abyss && l != self.level {
                         let (cx, y, cz, h, t) = (x as f32 + 0.5, self.level as f32 * lh + 0.04, z as f32 + 0.5, size / 2.0, 0.08);
                         for (ox, oz, w, d) in [(0.0, -h, size + t, t), (0.0, h, size + t, t), (-h, 0.0, t, size - t), (h, 0.0, t, size - t)] {
                             overlays.push(rect_at(cx + ox, y, cz + oz, w, d, [1.0, 1.0, 1.0, 0.55]));
                         }
                         // a jump's ends keep their level: crimson
                         for (jx, jz) in self.brush_cells((x, z)).into_iter().filter(|&(jx, jz)| self.map.jump_end(jx, jz)) {
-                            let y = self.map.level_at(jx, jz).unwrap_or(0) as f32 * lh + 0.05;
+                            let y = self.map.ground_at(jx, jz).unwrap_or(0) as f32 * lh + 0.05;
                             shapes.push(rect_at(jx as f32 + 0.5, y, jz as f32 + 0.5, 0.94, 0.94, [1.0, 0.35, 0.3, 0.45]));
                         }
                     }
@@ -3311,5 +3367,46 @@ impl MapEditor {
     /// chest), while there's one (on foot in the editor, and the overworld).
     fn see_through(&self, now: f64) -> Option<(Vec3, f32)> {
         self.walker.as_ref().map(|w| (w.pos(now) + Vec3::Y, SEE_THROUGH))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The level keys go from the world's lowest level to its highest and never onto the Abyss;
+    /// the Ground brush paints levels below 0 and the Abyss (not where something stands), saved
+    /// as their row characters; the pointer finds ground below 0 and the Abyss's cells.
+    #[test]
+    fn the_ground_brush_paints_below_0_and_the_abyss() {
+        let mut ed = jumps::tests::editor();
+        assert_eq!((ed.min_level, ed.max_level), (-20, 9));
+        ed.level = -19;
+        ed.level = ed.step_level(false);
+        assert_eq!(ed.level, -20);
+        assert_eq!(ed.step_level(false), -20, "no lower than the world's lowest");
+        ed.level = 9;
+        assert_eq!(ed.step_level(true), 9);
+        // a level below 0, then the Abyss: the level picked stays a level
+        (ed.set_level, ed.level, ed.brush) = (true, -1, 0);
+        ed.paint_ground((8, 4));
+        ed.abyss = true;
+        ed.paint_ground((9, 4));
+        assert_eq!((ed.map.level_at(8, 4), ed.map.level_at(9, 4), ed.level), (Some(-1), Some(content::ABYSS), -1));
+        // not under the hut, nor under a prop
+        ed.map.props.push(Placed { prop: "rock".into(), at: [10.5, 4.5], level: 1, ..Default::default() });
+        ed.paint_ground((2, 8));
+        assert!(ed.status.contains("Nothing can stand on the Abyss: building \"hut\" is at 2, 8"), "{}", ed.status);
+        ed.paint_ground((10, 4));
+        assert!(ed.status.contains("\"rock\" is at 10, 4"), "{}", ed.status);
+        assert_eq!((ed.map.level_at(2, 8), ed.map.level_at(10, 4)), (Some(1), Some(1)));
+        // saved: '!' for -1, '~' for the Abyss
+        let (saved, _) = ed.map.records();
+        assert_eq!(&saved.levels[4][8..11], "!~1", "{:?}", saved.levels[4]);
+        // the pointer, straight down: ground far below 0, and the Abyss (where the lowest
+        // ground is)
+        ed.map.level[4 * 12 + 8] = -12;
+        let down = |x: f32, z: f32| MapEditor::ground(&ed.map, 1.0, Vec3::new(x, 20.0, z), Vec3::NEG_Y);
+        assert_eq!((down(8.5, 4.5), down(9.5, 4.5), down(10.5, 4.5)), (Some((8, 4)), Some((9, 4)), Some((10, 4))));
     }
 }

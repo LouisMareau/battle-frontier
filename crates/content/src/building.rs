@@ -25,7 +25,7 @@ pub struct Building {
     /// the map cell of its rows' north-west corner
     pub at: [i32; 2],
     /// the level its ground floor stands on
-    pub level: u8,
+    pub level: crate::model::Level,
     /// its cells: rows of '#' (in) and '.' (out), north first
     pub cells: Vec<String>,
     /// the outside walls' style (a "wall" prop)
