@@ -5,6 +5,8 @@
 //! under it opens a hollow there. Alt+click picks the level again, Escape or a right click
 //! forgets it, `+` / `-` move it a level. A stroke is one undo step.
 
+use std::collections::HashSet;
+
 use content::Level;
 use glam::Vec3;
 use render::scene::{Shape, ShapeKind};
@@ -21,6 +23,8 @@ pub(super) struct DigTool {
     pub hit: Option<(i32, i32, Level)>,
     /// something was dug in this stroke (else its undo step is taken back)
     dug: bool,
+    /// the cells this stroke dug: gone over again, they're passed by quietly
+    dug_cells: HashSet<(i32, i32)>,
     /// whether there were unsaved changes before the stroke
     was_dirty: bool,
 }
@@ -87,6 +91,7 @@ impl MapEditor {
             }
             self.dig.was_dirty = self.dirty;
             self.dig.dug = false;
+            self.dig.dug_cells.clear();
             self.checkpoint();
             self.stroke = true;
         }
@@ -100,9 +105,14 @@ impl MapEditor {
     /// Digs a cell at the tool's level, and says what came of it.
     pub(super) fn dig_cell(&mut self, (x, z): (i32, i32)) {
         let Some(l) = self.dig.level else { return };
+        // held over a cell it dug, or back over it: the stroke's done with it
+        if self.dig.dug_cells.contains(&(x, z)) {
+            return;
+        }
         match self.map.dig(x, z, l, self.min_level, &self.content) {
             Ok(dug) => {
                 self.dig.dug = true;
+                self.dig.dug_cells.insert((x, z));
                 self.need_cells = true;
                 self.need_ground = true;
                 self.stroke_ground = true;
@@ -124,6 +134,7 @@ impl MapEditor {
             self.dirty = self.dig.was_dirty;
         }
         self.dig.dug = false;
+        self.dig.dug_cells.clear();
     }
 
     /// The next click picks the level again.
@@ -174,6 +185,37 @@ mod tests {
         ed.dig_stroke_ends();
         ed.stroke = false;
         ed.last_cell = None;
+    }
+
+    /// A press on one cell, the button held there for more frames, and the release.
+    fn hold(ed: &mut MapEditor, (x, z): (i32, i32), frames: usize) {
+        let (o, d) = down(x, z);
+        for k in 0..frames {
+            ed.dig_input(o, d, true, false, k == 0, true, false);
+        }
+        ed.dig_stroke_ends();
+        ed.stroke = false;
+        ed.last_cell = None;
+    }
+
+    /// A click held over the cell it lowered still says so: the frames after the first go over
+    /// the same cell again, which the stroke already dug.
+    #[test]
+    fn a_held_click_still_says_the_cell_was_lowered() {
+        let mut ed = editor();
+        hold(&mut ed, (2, 2), 2);
+        assert_eq!((ed.dig.level, ed.map.level_at(2, 2), ed.undo.len()), (Some(0), Some(0), 1));
+        assert!(ed.status.ends_with("2, 2 lowered a level"), "{}", ed.status);
+    }
+
+    /// A cell the stroke never dug still says why it wasn't: dragged from a cell it lowered
+    /// onto one whose top is already at the level dug at.
+    #[test]
+    fn a_cell_the_stroke_did_not_dig_says_why() {
+        let mut ed = editor();
+        stroke(&mut ed, &[(4, 4), (5, 4)], false);
+        assert_eq!((ed.dig.level, ed.map.level_at(4, 4), ed.map.level_at(5, 4), ed.undo.len()), (Some(0), Some(0), Some(0), 1));
+        assert!(ed.status.ends_with("5, 4 not dug, above the ground"), "{}", ed.status);
     }
 
     /// The pointer finds the top's tile, a cliff face's, a hollow's floor and ceiling.
