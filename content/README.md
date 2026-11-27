@@ -60,6 +60,15 @@ tree areas and events may cover it. Paint it with the Ground tool's "Paint the A
 row). The ocean floor is painted like any ground: choose a level from -1 to -20 (PageUp/PageDown
 or +/-), tick "Set the level" and paint; the editor never refuses it and adds no water, it only
 says in the bottom bar when no water lies beside what you painted.
+
+Ground can be hollow: the editor's Dig tool opens **voids** (holes, tunnels, caverns) under a
+cell's top. A map with voids says `"format": 2` and lists them: in rows, `"voids": [{ "at":
+[x, z], "from": 3, "to": 5 }]` (open space from level `from`, the floor, up to level `to`,
+the ceiling, which is always under the cell's top); in a chunk file, `"voids": [[x, z, from,
+to]]` with x and z inside the chunk. Voids of one cell never touch (they merge) and none is in
+the Abyss. A map without voids has neither field and is saved exactly as before; a `format`
+above 2 is refused. An older build ignores `voids`, so don't publish a dug map to one.
+
 `content chunk MAP` converts a map, `unchunk MAP` converts it back. Worlds (`data/worlds/`)
 place maps as pieces on one grid of cells; pieces may touch (a seam, walked across where the
 levels match) but never overlap.

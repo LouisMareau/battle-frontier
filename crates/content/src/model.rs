@@ -1988,6 +1988,10 @@ pub struct Map {
     /// `Chunk`); 0: the rows below hold the cells
     #[serde(skip_serializing_if = "is_default")]
     pub chunk: u16,
+    /// the form the map is saved in: none (or 1) as ever, `MAP_FORMAT` (2) once it has voids;
+    /// a map of a later format is refused rather than read with its cells dropped
+    #[serde(skip_serializing_if = "is_default")]
+    pub format: u8,
     /// chunked maps: the terrains the chunks' numbers index
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub terrains: Vec<String>,
@@ -1999,6 +2003,10 @@ pub struct Map {
     /// the level of each cell's ground: 0-9, then a-z; below 0 and the Abyss: see `level_char`
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub levels: Vec<String>,
+    /// the open spaces dug under the cells' tops (see `Void`), row by row then by floor;
+    /// chunked maps keep theirs in the chunks
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub voids: Vec<Void>,
     /// the tree area each cell belongs to (its `mark`), '.' for none
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub areas: Vec<String>,
@@ -2124,6 +2132,10 @@ impl Default for Ambience {
     }
 }
 
+/// The latest form of a map's file this build reads and writes: 2 added `voids`. A map
+/// without voids is saved as before, with no `format`.
+pub const MAP_FORMAT: u8 = 2;
+
 /// Chunk files: how many cells a side.
 pub const CHUNK: u16 = 64;
 
@@ -2151,6 +2163,10 @@ pub struct Chunk {
     pub areas: Vec<Vec<u8>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub zones: Vec<Vec<u8>>,
+    /// the square's voids (see `Void`): x, z within the square, from, to; row by row then
+    /// by floor
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub voids: Vec<[i32; 4]>,
 }
 
 impl Chunk {
@@ -2171,12 +2187,13 @@ impl Chunk {
             && self.levels.iter().flatten().all(|&v| v == 0)
             && self.areas.iter().flatten().all(|&v| v == 0)
             && self.zones.iter().flatten().all(|&v| v == 0)
+            && self.voids.is_empty()
     }
 }
 
 /// A map's cells, decoded: per cell (row by row, north first) its terrain (an index into
 /// `terrains`), level, tree area (0 none, else 1 + the index in `tree_areas`) and zone (the
-/// same way).
+/// same way); and the voids under their tops, in map cells, sorted by `Void::key`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Cells {
     pub terrains: Vec<String>,
@@ -2184,6 +2201,15 @@ pub struct Cells {
     pub level: Vec<Level>,
     pub area: Vec<u8>,
     pub zone: Vec<u8>,
+    pub voids: Vec<Void>,
+}
+
+impl Cells {
+    /// The form of the file these cells need: none (as ever) without voids, `MAP_FORMAT`
+    /// with them.
+    pub fn format(&self) -> u8 {
+        if self.voids.is_empty() { 0 } else { MAP_FORMAT }
+    }
 }
 
 /// Copies a chunk's rows into a map-sized grid at `at` (cells), `n` cells a side at most.
@@ -2213,7 +2239,8 @@ impl Map {
     /// chunk is blank).
     pub fn cells(&self, chunks: &[Chunk]) -> Cells {
         let (w, h) = (self.width as usize, self.height as usize);
-        let mut out = Cells { terrains: vec![], terrain: vec![0; w * h], level: vec![0; w * h], area: vec![0; w * h], zone: vec![0; w * h] };
+        let mut out = Cells { terrains: vec![], terrain: vec![0; w * h], level: vec![0; w * h], area: vec![0; w * h], zone: vec![0; w * h], voids: vec![] };
+        let on_map = |x: i32, z: i32| x >= 0 && z >= 0 && (x as usize) < w && (z as usize) < h;
         if self.chunked() {
             out.terrains = self.terrains.clone();
             let n = self.chunk as usize;
@@ -2223,8 +2250,17 @@ impl Map {
                 blit(&c.levels, &mut out.level, (w, h), at, n);
                 blit(&c.areas, &mut out.area, (w, h), at, n);
                 blit(&c.zones, &mut out.zone, (w, h), at, n);
+                // a void outside the chunk's own square, or past what a level holds, is dropped
+                for &[x, z, from, to] in &c.voids {
+                    let (Ok(from), Ok(to)) = (Level::try_from(from), Level::try_from(to)) else { continue };
+                    let (mx, mz) = (at.0 as i32 + x, at.1 as i32 + z);
+                    if (0..n as i32).contains(&x) && (0..n as i32).contains(&z) && on_map(mx, mz) {
+                        out.voids.push(Void { at: [mx, mz], from, to });
+                    }
+                }
             }
         } else {
+            out.voids = self.voids.iter().filter(|v| on_map(v.at[0], v.at[1])).copied().collect();
             let mut ids: BTreeMap<char, u16> = BTreeMap::new();
             for (c, t) in &self.legend {
                 let Some(c) = c.chars().next() else { continue };
@@ -2258,6 +2294,7 @@ impl Map {
         if out.terrains.is_empty() {
             out.terrains.push("grass".into());
         }
+        out.voids.sort_by_key(Void::key);
         out
     }
 
@@ -2292,10 +2329,14 @@ impl Map {
         let rows = |f: &dyn Fn(usize) -> char| -> Vec<String> { (0..h).map(|z| (0..w).map(|x| f(z * w + x)).collect()).collect() };
         let marks: Vec<char> = self.tree_areas.iter().map(|a| a.mark.chars().next().unwrap_or('a')).collect();
         let zmarks: Vec<char> = self.zones.iter().map(|z| z.mark.chars().next().unwrap_or('a')).collect();
+        let mut voids = cells.voids.clone();
+        voids.sort_by_key(Void::key);
         Map {
             chunk: 0,
+            format: cells.format(),
             terrains: vec![],
             legend,
+            voids,
             terrain: rows(&|i| chars.get(&cells.terrain[i]).copied().unwrap_or('?')),
             levels: rows(&|i| level_char(cells.level[i])),
             areas: if cells.area.iter().any(|&a| a > 0) { rows(&|i| if cells.area[i] == 0 { '.' } else { marks.get(cells.area[i] as usize - 1).copied().unwrap_or('?') }) } else { vec![] },
@@ -2308,7 +2349,9 @@ impl Map {
     /// CHUNK): the header record (no rows) and the chunks, blank squares left out.
     pub fn with_chunks(&self, cells: &Cells) -> (Map, Vec<Chunk>) {
         let size = if self.chunk > 0 { self.chunk } else { CHUNK };
-        let header = Map { chunk: size, terrains: cells.terrains.clone(), legend: BTreeMap::new(), terrain: vec![], levels: vec![], areas: vec![], zone_cells: vec![], ..self.clone() };
+        let header = Map { chunk: size, format: cells.format(), terrains: cells.terrains.clone(), legend: BTreeMap::new(), terrain: vec![], levels: vec![], voids: vec![], areas: vec![], zone_cells: vec![], ..self.clone() };
+        let mut voids = cells.voids.clone();
+        voids.sort_by_key(Void::key);
         let (w, h) = (self.width as usize, self.height as usize);
         let n = size as usize;
         let (gx, gz) = header.chunk_grid();
@@ -2328,6 +2371,11 @@ impl Map {
                     levels: (z0..z1).map(|z| cells.level[z * w + x0..z * w + x1].to_vec()).collect(),
                     areas: grid(&cells.area),
                     zones: grid(&cells.zone),
+                    voids: voids
+                        .iter()
+                        .filter(|v| (x0 as i32..x1 as i32).contains(&v.at[0]) && (z0 as i32..z1 as i32).contains(&v.at[1]))
+                        .map(|v| [v.at[0] - x0 as i32, v.at[1] - z0 as i32, v.from as i32, v.to as i32])
+                        .collect(),
                 };
                 if !c.is_blank() {
                     out.push(c);
@@ -2498,7 +2546,7 @@ mod tests {
         m.legend.insert("g".into(), "grass".into());
         m.terrain = vec!["ggggg".into(), "ggggg".into()];
         let levels: Vec<Level> = vec![-20, -1, 0, 9, ABYSS, ABYSS, -3, 1, 0, -20];
-        let cells = Cells { terrains: vec!["grass".into()], terrain: vec![0; 10], level: levels.clone(), area: vec![0; 10], zone: vec![0; 10] };
+        let cells = Cells { terrains: vec!["grass".into()], terrain: vec![0; 10], level: levels.clone(), area: vec![0; 10], zone: vec![0; 10], voids: vec![] };
         // rows: the characters, read back to the same cells, written the same again
         let rows = m.with_rows(&cells);
         assert_eq!(rows.levels, ["[!09~", "~$10["]);
@@ -2619,6 +2667,24 @@ pub type Level = i8;
 /// The Abyss: a cell with no floor at all, never reachable by walking (kept for quests and
 /// zones to come). Its number in chunk files.
 pub const ABYSS: Level = i8::MIN;
+
+/// Open space inside a cell's column, under its top (a hole, a tunnel, a cavern dug into high
+/// ground): from level `from` (its floor, the top of the ground below) up to level `to` (its
+/// ceiling, the underside of the ground above), with ground left above it. Slab `s` of a
+/// column is the ground between levels `s` and `s + 1`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Void {
+    pub at: [i32; 2],
+    pub from: Level,
+    pub to: Level,
+}
+
+impl Void {
+    /// The order voids are kept in: by cell, row by row, then by floor.
+    pub fn key(&self) -> (i32, i32, Level) {
+        (self.at[1], self.at[0], self.from)
+    }
+}
 
 /// The row characters of levels -1, -2, ... -20, in that order (none needs escaping in JSON,
 /// none is a level, an area's or a zone's "none" mark already).

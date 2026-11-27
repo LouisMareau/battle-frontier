@@ -17,6 +17,7 @@ mod assets;
 mod build;
 mod builds;
 mod claude;
+mod dig;
 mod dock;
 mod events;
 mod floors;
@@ -118,10 +119,11 @@ enum Tool {
     Build,
     Zones,
     Events,
+    Dig,
 }
 
 impl Tool {
-    const ALL: [(Tool, &'static str, &'static str); 7] = [
+    const ALL: [(Tool, &'static str, &'static str); 8] = [
         (Tool::Select, "Select", "Pick a prop to move (drag), turn (Q/E), scale or delete it."),
         (Tool::Ground, "Ground", "Paint terrain; the borders draw themselves. With \"set the level\", painted cells rise or sink to the level you chose."),
         (Tool::Place, "Place", "Put a prop from the database at the chosen level. Shift: off the grid."),
@@ -129,6 +131,7 @@ impl Tool {
         (Tool::Build, "Build", "Draw a building's footprint, then its floors, doors, windows, inside, walls and roof, and confirm it."),
         (Tool::Zones, "Zones", "Paint the areas creatures roam, say who lives there by time of day, and drag links from treelines to zones."),
         (Tool::Events, "Events", "Put actors on the map (people, creatures, things with ways of their own) and events on cells, each with a script: dialog, choices, moves, the camera, sounds, flags, warps, battles."),
+        (Tool::Dig, "Dig", "Take out the tile of ground under the pointer, then dig on at its floor's level: holes, tunnels and caverns in hills. Alt+click: another level."),
     ];
 
     fn key(self) -> &'static str {
@@ -140,6 +143,7 @@ impl Tool {
             Tool::Build => "build",
             Tool::Zones => "zones",
             Tool::Events => "events",
+            Tool::Dig => "dig",
         }
     }
 }
@@ -222,6 +226,8 @@ pub struct MapEditor {
     floorer: floors::Floorer,
     /// the Ground tool's Jumps tab: jumps between two cells, over the one between
     jump: jumps::JumpTool,
+    /// the Dig tool's level and the tile under the pointer
+    dig: dig::DigTool,
     /// where new games start, being picked on the map (the map panel's New game)
     start_pick: welcome::StartPick,
     /// signed in with GitHub, and what's published as a pull request (the top bar's Publish)
@@ -829,6 +835,7 @@ impl MapEditor {
             ramp: ramps::RampTool::default(),
             floorer: floors::Floorer::default(),
             jump: jumps::JumpTool::default(),
+            dig: dig::DigTool::default(),
             start_pick: Default::default(),
             publisher: Default::default(),
             reviewer: Default::default(),
@@ -1170,6 +1177,7 @@ impl MapEditor {
         self.redo.clear();
         self.selected = None;
         self.area = None;
+        self.dig = Default::default();
         self.width_edit = self.map.width as u16;
         self.height_edit = self.map.height as u16;
         self.worlds.levels.clear();
@@ -1205,6 +1213,7 @@ impl MapEditor {
         self.dirty = false;
         self.undo.clear();
         self.redo.clear();
+        self.dig = Default::default();
         self.width_edit = self.map.width as u16;
         self.height_edit = self.map.height as u16;
         let flags = std::mem::take(&mut self.story.flags);
@@ -2060,6 +2069,10 @@ impl MapEditor {
             crate::platform::set_hook("anchors", &b.anchors.len().to_string());
         }
         crate::platform::set_hook("tool", self.tool.key());
+        // the Dig tool (the checks): the level it digs at, the tile under the pointer, the hollows
+        crate::platform::set_hook("diglevel", &self.dig.level.map(|l| l.to_string()).unwrap_or_default());
+        crate::platform::set_hook("dighit", &self.dig.hit.map(|(x, z, s)| format!("{x},{z},{s}")).unwrap_or_default());
+        crate::platform::set_hook("voids", &self.map.voids.iter().map(|v| format!("{},{},{},{}", v.at[0], v.at[1], v.from, v.to)).collect::<Vec<_>>().join(";"));
         self.ramp_hooks();
         self.jump_hooks();
         // a pull request chosen to review: the app opens it in an editor of its own; the review
@@ -2382,6 +2395,7 @@ impl MapEditor {
             Tool::Build => self.build_panel(ui),
             Tool::Zones => self.zones_panel(ui),
             Tool::Events => self.events_panel(ui),
+            Tool::Dig => self.dig_panel(ui),
         }
         ui.add_space(8.0);
     }
@@ -2877,16 +2891,18 @@ impl MapEditor {
             self.save();
             return;
         }
-        for (k, t) in [(egui::Key::Num1, Tool::Select), (egui::Key::Num2, Tool::Ground), (egui::Key::Num3, Tool::Place), (egui::Key::Num4, Tool::Trees), (egui::Key::Num5, Tool::Build), (egui::Key::Num6, Tool::Zones), (egui::Key::Num7, Tool::Events)] {
+        for (k, t) in [(egui::Key::Num1, Tool::Select), (egui::Key::Num2, Tool::Ground), (egui::Key::Num3, Tool::Place), (egui::Key::Num4, Tool::Trees), (egui::Key::Num5, Tool::Build), (egui::Key::Num6, Tool::Zones), (egui::Key::Num7, Tool::Events), (egui::Key::Num8, Tool::Dig)] {
             if pressed(k) {
                 self.tool = t;
             }
         }
+        // (the Dig tool, with a level picked: that level)
+        let digging = self.tool == Tool::Dig && self.dig.level.is_some();
         if pressed(egui::Key::PageUp) || pressed(egui::Key::Plus) || pressed(egui::Key::Equals) {
-            self.level = self.step_level(true);
+            if digging { self.step_dig_level(true) } else { self.level = self.step_level(true) }
         }
         if pressed(egui::Key::PageDown) || pressed(egui::Key::Minus) {
-            self.level = self.step_level(false);
+            if digging { self.step_dig_level(false) } else { self.level = self.step_level(false) }
         }
         if pressed(egui::Key::G) {
             self.grid = !self.grid;
@@ -2916,6 +2932,8 @@ impl MapEditor {
                 if self.jump.first.take().is_none() {
                     self.jump.selected = None;
                 }
+            } else if digging {
+                self.forget_dig_level();
             } else {
                 self.selected = None;
             }
@@ -2999,6 +3017,11 @@ impl MapEditor {
             self.cam.yaw = (self.cam.yaw - delta.x * 0.3).rem_euclid(360.0);
             self.cam.pitch = (self.cam.pitch + delta.y * 0.2).clamp(15.0, 89.0);
         }
+        // the Dig tool's level is forgotten once it's left
+        if self.tool != Tool::Dig {
+            self.dig.level = None;
+            self.dig.hit = None;
+        }
         // what's under the pointer
         self.plane_hit = None;
         self.ground_hit = None;
@@ -3046,6 +3069,9 @@ impl MapEditor {
         if primary_released {
             if self.floorer.painting {
                 self.floor_stroke_ends();
+            }
+            if self.stroke && self.tool == Tool::Dig {
+                self.dig_stroke_ends();
             }
             if self.stroke && self.stroke_ground {
                 self.need_ground = true;
@@ -3150,6 +3176,9 @@ impl MapEditor {
             }
             Tool::Events => {
                 self.events_view(primary_pressed && response.hovered(), primary_down, primary_released, response.hovered(), secondary_clicked);
+            }
+            Tool::Dig => {
+                self.dig_input(origin, dir, response.hovered(), mods.alt, primary_pressed, primary_down, secondary_clicked);
             }
             Tool::Select if self.tpl.capturing => {
                 self.capture_view(primary_pressed && response.hovered(), primary_down, primary_released);
@@ -3339,6 +3368,7 @@ impl MapEditor {
                 }
             }
             Tool::Build => self.build_shapes(&mut shapes, &mut overlays),
+            Tool::Dig => self.dig_shapes(&mut overlays),
             Tool::Select | Tool::Zones | Tool::Events => {}
         }
         self.zones_shapes(&mut shapes);

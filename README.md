@@ -256,6 +256,40 @@ level, each press moving exactly one level; they do nothing on land. The rules:
   the surface") to the map's name.
 - The depth isn't saved: loading a game stands the player at the surface.
 
+**Dug ground: holes, tunnels and caverns.** The **Dig** tool (last in the toolbar, key 8) takes
+the tile of ground under the pointer out of a hill. The first click remembers the level of that
+tile's floor (the status line says "Digging at level N"); from then on every cell you click or
+drag across is dug at that level, so a drag is a tunnel. Digging the top tile of a cell just
+lowers the cell a level; digging a tile under the top opens a **void** there and leaves the
+ground above as a roof (a void always keeps at least one level of roof: one that reaches the top
+is a lower top). Voids that touch merge. Alt+click picks the level again; Escape, a right click,
+the panel's "Pick another level", leaving the tool or loading another map forget it; `+` and `-`
+(or Page Up and Page Down) move the level by one while it is picked. Water, ramps, buildings and
+the Abyss aren't dug, and a top with a prop, an actor, a flooring or a jump's end on it isn't
+lowered (a tunnel may still pass under it); the bottom bar says why a cell wasn't dug. A stroke
+is one undo step. What the tool remembers (its level) is not part of the undo.
+
+A column is stored as before, its top level, plus a sparse sorted list of voids (`at`, `from`,
+`to`: the floor and ceiling of the open space, in levels). Everything on the surface (grass,
+trees, props, buildings, ramps, zones, the far view) still reads the top. Each void is drawn
+with a floor, a ceiling and rock walls, and a cliff it opens onto gets a mouth exactly as tall
+as the void. A room of one level is a crawl hole: it can exist, but a character (1.5 cells
+tall) is not meant to walk in it; two levels is the least that can be walked. The walker still
+moves on the surface only, so a tunnel can be dug and seen but not yet walked, and a cavern
+under its roof can't be seen from above (no cut-away yet).
+
+**Saved form.** In rows, a map with voids has `"voids": [{ "at": [12, 7], "from": 3, "to": 5 }]`;
+in chunk files each chunk has `"voids": [[4, 7, 3, 5]]` (x and z within the chunk, from, to), so
+a dig touches only the chunks it is in. A map with voids is written with `"format": 2`; one
+without has neither, so every map made before digging existed loads and re-saves to the same
+text, and a map whose last void is filled goes back to the old form. A file with a `format`
+above 2 is refused ("made by a newer editor") rather than opened with parts missing. *An older
+build of the game reads a dug map without its voids, and its next save would drop them: publish
+dug maps only to builds with the Dig tool.* The content check reports a void with its floor
+not under its ceiling, outside `min_level` to `max_level`, in the Abyss, reaching the top,
+touching or overlapping another, off the map, out of order or outside its chunk, and voids in a
+map with no `format` 2.
+
 - **Terrains** are painted per cell; the border between two is drawn by the ground shader
   (the four nearest cells vote with noise and priority), so edges come out organic and
   corners round without border tiles. Patterns (grass, meadow, tall grass, dirt, sand,

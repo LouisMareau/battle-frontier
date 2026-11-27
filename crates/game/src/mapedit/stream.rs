@@ -49,6 +49,8 @@ pub(super) struct GpuState {
     /// ground digest hasn't
     seen_terrain: Vec<u16>,
     seen_level: Vec<content::Level>,
+    /// the hollows dug in the ground as last looked at (`cells_changed`)
+    seen_voids: Vec<content::Void>,
     texels_due: Vec<(i32, i32)>,
     ground_due: BTreeSet<(i32, i32)>,
     /// the cells' texture as sent, and the focus marked on it
@@ -424,8 +426,22 @@ impl Feed<'_> {
         if gpu.seen_terrain.len() != m.terrain.len() || gpu.seen_level.len() != m.level.len() {
             gpu.seen_terrain = m.terrain.clone();
             gpu.seen_level = m.level.clone();
+            gpu.seen_voids = m.voids.clone();
             gpu.ground_due.extend(squares_of(m));
             return;
+        }
+        // a hollow dug or filled: the squares that read its cell (its level may be the same)
+        if gpu.seen_voids != m.voids {
+            let cells: BTreeSet<[i32; 2]> = gpu.seen_voids.iter().chain(&m.voids).map(|v| v.at).collect();
+            let was = |at: [i32; 2]| gpu.seen_voids.iter().filter(move |v| v.at == at);
+            for at in cells.into_iter().filter(|&at| !was(at).eq(m.voids_at(at[0], at[1]))) {
+                for sz in square(at[0], at[1] - 2).1..=square(at[0], at[1] + 2).1 {
+                    for sx in square(at[0] - 2, at[1]).0..=square(at[0] + 2, at[1]).0 {
+                        gpu.ground_due.insert((sx, sz));
+                    }
+                }
+            }
+            gpu.seen_voids = m.voids.clone();
         }
         let w = m.width;
         for z in 0..m.height {
@@ -473,6 +489,9 @@ impl Feed<'_> {
                     match m.index(x, z) {
                         Some(i) => {
                             (m.level[i], m.terrain[i]).hash(&mut h);
+                            if !m.voids.is_empty() {
+                                m.voids_at(x, z).hash(&mut h);
+                            }
                             grows |= x >= r[0] && z >= r[1] && x < r[2] && z < r[3] && growing.contains(&m.terrain[i]);
                         }
                         None => (self.beyond.level(x, z), self.beyond.terrain(x, z)).hash(&mut h),
@@ -1012,5 +1031,29 @@ mod tests {
         assert_ne!(before, after, "the file came: the squares using the prop are built again");
         loaded.insert("pole".to_string(), 2);
         assert_ne!(after, record_digests(&c, &loaded)["pole"], "read again: again");
+    }
+
+    /// A hollow dug under a cell's top leaves its level as it was, and still its square (and
+    /// only the squares round it) is built again; filled back, as it was.
+    #[test]
+    fn a_hollow_dug_builds_its_square_again() {
+        let content = Content::default();
+        let mut map = WorldMap::new("hill", "Hill", 100, 20, "grass");
+        map.level.iter_mut().for_each(|l| *l = 4);
+        let (models, versions, grass, flags) = (mesh::Models::new(), HashMap::new(), RefCell::new(Default::default()), BTreeMap::new());
+        let mut gpu = GpuState::default();
+        let mut digests = |map: &WorldMap| {
+            let mut f = Feed { id: "hill", map, gpu: &mut gpu, content: &content, models: &models, model_versions: &versions, grass: &grass, level_height: 1.0, flags: &flags, beyond: &mesh::Alone, target: Vec3::ZERO, distance: 10.0, cuts: &[], editing: None, draft: None, actors: false, focus: None, around_version: 0 };
+            f.cells_changed();
+            f.ground_digests(false)
+        };
+        let before = digests(&map);
+        map.dig(3, 3, 1, -20, &content).unwrap();
+        assert_eq!(map.level_at(3, 3), Some(4));
+        let dug = digests(&map);
+        assert_ne!(before[&square(3, 3)], dug[&square(3, 3)], "its square");
+        assert_eq!(before[&square(90, 3)], dug[&square(90, 3)], "not a square far from it");
+        map.voids.clear();
+        assert_eq!(digests(&map)[&square(3, 3)], before[&square(3, 3)]);
     }
 }

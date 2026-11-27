@@ -327,7 +327,15 @@ impl Content {
             "settings" => go!(settings),
             "terrains" => go!(terrains),
             "props" => go!(props),
-            "maps" => go!(maps),
+            "maps" => {
+                // a later editor's map isn't read with what this one can't hold dropped (a
+                // save would lose it)
+                let m: Map = parse(path, value)?;
+                if m.format > MAP_FORMAT {
+                    return Err(format!("{path}: this map was made by a newer editor (format {}; this one reads up to {MAP_FORMAT})", m.format));
+                }
+                self.maps.insert(m, space)
+            }
             "spawns" => go!(spawns),
             "worlds" => go!(worlds),
             "templates" => go!(templates),
@@ -934,6 +942,33 @@ impl Content {
         out
     }
 
+    /// A map's voids on its cells: each a floor under its ceiling, within the world's
+    /// levels, under the cell's top with ground left above, not in the Abyss, and apart from
+    /// the cell's other voids (touching ones are one void).
+    fn check_voids(&self, at: &str, m: &Map, cells: &Cells, world: &Settings) -> Vec<String> {
+        let w = m.width as i32;
+        let mut out = vec![];
+        let mut last: Option<Void> = None;
+        for v in &cells.voids {
+            let name = format!("the void at {}, {} from {} to {}", v.at[0], v.at[1], v.from, v.to);
+            let top = cells.level.get((v.at[1] * w + v.at[0]) as usize).copied().unwrap_or(0);
+            if v.from >= v.to {
+                out.push(format!("{at}: {name}: its floor must be under its ceiling"));
+            } else if (v.from as i32) < world.min_level as i32 || v.to as i32 > world.max_level as i32 {
+                out.push(format!("{at}: {name}: voids are within levels {} to {}", world.min_level, world.max_level));
+            } else if top == ABYSS {
+                out.push(format!("{at}: {name} is in the Abyss, which has no ground to dig"));
+            } else if v.to >= top {
+                out.push(format!("{at}: {name} reaches the cell's top ({top}): ground stays above a void (a dug top is a lower level)"));
+            }
+            if last.is_some_and(|l| l.at == v.at && l.to >= v.from) {
+                out.push(format!("{at}: {name} overlaps or touches another void of its cell: one void"));
+            }
+            last = Some(*v);
+        }
+        out
+    }
+
     /// A map's jumps on its cells: both ends on one level, neither on water.
     fn check_jumps(&self, at: &str, m: &Map, cells: &Cells) -> Vec<String> {
         let (w, h) = (m.width as i32, m.height as i32);
@@ -986,6 +1021,24 @@ impl Content {
         }
         if !m.chunked() && (m.width > ROWS_MAX || m.height > ROWS_MAX) {
             out.push(format!("{at}: {} x {} cells in rows: past {ROWS_MAX} a side, a map keeps its cells in chunk files (\"chunk\": {CHUNK}; `content chunk {}`)", m.width, m.height, m.id));
+        }
+        if m.format > MAP_FORMAT {
+            out.push(format!("{at}: format {}: this editor reads up to {MAP_FORMAT}", m.format));
+        }
+        if m.chunked() && !m.voids.is_empty() {
+            out.push(format!("{at}: chunked, so its voids go in the chunk files: remove them"));
+        }
+        if !m.chunked() && !m.voids.is_empty() {
+            if m.format < MAP_FORMAT {
+                out.push(format!("{at}: it has voids, so its format is {MAP_FORMAT} (an older editor would drop them)"));
+            }
+            for v in m.voids.iter().filter(|v| v.at[0] < 0 || v.at[1] < 0 || v.at[0] >= m.width as i32 || v.at[1] >= m.height as i32) {
+                out.push(format!("{at}: the void at {}, {} is off the map", v.at[0], v.at[1]));
+            }
+            if !m.voids.is_sorted_by_key(Void::key) {
+                out.push(format!("{at}: the voids aren't in order (row by row, then by floor): a save puts them in order"));
+            }
+            out.extend(self.check_voids(&at, m, &m.cells(&[]), world));
         }
         if m.chunked() {
             // the cells are in chunk files (checked from disk: `disk::check_chunks`)
@@ -1477,6 +1530,7 @@ pub mod disk {
             let dir = chunk_dir(root, e.space, &m.id);
             let Ok(list) = std::fs::read_dir(&dir) else { continue };
             let (gx, gz) = m.chunk_grid();
+            let mut dug = false;
             for entry in list.flatten() {
                 let name = entry.file_name().to_string_lossy().to_string();
                 if !name.ends_with(".json") {
@@ -1517,9 +1571,23 @@ pub mod disk {
                 if c.zones.iter().flatten().any(|&z| z as usize > m.zones.len()) {
                     out.push(format!("{at}: chunk {name} names a zone the map doesn't have"));
                 }
+                for v in c.voids.iter().filter(|v| !(0..n as i32).contains(&v[0]) || !(0..n as i32).contains(&v[1])) {
+                    out.push(format!("{at}: chunk {name}: the void at {}, {} is outside its square of {n} cells: it's dropped", v[0], v[1]));
+                }
+                if c.voids.iter().any(|v| Level::try_from(v[2]).is_err() || Level::try_from(v[3]).is_err()) {
+                    out.push(format!("{at}: chunk {name}: a void's levels are past what a level holds: it's dropped"));
+                }
+                if !c.voids.is_sorted_by_key(|v| (v[1], v[0], v[2])) {
+                    out.push(format!("{at}: chunk {name}: the voids aren't in order (row by row, then by floor): a save puts them in order"));
+                }
+                dug |= !c.voids.is_empty();
+            }
+            if dug && m.format < MAP_FORMAT {
+                out.push(format!("{at}: it has voids, so its format is {MAP_FORMAT} (an older editor would drop them)"));
             }
             if let Ok(chunks) = read_chunks(root, e.space, m) {
                 let cells = m.cells(&chunks);
+                out.extend(content.check_voids(&at, m, &cells, &world));
                 out.extend(content.check_ramps(&at, m, &cells, &world));
                 out.extend(content.check_jumps(&at, m, &cells));
                 out.extend(content.check_abyss(&at, m, &cells, &world));

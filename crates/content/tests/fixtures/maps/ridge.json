@@ -1,0 +1,8 @@
+{
+  "id": "ridge",
+  "name": "Ridge",
+  "width": 10,
+  "height": 4,
+  "chunk": 8,
+  "terrains": ["grass", "stones"]
+}

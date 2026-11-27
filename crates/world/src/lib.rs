@@ -25,7 +25,7 @@ pub mod trees;
 use std::collections::{BTreeMap, HashMap};
 use std::hash::{BuildHasherDefault, Hasher};
 
-use content::{side_step, Actor, Ambience, Building, Cells, Chunk, Content, Event, Level, Map, Placed, Ramp, SpawnLink, TreeArea, Zone};
+use content::{side_step, Actor, Ambience, Building, Cells, Chunk, Content, Event, Level, Map, Placed, Ramp, SpawnLink, TreeArea, Void, Zone};
 
 /// Whether two runs of cells are the same: a big map's rows are looked over after each edit
 /// for what changed, so eight bytes at a time.
@@ -96,6 +96,9 @@ pub struct WorldMap {
     pub terrains: Vec<String>,
     pub terrain: Vec<u16>,
     pub level: Vec<Level>,
+    /// open space dug under the cells' tops, few and sorted (`Void::key`): what
+    /// `normalize_voids` keeps them as
+    pub voids: Vec<Void>,
     /// 0: none, else 1 + the index in `tree_areas`
     pub area: Vec<u8>,
     pub tree_areas: Vec<TreeArea>,
@@ -134,6 +137,7 @@ impl WorldMap {
             terrains: vec![terrain.into()],
             terrain: vec![0; width * height],
             level: vec![0; width * height],
+            voids: vec![],
             area: vec![0; width * height],
             tree_areas: vec![],
             props: vec![],
@@ -160,7 +164,7 @@ impl WorldMap {
     /// From the record and, for a chunked map, its chunk files (a square missing is blank).
     pub fn from_chunks(m: &Map, chunks: &[Chunk]) -> WorldMap {
         let cells = m.cells(chunks);
-        WorldMap {
+        let mut map = WorldMap {
             id: m.id.clone(),
             name: m.name.clone(),
             region: m.region.clone(),
@@ -169,6 +173,7 @@ impl WorldMap {
             terrains: cells.terrains,
             terrain: cells.terrain,
             level: cells.level,
+            voids: cells.voids,
             area: cells.area,
             tree_areas: m.tree_areas.clone(),
             props: m.props.clone(),
@@ -185,7 +190,10 @@ impl WorldMap {
             door_props: vec![],
             legend: m.legend.clone(),
             chunk: m.chunk,
-        }
+        };
+        // a file edited by hand may hold voids out of shape: put back as a dig leaves them
+        map.normalize_voids();
+        map
     }
 
     /// The record: rows of characters, or for a chunked map the header alone (its cells
@@ -222,7 +230,7 @@ impl WorldMap {
             ambience: self.ambience.clone(),
             ..Default::default()
         };
-        let cells = Cells { terrains: self.terrains.clone(), terrain: self.terrain.clone(), level: self.level.clone(), area: self.area.clone(), zone: self.zone.clone() };
+        let cells = Cells { terrains: self.terrains.clone(), terrain: self.terrain.clone(), level: self.level.clone(), area: self.area.clone(), zone: self.zone.clone(), voids: self.voids.clone() };
         if self.chunk > 0 {
             header.with_chunks(&cells)
         } else {
@@ -295,6 +303,7 @@ impl WorldMap {
         self.floors.retain(|t| t.cell[0] < width as i32 && t.cell[1] < height as i32);
         // a jump whose end the map no longer holds goes
         self.jumps.retain(|j| [j.from, j.to].iter().all(|c| c[0] < width as i32 && c[1] < height as i32));
+        self.voids.retain(|v| v.at[0] < width as i32 && v.at[1] < height as i32);
     }
 
     /// Where one lands jumping from a cell the way `d` (a cell at a time), if a jump goes from
@@ -568,6 +577,234 @@ impl WorldMap {
             }
         }
         false
+    }
+
+    /// A cell's voids, lowest first (none off the map).
+    pub fn voids_at(&self, x: i32, z: i32) -> &[Void] {
+        &self.voids[self.voids_range(x, z)]
+    }
+
+    /// Where a cell's voids are in `voids` (an empty range where they'd go, if it has none).
+    fn voids_range(&self, x: i32, z: i32) -> std::ops::Range<usize> {
+        let lo = self.voids.partition_point(|v| (v.at[1], v.at[0]) < (z, x));
+        lo..lo + self.voids[lo..].partition_point(|v| v.at == [x, z])
+    }
+
+    /// Is slab `s` of a cell (the ground between levels `s` and `s + 1`) solid? Not off the
+    /// map, on the Abyss, at or above its top, nor in one of its voids; below the lowest level
+    /// yes (the rock under it all). What's drawn and what's dug go by it.
+    pub fn solid(&self, x: i32, z: i32, s: Level) -> bool {
+        match self.ground_at(x, z) {
+            Some(top) => s < top && !self.voids_at(x, z).iter().any(|v| v.from <= s && s < v.to),
+            None => false,
+        }
+    }
+
+    /// The floors one can stand on in a cell, lowest first: each void's, then its top (none
+    /// on the Abyss or off the map).
+    pub fn footings(&self, x: i32, z: i32) -> impl Iterator<Item = Footing> + '_ {
+        let top = self.ground_at(x, z);
+        let voids = if top.is_some() { self.voids_at(x, z) } else { &[] };
+        voids.iter().map(|v| Footing { level: v.from, room: Some(v.to.saturating_sub(v.from)) }).chain(top.map(|level| Footing { level, room: None }))
+    }
+
+    /// Puts the voids back in shape after they were edited by hand or read from a file:
+    /// sorted (`Void::key`), the ones of a cell that touch or overlap made one, none off the
+    /// map, on the Abyss or empty; and a void reaching its cell's top is no void but lower
+    /// ground: the top goes down to its floor.
+    pub fn normalize_voids(&mut self) {
+        let mut voids = std::mem::take(&mut self.voids);
+        voids.sort_by_key(Void::key);
+        let mut kept = Vec::with_capacity(voids.len());
+        for cell in voids.chunk_by(|a, b| a.at == b.at) {
+            kept.extend(self.tidy_cell(cell));
+        }
+        self.voids = kept;
+    }
+
+    /// One cell's voids, sorted by floor, merged and under the top (which goes down where one
+    /// reached it); none off the map or on the Abyss.
+    fn tidy_cell(&mut self, voids: &[Void]) -> Vec<Void> {
+        let Some(at) = voids.first().map(|v| v.at) else { return vec![] };
+        let Some(i) = self.index(at[0], at[1]).filter(|&i| self.level[i] != content::ABYSS) else { return vec![] };
+        let mut out: Vec<Void> = vec![];
+        for v in voids.iter().filter(|v| v.from < v.to) {
+            match out.last_mut() {
+                Some(last) if v.from <= last.to => last.to = last.to.max(v.to),
+                _ => out.push(*v),
+            }
+        }
+        // from the highest down: one reaching the top lowers it, one above it is nothing
+        while let Some(v) = out.last().copied() {
+            if v.to < self.level[i] {
+                break;
+            }
+            self.level[i] = self.level[i].min(v.from);
+            out.pop();
+        }
+        out
+    }
+
+    /// Whether a cell can be dug into at all: on the map, not the Abyss nor water, not on a
+    /// ramp nor under a building.
+    pub fn diggable(&self, x: i32, z: i32, content: &Content) -> Result<(), NoDig> {
+        let Some(top) = self.level_at(x, z) else { return Err(NoDig::Off) };
+        if top == content::ABYSS {
+            return Err(NoDig::Abyss);
+        }
+        if self.terrain_at(x, z).and_then(|t| content.terrains.get(t)).is_some_and(|t| t.walk == "water") {
+            return Err(NoDig::Water);
+        }
+        if self.ramp_at(x, z).is_some() {
+            return Err(NoDig::Ramp);
+        }
+        if self.buildings.iter().any(|b| b.covers((x, z))) {
+            return Err(NoDig::Building);
+        }
+        Ok(())
+    }
+
+    /// Does something stand on a cell's top: flooring, a jump's end, a placed prop or a
+    /// character on its level?
+    fn stood_on(&self, x: i32, z: i32, content: &Content) -> bool {
+        let Some(top) = self.level_at(x, z) else { return false };
+        self.floor_at(x, z).is_some()
+            || self.jump_end(x, z)
+            || self.actors.iter().any(|a| a.at == [x, z] && a.level == top)
+            || self.props.iter().any(|p| p.level == top && self.footprint(p, content).contains(&(x, z)))
+    }
+
+    /// Digs out slab `s` of a cell (the ground between levels `s` and `s + 1`): the top slab
+    /// lowers the cell a level, one under it opens a void there (or grows one it touches).
+    /// Nothing changes when the cell can't be dug (`diggable`), the slab is open already,
+    /// above the top or under `min_level`, or the cell would go down from under something
+    /// standing on it.
+    pub fn dig(&mut self, x: i32, z: i32, s: Level, min_level: Level, content: &Content) -> Result<Dug, NoDig> {
+        self.diggable(x, z, content)?;
+        let i = self.index(x, z).ok_or(NoDig::Off)?;
+        let top = self.level[i];
+        if s < min_level {
+            return Err(NoDig::BelowMin);
+        }
+        if s >= top {
+            return Err(NoDig::AboveTop);
+        }
+        if !self.solid(x, z, s) {
+            return Err(NoDig::Open);
+        }
+        let dug = if s == top - 1 {
+            if self.stood_on(x, z, content) {
+                return Err(NoDig::StoodOn);
+            }
+            self.level[i] = s;
+            Dug::Lowered
+        } else {
+            Dug::Opened
+        };
+        // the cell's voids, tidied again with the new one (a lowered top may meet one)
+        let range = self.voids_range(x, z);
+        let mut cell: Vec<Void> = self.voids[range.clone()].to_vec();
+        if dug == Dug::Opened {
+            cell.push(Void { at: [x, z], from: s, to: s + 1 });
+            cell.sort_by_key(Void::key);
+        }
+        let cell = self.tidy_cell(&cell);
+        self.voids.splice(range, cell);
+        Ok(dug)
+    }
+
+    /// How high floor `floor` of a cell is halfway along its side towards (dx, dz), in levels:
+    /// a void's floor is flat, the top is `edge_level`'s. None if the cell has no such floor.
+    pub fn edge_level_on(&self, x: i32, z: i32, d: (i32, i32), floor: Level) -> Option<f32> {
+        let top = self.ground_at(x, z)?;
+        if top == floor {
+            self.edge_level(x, z, d)
+        } else {
+            self.voids_at(x, z).iter().any(|v| v.from == floor).then_some(floor as f32)
+        }
+    }
+
+    /// The floor a step from floor `floor` of a cell onto the next lands on, if the player can
+    /// take it: one level with it where the two cells meet, with room above both, and on the
+    /// next cell's top nothing in the way (`blocked`, a building's wall, as `can_step`); under
+    /// ground nothing is built. On a map with no voids, `can_step` from the cell's top.
+    pub fn step_on(&self, blocked: &[bool], from: (i32, i32), floor: Level, to: (i32, i32)) -> Option<Level> {
+        let d = (to.0 - from.0, to.1 - from.1);
+        if !self.footings(from.0, from.1).any(|f| f.level == floor && f.walkable()) {
+            return None;
+        }
+        let a = self.edge_level_on(from.0, from.1, d, floor)?;
+        let b = self.index(to.0, to.1)?;
+        self.footings(to.0, to.1)
+            .filter(|f| f.walkable())
+            .find(|f| {
+                let level_with = self.edge_level_on(to.0, to.1, (-d.0, -d.1), f.level).is_some_and(|e| (a - e).abs() < 0.5);
+                level_with && (f.room.is_some() || (!blocked[b] && !self.wall_between(from, to, floor)))
+            })
+            .map(|f| f.level)
+    }
+}
+
+/// The room a floor needs above it to be walked on, in levels: a building's floor's (the
+/// character's height and some room above it).
+pub const HEADROOM: Level = content::FLOOR_LEVELS as Level;
+
+/// A floor one can stand on in a cell: its top, or a void's floor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Footing {
+    pub level: Level,
+    /// the room above it, in levels (None: open to the sky)
+    pub room: Option<Level>,
+}
+
+impl Footing {
+    /// Is there room to walk on it (`HEADROOM`)? A lower void is a crawl hole, never walked.
+    pub fn walkable(&self) -> bool {
+        self.room.is_none_or(|r| r >= HEADROOM)
+    }
+}
+
+/// What a dig did (`WorldMap::dig`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dug {
+    /// the top slab: the cell went down a level
+    Lowered,
+    /// a slab under the top: a void opened there, or one beside it in the column grew
+    Opened,
+}
+
+/// Why a dig changed nothing (`WorldMap::dig`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoDig {
+    Off,
+    Abyss,
+    Water,
+    Ramp,
+    Building,
+    /// the slab is dug out already
+    Open,
+    /// the slab is above the cell's top: nothing there
+    AboveTop,
+    /// the slab is under the world's lowest level
+    BelowMin,
+    /// the top slab, with something standing on it
+    StoodOn,
+}
+
+impl NoDig {
+    /// Why, in the editor's words.
+    pub fn why(self) -> &'static str {
+        match self {
+            NoDig::Off => "off the map",
+            NoDig::Abyss => "the Abyss has nothing to dig",
+            NoDig::Water => "water can't be dug",
+            NoDig::Ramp => "a ramp is there",
+            NoDig::Building => "a building stands there",
+            NoDig::Open => "open already",
+            NoDig::AboveTop => "above the ground",
+            NoDig::BelowMin => "below the lowest level",
+            NoDig::StoodOn => "something stands on it",
+        }
     }
 }
 
@@ -880,5 +1117,263 @@ mod tests {
         // the map cut down to 5 wide: the jump whose end it no longer holds goes
         m.resize(5, 6, "grass");
         assert_eq!(m.jumps.iter().map(|j| j.from).collect::<Vec<_>>(), [[2, 3]]);
+    }
+
+    /// Grass to walk on and a pond, for digging.
+    fn dig_content() -> Content {
+        let mut c = Content::default();
+        for (id, walk) in [("grass", "walk"), ("pond", "water")] {
+            c.terrains.put(content::Terrain { id: id.into(), pattern: id.into(), walk: walk.into(), ..Default::default() }, content::Space::Content);
+        }
+        c
+    }
+
+    fn void(x: i32, z: i32, from: Level, to: Level) -> Void {
+        Void { at: [x, z], from, to }
+    }
+
+    #[test]
+    fn digging_lowers_the_top_and_opens_voids_under_it() {
+        let c = dig_content();
+        let mut m = WorldMap::new("hill", "Hill", 6, 3, "grass");
+        m.level.fill(5);
+        // the top slab: the cell goes down a level, nothing hollow
+        assert_eq!(m.dig(1, 1, 4, -20, &c), Ok(Dug::Lowered));
+        assert_eq!((m.level_at(1, 1), m.voids.len()), (Some(4), 0));
+        // a slab under the top: a void with ground left above it
+        assert_eq!(m.dig(2, 1, 2, -20, &c), Ok(Dug::Opened));
+        assert_eq!(m.voids_at(2, 1), [void(2, 1, 2, 3)]);
+        assert_eq!((0..7).map(|s| m.solid(2, 1, s)).collect::<Vec<_>>(), [true, true, false, true, true, false, false]);
+        // the top and its edges stay as they were: what stands, grows and is walked up there
+        assert_eq!((m.level_at(2, 1), m.ground_at(2, 1), m.edge_level(2, 1, (1, 0))), (Some(5), Some(5), Some(5.0)));
+        // one beside it in the column grows it; one a slab away is another
+        assert_eq!(m.dig(2, 1, 3, -20, &c), Ok(Dug::Opened));
+        assert_eq!(m.voids_at(2, 1), [void(2, 1, 2, 4)]);
+        assert_eq!(m.dig(2, 1, 0, -20, &c), Ok(Dug::Opened));
+        assert_eq!(m.voids_at(2, 1), [void(2, 1, 0, 1), void(2, 1, 2, 4)]);
+        assert_eq!(m.dig(2, 1, 1, -20, &c), Ok(Dug::Opened));
+        assert_eq!(m.voids_at(2, 1), [void(2, 1, 0, 4)], "the slab between: one void");
+        // below 0 too, down to the lowest level
+        assert_eq!(m.dig(2, 1, -1, -20, &c), Ok(Dug::Opened));
+        assert_eq!(m.voids_at(2, 1), [void(2, 1, -1, 4)]);
+        // what isn't there to dig
+        assert_eq!(m.dig(2, 1, 2, -20, &c), Err(NoDig::Open));
+        assert_eq!((m.dig(2, 1, 5, -20, &c), m.dig(2, 1, 9, -20, &c)), (Err(NoDig::AboveTop), Err(NoDig::AboveTop)));
+        assert_eq!(m.dig(3, 1, -21, -20, &c), Err(NoDig::BelowMin));
+        assert_eq!(m.dig(6, 1, 0, -20, &c), Err(NoDig::Off));
+        // the roof dug away: the void is open to the sky, so it's lower ground
+        assert_eq!(m.dig(2, 1, 4, -20, &c), Ok(Dug::Lowered));
+        assert_eq!((m.level_at(2, 1), m.voids.len()), (Some(-1), 0));
+        // a neighbour's voids are its own
+        m.dig(3, 1, 1, -20, &c).unwrap();
+        m.dig(3, 0, 1, -20, &c).unwrap();
+        m.dig(3, 2, 2, -20, &c).unwrap();
+        assert_eq!((m.voids_at(3, 1), m.voids_at(2, 1), m.voids_at(4, 1)), (&[void(3, 1, 1, 2)][..], &[][..], &[][..]));
+        assert_eq!(m.voids, [void(3, 0, 1, 2), void(3, 1, 1, 2), void(3, 2, 2, 3)], "sorted by row, then cell");
+    }
+
+    #[test]
+    fn what_cant_be_dug_stays_as_it_is() {
+        let c = dig_content();
+        let mut m = WorldMap::new("t", "Test", 8, 4, "grass");
+        m.level.fill(4);
+        let abyss = m.index(0, 0).unwrap();
+        m.level[abyss] = content::ABYSS;
+        let pond = m.terrain_index("pond");
+        m.terrain[1] = pond;
+        m.ramps.push(Ramp { at: [2, 0], ..Default::default() });
+        m.buildings.push(Building { id: "hut".into(), at: [3, 0], level: 4, cells: vec!["#".into()], floors: vec![content::Floor::default()], ..Default::default() });
+        for (x, why) in [(0, NoDig::Abyss), (1, NoDig::Water), (2, NoDig::Ramp), (3, NoDig::Building)] {
+            for s in [3, 1] {
+                assert_eq!(m.dig(x, 0, s, -20, &c), Err(why), "{x}, slab {s}");
+            }
+            assert_eq!(m.diggable(x, 0, &c), Err(why));
+        }
+        assert_eq!(m.diggable(-1, 0, &c), Err(NoDig::Off));
+        // what stands on a top: it isn't lowered from under it, but dug under
+        m.set_floor(4, 1, Some(("stone", 0, false)), false);
+        m.jumps.push(content::Jump { from: [5, 1], to: [7, 1], one_way: false });
+        m.actors.push(Actor { id: "kid".into(), at: [6, 2], level: 4, ..Default::default() });
+        for (x, z) in [(4, 1), (5, 1), (7, 1), (6, 2)] {
+            assert_eq!(m.dig(x, z, 3, -20, &c), Err(NoDig::StoodOn), "{x}, {z}");
+            assert_eq!(m.dig(x, z, 1, -20, &c), Ok(Dug::Opened), "{x}, {z}");
+        }
+        let before = (m.level.clone(), m.voids.clone());
+        assert_eq!(m.voids.len(), 4);
+        // a character on another level isn't on this top
+        m.actors[0].level = 2;
+        assert_eq!(m.dig(6, 2, 3, -20, &c), Ok(Dug::Lowered));
+        assert_ne!(m.level, before.0);
+        assert_eq!(m.voids, before.1);
+    }
+
+    #[test]
+    fn voids_are_put_back_in_shape() {
+        let mut m = WorldMap::new("t", "Test", 4, 3, "grass");
+        m.level.fill(6);
+        m.level[2 * 4 + 3] = content::ABYSS;
+        m.voids = vec![
+            void(1, 1, 3, 4),
+            void(0, 1, 1, 2),
+            void(1, 1, 0, 2),
+            void(1, 1, 1, 3), // overlaps both: one void 0 to 4
+            void(2, 0, 2, 2), // empty
+            void(9, 0, 1, 2), // off the map
+            void(3, 2, 1, 2), // on the Abyss
+            void(0, 0, 4, 6), // up to the top: lower ground
+            void(2, 2, 2, 3),
+            void(2, 2, 4, 9), // past the top: the top goes down to 4, and 2 to 3 stays
+        ];
+        m.normalize_voids();
+        assert_eq!(m.voids, [void(0, 1, 1, 2), void(1, 1, 0, 4), void(2, 2, 2, 3)]);
+        assert_eq!((m.level_at(0, 0), m.level_at(2, 2), m.level_at(1, 1), m.level_at(3, 2)), (Some(4), Some(4), Some(6), Some(content::ABYSS)));
+        // all done already: nothing moves
+        let once = (m.voids.clone(), m.level.clone());
+        m.normalize_voids();
+        assert_eq!((m.voids.clone(), m.level.clone()), once);
+        // the map cut down: what it no longer holds goes
+        m.resize(2, 3, "grass");
+        assert_eq!(m.voids, [void(0, 1, 1, 2), void(1, 1, 0, 4)]);
+    }
+
+    /// A dug map (a hole, a tunnel across a chunk's edge, a cavern) is saved as format 2 and
+    /// read back to the same cells, as rows and as chunks, and saved again to the same text;
+    /// filled in, it's saved as before; voids out of shape in a file are tidied on reading.
+    #[test]
+    fn a_dug_map_is_saved_and_read_back_as_it_was() {
+        let c = dig_content();
+        let mut m = WorldMap::new("hill", "Hill", 70, 4, "grass");
+        m.level.fill(5);
+        assert_eq!(m.dig(20, 2, 4, -20, &c), Ok(Dug::Lowered), "a hole");
+        for x in 60..68 {
+            assert_eq!(m.dig(x, 1, 2, -20, &c), Ok(Dug::Opened), "the tunnel at {x}");
+        }
+        for (x, z, s) in [(10, 1, 1), (10, 1, 2), (10, 1, 3), (11, 1, 2), (10, 2, 2)] {
+            m.dig(x, z, s, -20, &c).unwrap();
+        }
+        assert_eq!(m.voids_at(10, 1), [void(10, 1, 1, 4)], "the cavern's tall cell");
+        let text = |r: &Map| content::to_text(r);
+        let chunk_texts = |cs: &[Chunk]| cs.iter().map(content::to_text).collect::<Vec<_>>();
+        // rows
+        let r = m.to_record();
+        assert_eq!((r.format, r.voids.len()), (content::MAP_FORMAT, m.voids.len()));
+        let read: Map = serde_json::from_str(&text(&r)).unwrap();
+        let back = WorldMap::from_record(&read);
+        assert_eq!((&back.level, &back.voids), (&m.level, &m.voids));
+        assert_eq!(text(&back.to_record()), text(&r), "saved again: the same text");
+        // chunks: the tunnel's voids in the two squares it runs through
+        let mut big = m.clone();
+        big.chunk = content::CHUNK;
+        let (header, chunks) = big.records();
+        assert_eq!((header.format, header.voids.len()), (content::MAP_FORMAT, 0));
+        assert_eq!(chunks.iter().map(|c| c.voids.len()).collect::<Vec<_>>(), [3 + 4, 4], "the cavern's 3 voids and 4 of the tunnel's; its other 4");
+        let header: Map = serde_json::from_str(&text(&header)).unwrap();
+        let read: Vec<Chunk> = chunk_texts(&chunks).iter().map(|t| serde_json::from_str(t).unwrap()).collect();
+        let back = WorldMap::from_chunks(&header, &read);
+        assert_eq!((&back.level, &back.voids), (&m.level, &m.voids));
+        let (h2, c2) = back.records();
+        assert_eq!((text(&h2), chunk_texts(&c2)), (text(&header), chunk_texts(&chunks)));
+        // filled in: no format, no voids, as an old map
+        let mut filled = m.clone();
+        filled.voids.clear();
+        let r = filled.to_record();
+        assert_eq!((r.format, r.voids.len()), (0, 0));
+        assert!(!text(&r).contains("format") && !text(&r).contains("voids"));
+        // a file's voids touching and up to the top: merged, and the top lowered
+        let hand = Map { voids: vec![void(3, 0, 1, 2), void(3, 0, 2, 3), void(4, 0, 3, 5)], ..filled.to_record() };
+        let tidy = WorldMap::from_record(&hand);
+        assert_eq!(tidy.voids, [void(3, 0, 1, 3)]);
+        assert_eq!(tidy.level_at(4, 0), Some(3));
+    }
+
+    #[test]
+    fn a_cells_floors_are_its_voids_and_its_top() {
+        let mut m = WorldMap::new("t", "Test", 3, 1, "grass");
+        m.level.fill(7);
+        m.voids = vec![void(1, 0, -2, -1), void(1, 0, 1, 3)];
+        let floors: Vec<Footing> = m.footings(1, 0).collect();
+        assert_eq!(floors, [Footing { level: -2, room: Some(1) }, Footing { level: 1, room: Some(2) }, Footing { level: 7, room: None }]);
+        assert_eq!(floors.iter().map(Footing::walkable).collect::<Vec<_>>(), [false, true, true], "a level of room is a crawl hole");
+        assert_eq!(m.footings(0, 0).collect::<Vec<_>>(), [Footing { level: 7, room: None }]);
+        m.level[0] = content::ABYSS;
+        assert_eq!((m.footings(0, 0).count(), m.footings(5, 0).count()), (0, 0));
+        assert_eq!((m.edge_level_on(1, 0, (1, 0), 1), m.edge_level_on(1, 0, (1, 0), 7), m.edge_level_on(1, 0, (1, 0), 2)), (Some(1.0), Some(7.0), None));
+    }
+
+    /// A hill (level 4) with ground at 1 to its west and 0 to its south, and a tunnel at 1
+    /// dug through it from the west.
+    #[test]
+    fn a_tunnel_is_walked_through_and_its_walls_hold() {
+        let c = dig_content();
+        let mut m = WorldMap::new("t", "Test", 7, 4, "grass");
+        for z in 0..4 {
+            for x in 0..7 {
+                m.level[z * 7 + x] = if z == 3 { 0 } else if x < 2 { 1 } else { 4 };
+            }
+        }
+        for x in 2..6 {
+            for s in [1, 2] {
+                assert_eq!(m.dig(x, 1, s, -20, &c), Ok(Dug::Opened));
+            }
+        }
+        assert_eq!(m.voids_at(4, 1), [void(4, 1, 1, 3)]);
+        let mut blocked = vec![false; 28];
+        // trees on the hill over the tunnel block its top, not the tunnel
+        blocked[m.index(3, 1).unwrap()] = true;
+        // in at the mouth from the ground beside it, along, and out again
+        assert_eq!(m.step_on(&blocked, (1, 1), 1, (2, 1)), Some(1));
+        assert_eq!(m.step_on(&blocked, (2, 1), 1, (3, 1)), Some(1));
+        assert_eq!(m.step_on(&blocked, (3, 1), 1, (2, 1)), Some(1));
+        assert_eq!(m.step_on(&blocked, (2, 1), 1, (1, 1)), Some(1));
+        // its walls: the rock beside it, and its end
+        assert_eq!(m.step_on(&blocked, (3, 1), 1, (3, 0)), None);
+        assert_eq!(m.step_on(&blocked, (3, 1), 1, (3, 2)), None);
+        assert_eq!(m.step_on(&blocked, (5, 1), 1, (6, 1)), None);
+        // over it on the hill, as before: the top floor, blocked where the trees are
+        assert_eq!(m.step_on(&blocked, (2, 0), 4, (2, 1)), Some(4));
+        assert_eq!(m.step_on(&blocked, (2, 1), 4, (3, 1)), None);
+        assert_eq!(m.step_on(&blocked, (1, 1), 1, (1, 0)), Some(1));
+        // a floor the cell doesn't have isn't stood on; a ledge isn't stepped down
+        assert_eq!(m.step_on(&blocked, (3, 1), 2, (4, 1)), None);
+        assert_eq!(m.step_on(&blocked, (2, 3), 0, (2, 2)), None);
+        // a crawl hole: dug a level high, never walked into
+        assert_eq!(m.dig(5, 2, 1, -20, &c), Ok(Dug::Opened));
+        assert_eq!(m.step_on(&blocked, (5, 1), 1, (5, 2)), None);
+        // the walk up there and down here never mixes: the top doesn't know the tunnel
+        assert!(m.can_step(&blocked, (2, 0), (2, 1)) && !m.can_step(&blocked, (1, 1), (2, 1)));
+    }
+
+    /// On a map with no voids, a step from a cell's top goes where `can_step` says and lands
+    /// on the next cell's top: hills, a ramp, the Abyss, a building's walls, blocked cells.
+    #[test]
+    fn with_no_voids_a_step_is_as_it_always_was() {
+        let mut m = WorldMap::new("t", "Test", 9, 9, "grass");
+        let mut rng = Rng::new(7);
+        for l in m.level.iter_mut() {
+            *l = (rng.next() * 3.0) as Level - 1;
+        }
+        // a ramp up north from 1 to 2
+        for (x, z, l) in [(4, 3, 2), (4, 4, 2), (4, 5, 1)] {
+            m.level[z * 9 + x] = l;
+        }
+        m.ramps.push(Ramp { at: [4, 4], up: "n".into(), ..Default::default() });
+        m.level[8 * 9 + 8] = content::ABYSS;
+        m.level[8 * 9 + 7] = 0;
+        m.buildings.push(Building { id: "hut".into(), at: [1, 1], level: m.level[9 + 1], cells: vec!["##".into()], floors: vec![content::Floor::default()], ..Default::default() });
+        let blocked: Vec<bool> = (0..81).map(|_| rng.next() < 0.15).collect();
+        let mut steps = 0;
+        for z in 0..9 {
+            for x in 0..9 {
+                for d in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                    let (from, to) = ((x, z), (x + d.0, z + d.1));
+                    let was = m.can_step(&blocked, from, to).then(|| m.level_at(to.0, to.1).unwrap());
+                    let top = m.ground_at(x, z).unwrap_or(0);
+                    assert_eq!(m.step_on(&blocked, from, top, to), was, "{from:?} to {to:?}");
+                    steps += was.is_some() as usize;
+                }
+            }
+        }
+        assert!(steps > 40, "some steps were taken: {steps}");
+        assert!(m.step_on(&blocked, (4, 5), 1, (4, 4)).is_some() || blocked[4 * 9 + 4], "up the ramp");
     }
 }

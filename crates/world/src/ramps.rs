@@ -699,4 +699,47 @@ mod tests {
         m.props.push(content::Placed { prop: "slide".into(), at: [7.5, 6.5], ..Default::default() });
         assert!(m.blocked(&content)[6 * 10 + 7]);
     }
+
+    /// A mountain (level 5) on ground at 1 to its west and 0 elsewhere, dug: a tunnel through
+    /// it at 1 (in on the level from the west, out over a ledge to the east), a cavern off it
+    /// higher than the tunnel, two voids in one column, one below 0, one deeper than the ground
+    /// beside it at its mouth, a lone hole by the edge, and a pit dug from the top.
+    fn dug_mountain() -> crate::WorldMap {
+        let mut m = crate::WorldMap::new("dug", "Dug", 12, 10, "grass");
+        for z in 0..10 {
+            for x in 0..12 {
+                m.level[z * 12 + x] = if (3..9).contains(&x) && (2..8).contains(&z) { 5 } else if x < 3 { 1 } else { 0 };
+            }
+        }
+        m.level[2 * 12 + 6] = 3;
+        let v = |x: i32, z: i32, from: content::Level, to: content::Level| content::Void { at: [x, z], from, to };
+        m.voids = (3..9).map(|x| v(x, 4, 1, 3)).collect();
+        for (x, z) in [(5, 5), (6, 5), (7, 5), (5, 6), (6, 6), (7, 6)] {
+            m.voids.push(v(x, z, 1, 4));
+        }
+        m.voids.extend([v(4, 3, 0, 1), v(4, 3, 2, 4), v(7, 3, -2, 0), v(8, 6, -1, 2), v(3, 7, 1, 3)]);
+        m.normalize_voids();
+        assert_eq!(m.voids.len(), 17, "nothing merged away or dropped");
+        m
+    }
+
+    #[test]
+    fn dug_ground_has_no_cracks_and_no_sky_through() {
+        let map = dug_mountain();
+        for level_height in [1.0, 2.0] {
+            let open = open_seams(&map, level_height);
+            assert!(open.is_empty(), "level height {level_height}: open at {:?}", &open[..open.len().min(6)]);
+            for d in views(8) {
+                let sky = sky_through(&map, level_height, d, 0.03);
+                assert!(sky.is_empty(), "level height {level_height}: the sky through along {d} at {:?}", &sky[..sky.len().min(4)]);
+            }
+        }
+        // made in two regions, the cavern cut in two: the same ground as made whole
+        let count = |r: [i32; 4]| {
+            let (tops, cliffs, _) = crate::mesh::ground_region(&map, &content::Content::default(), 1.0, r, &crate::mesh::Alone);
+            (tops.vertices.len(), cliffs.vertices.len(), cliffs.indices.len())
+        };
+        let (a, b, whole) = (count([0, 0, 6, 10]), count([6, 0, 12, 10]), count(crate::mesh::whole(&map)));
+        assert_eq!((a.0 + b.0, a.1 + b.1, a.2 + b.2), whole);
+    }
 }

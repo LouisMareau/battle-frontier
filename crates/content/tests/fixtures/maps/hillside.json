@@ -1,0 +1,15 @@
+{
+  "id": "hillside",
+  "name": "Hillside",
+  "width": 6,
+  "height": 4,
+  "legend": {
+    "g": "grass",
+    "s": "stones"
+  },
+  "terrain": ["ggssgg", "ggssgg", "gggggg", "gggggg"],
+  "levels": ["004421", "004421", "003321", "000000"],
+  "props": [
+    { "prop": "signpost", "at": [0.5, 3.5], "level": 0 }
+  ]
+}

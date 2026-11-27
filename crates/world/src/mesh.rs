@@ -993,6 +993,49 @@ fn wall(m: &mut Mesh, points: &[(f32, f32, f32, f32)], out: Vec3, uv: [f32; 2]) 
     }
 }
 
+/// The heights from `lo` to `hi` left between open spans of a column (in levels, from and
+/// to, sorted, apart): below the first, between two, above the last.
+fn gaps(open: impl Iterator<Item = (Level, Level)>, level_height: f32, lo: f32, hi: f32) -> Vec<(f32, f32)> {
+    let mut out = vec![];
+    let mut from = lo;
+    for (a, b) in open {
+        out.push((from, (a as f32 * level_height).min(hi)));
+        from = from.max(b as f32 * level_height);
+    }
+    out.push((from, hi));
+    out.retain(|&(a, b)| a < b);
+    out
+}
+
+/// The pieces of a face down a run of points (x, z, its top, its foot) inside each of `gaps`
+/// (heights from, to): a piece's top no higher than its gap's, its foot no lower, and where
+/// a point has nothing in the gap, nothing (flat at the gap's edge, so the piece's own edge
+/// along it stays straight). Pieces with no height anywhere are left out.
+fn pieces(points: &[(f32, f32, f32, f32)], gaps: &[(f32, f32)]) -> Vec<Vec<(f32, f32, f32, f32)>> {
+    gaps.iter()
+        .filter_map(|&(lo, hi)| {
+            let piece: Vec<(f32, f32, f32, f32)> = points
+                .iter()
+                .map(|&(px, pz, top, foot)| {
+                    let t = top.min(hi).max(lo);
+                    (px, pz, t, foot.max(lo).min(t))
+                })
+                .collect();
+            piece.iter().any(|p| p.2 - p.3 > 1e-4).then_some(piece)
+        })
+        .collect()
+}
+
+/// A void's floor (facing up) or its ceiling (facing down), across its cell, as rock.
+fn void_lid(m: &mut Mesh, fx: f32, fz: f32, y: f32, up: bool, uv: [f32; 2]) {
+    let i = m.vertices.len() as u32;
+    let n = if up { Vec3::Y } else { Vec3::NEG_Y };
+    for (u, v) in [(0.0, 0.0), (0.0, 1.0), (1.0, 1.0), (1.0, 0.0)] {
+        m.vertices.push(Vertex { pos: [fx + u, y, fz + v], normal: n.to_array(), uv, color: [0.72, 0.72, 0.72, 1.0], toon: 0.0, wind: [0; 4] });
+    }
+    m.indices.extend_from_slice(&if up { [i, i + 1, i + 2, i, i + 2, i + 3] } else { [i, i + 2, i + 1, i, i + 3, i + 2] });
+}
+
 /// Tufts of tall grass on a cell, swaying from their feet: each standing where `foot` says
 /// (its height at a point of the cell, from its north-west corner; none where it's cut away).
 fn tall_grass(grass: &mut Mesh, t: &content::Terrain, x: i32, z: i32, foot: &dyn Fn(f32, f32) -> Option<f32>) {
@@ -1537,6 +1580,11 @@ pub fn ground_region_all(map: &WorldMap, content: &Content, level_height: f32, r
                 e.round[k] = false;
             }
         }
+        // dug under: never rounded (its voids' squares would stick out of the cut)
+        let voids = map.voids_at(x, z);
+        if !voids.is_empty() {
+            e.round = [false; 4];
+        }
         cell_top(&mut tops, fx, fz, y, &e);
         // a jump jumped from here: its little ramp at the edge towards the other end, of the
         // top's own ground
@@ -1555,9 +1603,12 @@ pub fn ground_region_all(map: &WorldMap, content: &Content, level_height: f32, r
             let rows = ((y - c - foot) / 0.5).ceil().max(1.0) as usize;
             let (ex, ez) = ((bx - ax) as i32, (bz - az) as i32);
             // (not into a ramp: its walls meet the face where it stops, pinned; nor on from a
-            // face down onto one, whose neighbour stops pinned where it starts)
+            // face down onto one, whose neighbour stops pinned where it starts; nor where
+            // either cell is dug under: a void's walls meet the faces there, pinned)
             let onto_ramp = ramp(x + dx, z + dz).is_some();
-            let goes_on = |cx: i32, cz: i32| !onto_ramp && level(cx, cz) == level(x, z) && level(cx + dx, cz + dz) == across && ramp(cx, cz).is_none() && ramp(cx + dx, cz + dz).is_none();
+            let goes_on = |cx: i32, cz: i32| {
+                !onto_ramp && level(cx, cz) == level(x, z) && level(cx + dx, cz + dz) == across && ramp(cx, cz).is_none() && ramp(cx + dx, cz + dz).is_none() && voids.is_empty() && map.voids_at(cx, cz).is_empty()
+            };
             let free = [goes_on(x - ex, z - ez), goes_on(x + ex, z + ez)];
             // down onto a ramp, its foot follows the ramp's ground point for point
             let mut cols = if onto_ramp { RAMP_AT.to_vec() } else { vec![0.0, c, 0.5, 1.0 - c, 1.0] };
@@ -1574,7 +1625,39 @@ pub fn ground_region_all(map: &WorldMap, content: &Content, level_height: f32, r
                     (px, pz, y + e.height(px - fx, pz - fz), surface(x + dx, z + dz, px, pz))
                 })
                 .collect();
-            face(&mut cliffs, &points, rows, Vec3::new(dx as f32, 0.0, dz as f32), free, uv);
+            let out = Vec3::new(dx as f32, 0.0, dz as f32);
+            if voids.is_empty() {
+                face(&mut cliffs, &points, rows, out, free, uv);
+            } else {
+                // in pieces, open where a void comes out of the cliff (a tunnel's mouth)
+                for piece in pieces(&points, &gaps(voids.iter().map(|v| (v.from, v.to)), level_height, f32::MIN, f32::MAX)) {
+                    wall(&mut cliffs, &piece, out, uv);
+                }
+            }
+        }
+        // what's dug under the top: each void's floor and ceiling, and its walls where the
+        // ground beside it is solid (under that cell's surface, outside its own voids): none
+        // where it opens onto another void or out of a cliff
+        for v in voids {
+            let (lo, hi) = (v.from as f32 * level_height, v.to as f32 * level_height);
+            void_lid(&mut cliffs, fx, fz, lo, true, uv);
+            void_lid(&mut cliffs, fx, fz, hi, false, uv);
+            for (k, ([(ax, az), (bx, bz)], _)) in sides.into_iter().enumerate() {
+                let (dx, dz) = SIDES[k];
+                let (nx, nz) = (x + dx, z + dz);
+                let theirs = map.voids_at(nx, nz).iter().filter(|o| o.to > v.from && o.from < v.to).map(|o| (o.from, o.to));
+                // (facing into the void: the run the other way round)
+                let points: Vec<(f32, f32, f32, f32)> = [1.0, 1.0 - c, 0.5, c, 0.0]
+                    .iter()
+                    .map(|&t| {
+                        let (px, pz) = (ax + (bx - ax) * t, az + (bz - az) * t);
+                        (px, pz, surface(nx, nz, px, pz), f32::MIN)
+                    })
+                    .collect();
+                for piece in pieces(&points, &gaps(theirs, level_height, lo, hi)) {
+                    wall(&mut cliffs, &piece, Vec3::new(-dx as f32, 0.0, -dz as f32), uv);
+                }
+            }
         }
         // a rounded corner: a face down the cut, and the ground across the corner under it
         for (k, &(a, b, cu, cv, (dx, dz))) in CORNERS.iter().enumerate() {
@@ -2594,5 +2677,68 @@ mod jump_tests {
         let span = |m: &Mesh| m.vertices.iter().fold((f32::MAX, f32::MIN), |(lo, hi), v| (lo.min(v.pos[1]), hi.max(v.pos[1])));
         let ((alo, ahi), (blo, bhi)) = (span(&a.1), span(&b.1));
         assert!((alo - lh - blo).abs() < 1e-3 && (ahi - lh - bhi).abs() < 0.05, "faces from {alo} to {ahi}, a level lower from {blo} to {bhi}");
+    }
+}
+
+#[cfg(test)]
+mod void_tests {
+    use super::*;
+
+    /// High ground at 4 with ground at 1 to its west, and a tunnel 2 levels high dug at 1 into
+    /// the cell next to it, (1, 1): its mouth on the west.
+    fn tunnel() -> (WorldMap, WorldMap) {
+        let mut m = WorldMap::new("t", "Test", 5, 3, "grass");
+        for (i, l) in m.level.iter_mut().enumerate() {
+            *l = if i % 5 == 0 { 1 } else { 4 };
+        }
+        let plain = m.clone();
+        m.voids.push(content::Void { at: [1, 1], from: 1, to: 3 });
+        (m, plain)
+    }
+
+    #[test]
+    fn a_void_has_a_floor_a_ceiling_walls_and_a_mouth() {
+        let (m, plain) = tunnel();
+        let (tops, cliffs, _) = ground_region(&m, &Content::default(), 1.0, whole(&m), &Alone);
+        let inside = |v: &Vertex, lo: f32, hi: f32| (1.0..=2.0).contains(&v.pos[0]) && (1.0..=2.0).contains(&v.pos[2]) && (lo..=hi).contains(&v.pos[1]);
+        let facing = |v: &Vertex, n: [f32; 3]| Vec3::from(v.normal).distance(Vec3::from(n)) < 1e-4;
+        // its floor at 1 facing up, its ceiling at 3 facing down
+        assert_eq!(cliffs.vertices.iter().filter(|v| facing(v, [0.0, 1.0, 0.0]) && inside(v, 1.0, 1.0)).count(), 4);
+        assert_eq!(cliffs.vertices.iter().filter(|v| facing(v, [0.0, -1.0, 0.0]) && inside(v, 3.0, 3.0)).count(), 4);
+        // walls into it on its north, south and east, the whole way up
+        for (n, (axis, at)) in [([0.0, 0.0, 1.0], (2, 1.0)), ([0.0, 0.0, -1.0], (2, 2.0)), ([-1.0, 0.0, 0.0], (0, 2.0))] {
+            let ys: Vec<f32> = cliffs.vertices.iter().filter(|v| facing(v, n) && (v.pos[axis] - at).abs() < 1e-4 && inside(v, 1.0, 3.0)).map(|v| v.pos[1]).collect();
+            assert!(ys.iter().any(|&y| y < 1.01) && ys.iter().any(|&y| y > 2.99), "{n:?}: {ys:?}");
+        }
+        // on the west, its mouth: no wall into it but the lip up to the ground outside's rim
+        // (raised a bevel at the cliff's foot), and the cliff above it open from 1 to 3
+        assert!(cliffs.vertices.iter().filter(|v| facing(v, [1.0, 0.0, 0.0]) && inside(v, 1.0, 3.0)).all(|v| v.pos[1] <= 1.0 + CHAMFER + 1e-4));
+        let west = |v: &&Vertex| facing(v, [-1.0, 0.0, 0.0]) && v.pos[2] > 1.01 && v.pos[2] < 1.99 && v.pos[0] < 1.0 + RELIEF;
+        assert!(!cliffs.vertices.iter().filter(west).any(|v| v.pos[1] > 1.0 + CHAMFER + 1e-3 && v.pos[1] < 3.0 - 1e-3), "the cliff face over the mouth");
+        assert!(cliffs.vertices.iter().filter(west).any(|v| v.pos[1] > 3.5), "the cliff face above the mouth");
+        // its top as it was, and a map with no voids drawn as it always was (no lids, no walls)
+        let (plain_tops, plain_cliffs, _) = ground_region(&plain, &Content::default(), 1.0, whole(&plain), &Alone);
+        assert_eq!(tops.vertices.iter().map(|v| v.pos).collect::<Vec<_>>(), plain_tops.vertices.iter().map(|v| v.pos).collect::<Vec<_>>());
+        assert!(!plain_cliffs.vertices.iter().any(|v| v.normal[1].abs() > 0.5));
+        assert!(cliffs.vertices.len() > plain_cliffs.vertices.len());
+    }
+
+    #[test]
+    fn voids_side_by_side_open_onto_each_other() {
+        let (mut m, _) = tunnel();
+        // the tunnel on east, a level higher in its next cell: between them only the slabs one
+        // has and the other hasn't
+        m.voids.push(content::Void { at: [2, 1], from: 2, to: 4 });
+        let i = m.index(2, 1).unwrap();
+        m.level[i] = 5;
+        m.normalize_voids();
+        let (_, cliffs, _) = ground_region(&m, &Content::default(), 1.0, whole(&m), &Alone);
+        // (under 4: above it, the cliff from (2, 1)'s top down to (1, 1)'s)
+        let on_seam = |v: &&Vertex| (v.pos[0] - 2.0).abs() < 1e-4 && v.pos[2] > 1.01 && v.pos[2] < 1.99 && v.pos[1] < 4.01 && v.normal[1].abs() < 0.5;
+        let ys = |nx: f32| cliffs.vertices.iter().filter(on_seam).filter(|v| (v.normal[0] - nx).abs() < 1e-4).map(|v| v.pos[1]).fold((f32::MAX, f32::MIN), |(lo, hi), y| (lo.min(y), hi.max(y)));
+        // (1, 1)'s wall facing west into it, from 1 to 2 (under (2, 1)'s floor); (2, 1)'s wall
+        // facing east into its own, from 3 to 4 (over (1, 1)'s ceiling); nothing from 2 to 3
+        assert_eq!(ys(-1.0), (1.0, 2.0));
+        assert_eq!(ys(1.0), (3.0, 4.0));
     }
 }
