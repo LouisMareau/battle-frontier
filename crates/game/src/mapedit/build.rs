@@ -403,7 +403,7 @@ impl MapEditor {
         for (x, z) in cells {
             if let Some(c) = self.map.index(x, z) {
                 if self.map.level[c] != level || self.map.area[c] != 0 {
-                    self.map.level[c] = level;
+                    self.map.set_level(x, z, level);
                     self.map.area[c] = 0;
                     self.need_ground = true;
                     self.need_trees = true;

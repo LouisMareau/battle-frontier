@@ -645,6 +645,21 @@ impl WorldMap {
         out
     }
 
+    /// Sets a cell's top and keeps its voids in shape: the top goes where it's put (not down
+    /// to a void it meets, as on load), so a void reaching it is cut off under it, or gone if
+    /// nothing is left; the Abyss takes them all. What's saved then loads as it was left.
+    pub fn set_level(&mut self, x: i32, z: i32, level: Level) {
+        let Some(i) = self.index(x, z) else { return };
+        self.level[i] = level;
+        let range = self.voids_range(x, z);
+        if range.is_empty() {
+            return;
+        }
+        let cell: Vec<Void> = self.voids[range.clone()].iter().map(|v| Void { to: v.to.min(level.saturating_sub(1)), ..*v }).collect();
+        let cell = self.tidy_cell(&cell);
+        self.voids.splice(range, cell);
+    }
+
     /// Whether a cell can be dug into at all: on the map, not the Abyss nor water, not on a
     /// ramp nor under a building.
     pub fn diggable(&self, x: i32, z: i32, content: &Content) -> Result<(), NoDig> {
@@ -1237,6 +1252,34 @@ mod tests {
         // the map cut down: what it no longer holds goes
         m.resize(2, 3, "grass");
         assert_eq!(m.voids, [void(0, 1, 1, 2), void(1, 1, 0, 4)]);
+    }
+
+    /// A top set over voids stays where it's put: a void reaching it is cut off under it or
+    /// gone, the Abyss takes them all, raising leaves them be; other cells' voids are kept,
+    /// and what's left is in shape already (load changes nothing).
+    #[test]
+    fn a_top_set_over_voids_keeps_them_under_it() {
+        let mut m = WorldMap::new("t", "Test", 4, 3, "grass");
+        m.level.fill(8);
+        m.voids = vec![void(1, 0, 4, 6), void(1, 1, 1, 2), void(1, 1, 3, 6), void(2, 1, 1, 3), void(3, 1, 2, 4)];
+        m.normalize_voids();
+        let kept = m.voids.clone();
+        // down to 5: 3 to 6 cut to 3 to 4, 1 to 2 kept
+        m.set_level(1, 1, 5);
+        assert_eq!((m.level_at(1, 1), m.voids_at(1, 1)), (Some(5), &[void(1, 1, 1, 2), void(1, 1, 3, 4)][..]));
+        // down to 2: 1 to 3 has nothing left under the top
+        m.set_level(2, 1, 2);
+        assert_eq!((m.level_at(2, 1), m.voids_at(2, 1)), (Some(2), &[][..]));
+        // the Abyss: none
+        m.set_level(3, 1, content::ABYSS);
+        assert_eq!((m.level_at(3, 1), m.voids_at(3, 1)), (Some(content::ABYSS), &[][..]));
+        // up: as they were; off the map: nothing
+        m.set_level(1, 0, 9);
+        assert_eq!((m.level_at(1, 0), m.voids_at(1, 0)), (Some(9), &kept[..1]));
+        m.set_level(9, 9, 1);
+        let once = (m.voids.clone(), m.level.clone());
+        m.normalize_voids();
+        assert_eq!((m.voids.clone(), m.level.clone()), once);
     }
 
     /// A dug map (a hole, a tunnel across a chunk's edge, a cavern) is saved as format 2 and

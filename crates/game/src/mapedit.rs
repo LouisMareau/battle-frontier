@@ -1590,7 +1590,7 @@ impl MapEditor {
                         continue;
                     }
                 }
-                self.map.level[i] = level;
+                self.map.set_level(x, z, level);
                 sunk |= level < 0 && level != content::ABYSS;
                 self.need_ground = true;
                 // what stood on the old ground keeps standing on it
@@ -3690,5 +3690,78 @@ mod tests {
         let path = content::disk::save(&root, Space::Content, &ed.map.records().0).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), was);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The shared editor with a hill at level 5 in the east (x 7 to 11) and a hollow from 1 to
+    /// 3 dug under 9, 4.
+    fn hollowed() -> MapEditor {
+        let mut ed = jumps::tests::editor();
+        for z in 0..10 {
+            for x in 7..12 {
+                ed.map.level[z * 12 + x] = 5;
+            }
+        }
+        let content = ed.content.clone();
+        for s in [1, 2] {
+            assert_eq!(ed.map.dig(9, 4, s, -20, &content), Ok(world::Dug::Opened));
+        }
+        assert_eq!(ed.map.voids_at(9, 4), &[content::Void { at: [9, 4], from: 1, to: 3 }][..]);
+        ed
+    }
+
+    /// What validation says of the editor's map as saved, about its voids.
+    fn void_problems(ed: &MapEditor) -> Vec<String> {
+        let mut c = (*ed.content).clone();
+        c.maps.put(ed.map.records().0, Space::Content);
+        c.validate().into_iter().filter(|p| p.contains("void")).collect()
+    }
+
+    /// The map saved and read back as a load does.
+    fn round_trip(ed: &MapEditor) -> world::WorldMap {
+        let (map, chunks) = ed.map.records();
+        world::WorldMap::from_chunks(&map, &chunks)
+    }
+
+    /// The Ground tool sinking a cell to level 2 over its hollow from 1 to 3: the saved map
+    /// validates and opens back with the top at 2.
+    #[test]
+    fn sinking_a_cell_over_a_hollow_keeps_its_voids_valid() {
+        let mut ed = hollowed();
+        (ed.set_level, ed.level, ed.brush) = (true, 2, 0);
+        ed.paint_ground((9, 4));
+        assert_eq!(ed.map.level_at(9, 4), Some(2));
+        assert!(ed.map.voids_at(9, 4).iter().all(|v| v.to < 2), "{:?}", ed.map.voids_at(9, 4));
+        assert_eq!(void_problems(&ed), Vec::<String>::new());
+        let back = round_trip(&ed);
+        assert_eq!(back.level_at(9, 4), Some(2), "the top seen in the editor");
+        assert_eq!(back.voids, ed.map.voids);
+    }
+
+    /// The Abyss painted on a cell with a hollow: no void is left on it.
+    #[test]
+    fn the_abyss_over_a_hollow_leaves_no_void() {
+        let mut ed = hollowed();
+        (ed.abyss, ed.brush) = (true, 0);
+        ed.paint_ground((9, 4));
+        assert_eq!(ed.map.level_at(9, 4), Some(content::ABYSS));
+        assert!(ed.map.voids_at(9, 4).is_empty(), "{:?}", ed.map.voids_at(9, 4));
+        assert_eq!(void_problems(&ed), Vec::<String>::new());
+        let back = round_trip(&ed);
+        assert_eq!((back.level_at(9, 4), back.voids.len()), (Some(content::ABYSS), 0));
+    }
+
+    /// A building on level 2 put over the hollow levels its cells: the saved map validates
+    /// and opens back with them at 2.
+    #[test]
+    fn a_building_levelling_a_cell_over_a_hollow_keeps_its_voids_valid() {
+        let mut ed = hollowed();
+        ed.map.buildings.push(content::Building { id: "shed".into(), name: "Shed".into(), at: [9, 4], level: 2, cells: vec!["##".into(), "##".into()], floors: vec![content::Floor::default()], ..Default::default() });
+        ed.settle(1);
+        assert_eq!(ed.map.level_at(9, 4), Some(2));
+        assert!(ed.map.voids_at(9, 4).iter().all(|v| v.to < 2), "{:?}", ed.map.voids_at(9, 4));
+        assert_eq!(void_problems(&ed), Vec::<String>::new());
+        let back = round_trip(&ed);
+        assert_eq!(back.level_at(9, 4), Some(2), "the floor the building stands on");
+        assert_eq!(back.voids, ed.map.voids);
     }
 }

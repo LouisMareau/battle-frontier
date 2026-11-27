@@ -6,10 +6,13 @@
 // levels high; a cavern of 3 x 3 cells three levels high at the tunnel's end; undo takes the
 // last stroke back and redo brings it again; the tunnel's mouth is dark against the lit rock
 // beside it; the map saved as format 2 with its hollows and the hole's levels, nothing else
-// changed; the saved file opened again, the same hollows. Screenshots to screenshots/dig-*.png.
-// Exits 1 when something fails.
+// changed; the saved file opened again, the same hollows; a cell over the cavern sunk with the
+// Ground tool, its hollow cut under the new top, saved (passing `content check`) and opened
+// again with the top it was given. Screenshots to screenshots/dig-*.png. Exits 1 when
+// something fails.
 //     node tools/digcheck.mjs
-import { mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Browser } from './cdp.mjs';
@@ -222,6 +225,51 @@ try {
   await browser.move(1300, 450);
   await sleep(1500);
   await shot('3-reopened');
+
+  // 8. a dug cell sunk with the Ground tool (level 2 over the cavern's 0 to 3, seen straight
+  // down): its hollow cut to 0 to 1 under the new top; saved, the file passes the content
+  // check; opened again, the top still 2 and the same hollows
+  await browser.key('2');
+  for (let i = 0; i < 40 && (await data('level')) !== '2'; i++) await browser.key(Number(await data('level')) < 2 ? 'PageUp' : 'PageDown');
+  await cmd('brush:0');
+  check('the Ground tool, level 2 picked', (await data('tool')) === 'ground' && (await data('level')) === '2', `${await data('tool')} level ${await data('level')}`);
+  await cmd('view:11,5,16,0,89');
+  await sleep(600);
+  const groundcell = async (x, z, level) => {
+    const p = await screen(x + 0.5, level * levelHeight, z + 0.5);
+    await browser.move(...p);
+    await sleep(300);
+    return { p, under: await data('groundcell') };
+  };
+  const dug = await groundcell(11, 5, TOP);
+  check('  aimed at a cell over the cavern, on its top', dug.under === `11,5,${TOP}`, dug.under);
+  await browser.click(...dug.p);
+  await sleep(500);
+  const sunkVoids = new Set([...want(3)].map((v) => (v === '11,5,0,3' ? '11,5,0,1' : v)));
+  check('  sunk to 2: its hollow cut under the top, the others kept', same(await voids(), sunkVoids), show(await voids()));
+  check('  the top at 2', (await groundcell(11, 5, 2)).under === '11,5,2', await data('groundcell'));
+  rmSync(join(downloads, 'dig_test.json'), { force: true });
+  await press('uiSave');
+  await sleep(1500);
+  const sunkSaved = JSON.parse(readFileSync(join(downloads, 'dig_test.json'), 'utf8'));
+  check('  saved with the top at 2', sunkSaved.levels?.[5]?.[11] === '2', sunkSaved.levels?.[5]);
+  // the content check (Content::validate and the rest) over a copy of content/ holding the saved map
+  const checkRoot = join(root, 'build', 'digcheck-root');
+  rmSync(checkRoot, { recursive: true, force: true });
+  cpSync(join(root, 'content'), join(checkRoot, 'content'), { recursive: true });
+  writeFileSync(join(checkRoot, 'content', 'data', 'maps', 'dig_test.json'), JSON.stringify(sunkSaved, null, 2));
+  const run = spawnSync('cargo', ['run', '-q', '-p', 'engine-content', '--bin', 'content', '--', 'check'], { cwd: root, env: { ...process.env, GAME_ROOT: checkRoot }, encoding: 'utf8' });
+  const said = `${run.stdout ?? ''}${run.stderr ?? ''}`;
+  check('  the saved map passes the content check', run.status === 0 && said.includes('no problems'), said.split('\n').filter((l) => l.startsWith('problem')).join('; ') || `exit ${run.status}`);
+  rmSync(checkRoot, { recursive: true, force: true });
+  map = sunkSaved;
+  await openMap();
+  await browser.key('2');
+  await cmd('view:11,5,16,0,89');
+  await sleep(600);
+  check('opened again: the top still 2', (await groundcell(11, 5, 2)).under === '11,5,2', await data('groundcell'));
+  check('  and the same hollows', same(await voids(), sunkVoids), show(await voids()));
+  await shot('4-sunk-reopened');
   if (browser.errors.length) {
     failed++;
     console.log('PAGE ERRORS:\n' + browser.errors.join('\n'));
