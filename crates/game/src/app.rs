@@ -1131,6 +1131,13 @@ impl GameApp {
                     };
                     platform::set_hook("keptfile", &text);
                 }
+                // the checks: someone in the party can dive (`on`) or not, for the editor's walk
+                // (the story sets it from the party each frame)
+                "diver" => {
+                    if let Some(ed) = self.editor_mut() {
+                        ed.can_dive = !arg.eq_ignore_ascii_case("off");
+                    }
+                }
                 "walkto" => {
                     if let (Some(ed), Some((x, z))) = (self.editor_mut(), arg.split_once(',')) {
                         if let (Ok(x), Ok(z)) = (x.trim().parse(), z.trim().parse()) {
@@ -1567,11 +1574,16 @@ impl eframe::App for GameApp {
                 ed.retro = retro;
                 ed.frost = true;
                 ed.hud_busy = self.hud.holds();
+                ed.can_dive = self.dex.as_ref().is_some_and(|dex| ed.team.can_dive(dex, &self.party));
                 ed.play_ui(ui, frame.wgpu_render_state(), now, &mut self.audio, hours);
                 let request = ed.take_request();
                 // the HUD over it: the map's name and the keys, the Team, Settings, Exit
                 crate::layout::set_frost(self.frost.map(|(id, _)| (id, ctx.content_rect())));
-                let map_name = ed.map_name().to_string();
+                // and how deep the player swims, beside it
+                let map_name = match ed.depth_label() {
+                    Some(depth) => format!("{}  ·  {depth}", ed.map_name()),
+                    None => ed.map_name().to_string(),
+                };
                 let busy = ed.story_busy();
                 let content = self.content.clone().unwrap_or_default();
                 let cat = crate::bag::Catalogue::of(&content).grown(&ed.bag);

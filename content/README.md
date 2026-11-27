@@ -23,6 +23,26 @@ Rules:
 
 Check everything resolves: `cargo run -p engine-content --bin content -- check`.
 
+An ability's `effect` must be a key the engine knows (`ABILITY_EFFECTS` in
+`crates/content/src/model.rs`): the check flags any other key on a record in `content/`
+(`abilities/<id>: effect "<x>", the engine knows no such mechanic`). An empty effect is fine,
+and the placeholders in `temporary/` aren't checked.
+
+**Diving.** The effect `dive` (`content::DIVE` in code) lets the player take the party
+underwater. One ally with it is enough: the party can dive when any member still with the
+team has an ability with that effect. A creature with no ability set counts if any ability
+its kind can have dives, because its ability is drawn at random in each battle. A lost
+member doesn't count. `data/abilities/deep_lungs.json` ("Deep Lungs") is the first; give
+the effect to any new ability, under its own name, the same way (`"effect": "dive"`).
+Nothing else is needed on a creature, only the ability in its list.
+
+Map makers: the water is where a cell's terrain is water, and the cell's level is the
+**floor** under it; the surface is always level 0. So a sea is made of water cells at
+levels -1 and below (see the levels above), and the diver can go down as far as the floor of
+the cell they swim over. A cell at level 0 with water terrain is a surface with no depth: it
+can be swum on but not dived into. The Abyss is never entered, at any depth. A prop that
+blocks on a sea floor blocks that cell at every depth.
+
 Big maps are chunk files: `data/maps/<id>.json` says `"chunk": 64` and lists its
 `terrains`, and `data/maps/<id>/<x>_<z>.json` holds each 64 × 64 square's cells as rows of
 numbers (terrain index, level, tree area, zone); a square with no file is blank.

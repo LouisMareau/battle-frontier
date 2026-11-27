@@ -394,6 +394,9 @@ pub struct MapEditor {
     pub team: crate::team::TeamLog,
     /// the HUD has the game's buttons (its ring, a window of its): no walking, no talking
     pub hud_busy: bool,
+    /// someone in the party can dive (set by the game each frame): the walker swims onto water
+    /// and dives under it
+    pub can_dive: bool,
     /// the panels' layout: each docked or floating, open or closed (kept between runs)
     dock: dock::Dock,
 }
@@ -908,6 +911,7 @@ impl MapEditor {
             team: Default::default(),
             bag: Default::default(),
             hud_busy: false,
+            can_dive: false,
             dock: dock::Dock::load(),
             dirty: false,
             space,

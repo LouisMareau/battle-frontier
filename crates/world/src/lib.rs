@@ -4,6 +4,7 @@
 
 pub mod anim;
 pub mod buildings;
+pub mod dive;
 pub mod events;
 pub mod floors;
 pub mod fx;

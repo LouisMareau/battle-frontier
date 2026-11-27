@@ -72,6 +72,23 @@ impl MonSpec {
     }
 }
 
+/// Can this ally take the player underwater: does its ability have the `dive` mechanic?
+/// One with no ability of its own may have any of its kind's (`create_mon` picks one each
+/// battle), so it can dive when any of them dives. An unknown creature can't.
+pub fn can_dive(dex: &Dex, spec: &MonSpec) -> bool {
+    let dives = |a: &str| dex.ability_effect(a) == content::DIVE;
+    match &spec.ability {
+        Some(a) => dives(a),
+        None => dex.try_sp(&spec.species).is_some_and(|s| dex.species[s].abilities.iter().any(|a| dives(a))),
+    }
+}
+
+/// Can the party take the player underwater: does one of these allies dive? The caller
+/// leaves out those that can't come along (lost, fainted).
+pub fn party_can_dive(dex: &Dex, party: &[MonSpec]) -> bool {
+    party.iter().any(|m| can_dive(dex, m))
+}
+
 /// `one_hp`: the creature always has 1 HP (a base HP of 1 says so).
 pub fn calc_stats(base: [u16; 6], level: u8, ivs: [u8; 6], one_hp: bool) -> Stats {
     let l = level as i32;

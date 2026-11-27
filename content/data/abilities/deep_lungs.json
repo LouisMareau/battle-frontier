@@ -1,0 +1,7 @@
+{
+  "id": "deep_lungs",
+  "name": "Deep Lungs",
+  "number": 1,
+  "effect": "dive",
+  "description": "Holds its breath long enough to take its trainer underwater"
+}

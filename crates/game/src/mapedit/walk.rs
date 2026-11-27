@@ -12,6 +12,7 @@
 
 use std::collections::VecDeque;
 
+use content::Level;
 use glam::Vec3;
 use render::map::MapVertex;
 use world::buildings::{Cut, Sides};
@@ -32,6 +33,8 @@ const LEDGE_HOP: f32 = 0.3;
 /// (cells: over the cell between too, when that's higher).
 pub(super) const JUMP_MS: f64 = 430.0;
 pub(super) const JUMP_HIGH: f32 = 0.55;
+/// A dive or a rise, a level down or up, in milliseconds.
+const DIVE_MS: f64 = 300.0;
 const CHARACTER: &str = "stand_in_character";
 /// Moving freely: cells a second, walking and running (the steps' pace), and how far from its
 /// middle a character keeps from what blocks (so it doesn't stand half in a wall).
@@ -90,17 +93,33 @@ pub(super) struct Walker {
     pub route: VecDeque<(i32, i32)>,
     /// moving freely this frame (off the grid: its prop's `free_move`)
     pub free_moving: bool,
+    /// how deep it swims: 0 at the surface (and on land), below 0 under water
+    pub depth: Level,
+    /// the move eases in and out (a dive or a rise: it sinks and comes up softly)
+    eased: bool,
 }
 
 impl Walker {
     pub fn pos(&self, now: f64) -> Vec3 {
         let t = ((now - self.t0) / self.dur).clamp(0.0, 1.0) as f32;
-        self.from.lerp(self.to, t) + Vec3::Y * self.hop * 4.0 * t * (1.0 - t)
+        self.along(now) + Vec3::Y * self.hop * 4.0 * t * (1.0 - t)
+    }
+
+    /// Where it is on the line from `from` to `to` (no arc: what the camera follows).
+    fn along(&self, now: f64) -> Vec3 {
+        let t = ((now - self.t0) / self.dur).clamp(0.0, 1.0) as f32;
+        self.from.lerp(self.to, if self.eased { t * t * (3.0 - 2.0 * t) } else { t })
     }
 
     /// Off on a move: from `from` to `to`, taking `dur`, arcing `hop` high (0: a step).
     fn go(&mut self, from: Vec3, to: Vec3, now: f64, dur: f64, hop: f32) {
-        (self.from, self.to, self.t0, self.dur, self.hop) = (from, to, now, dur, hop);
+        (self.from, self.to, self.t0, self.dur, self.hop, self.eased) = (from, to, now, dur, hop, false);
+    }
+
+    /// Down or up a level in the water: as `go`, easing in and out.
+    fn sink(&mut self, from: Vec3, to: Vec3, now: f64) {
+        self.go(from, to, now, DIVE_MS, 0.0);
+        self.eased = true;
     }
 
     pub fn stepping(&self, now: f64) -> bool {
@@ -126,10 +145,67 @@ impl MapEditor {
         Vec3::new(x, self.map.ground_y(x, z, level, self.level_height), z)
     }
 
+    /// Where the walker is on a cell at a depth: in water at that depth (0: the surface, above
+    /// the floor), on land on its ground.
+    fn walker_pos(&self, c: (i32, i32), depth: Level) -> Vec3 {
+        if !self.map.water_at(&self.content, c.0, c.1) {
+            return self.cell_pos(c);
+        }
+        Vec3::new(c.0 as f32 + 0.5, depth as f32 * self.level_height, c.1 as f32 + 0.5)
+    }
+
+    /// How deep the walker swims: 0 at the surface or on land (no walker: 0), below 0 under
+    /// water.
+    pub fn depth(&self) -> Level {
+        self.walker.as_ref().map_or(0, |w| w.depth)
+    }
+
+    /// How deep the walker is, for the HUD beside the map's name: "Depth 2" two levels under,
+    /// "At the surface" swimming on it; None on land.
+    pub fn depth_label(&self) -> Option<String> {
+        match self.depth() {
+            0 if self.swimming() => Some("At the surface".into()),
+            0 => None,
+            d => Some(format!("Depth {}", -(d as i32))),
+        }
+    }
+
+    /// Whether the walker is in the water (at the surface or under it).
+    fn swimming(&self) -> bool {
+        self.walker.as_ref().is_some_and(|w| w.depth < 0 || self.map.water_at(&self.content, w.cell.0, w.cell.1))
+    }
+
+    /// A level down (`dive`) or up from where the walker floats, when it's in the water and
+    /// still (on land the buttons do nothing): the new depth, or why not, in the status.
+    /// Whether the buttons were taken (no step this frame).
+    fn change_depth(&mut self, dive: bool, now: f64) -> bool {
+        let Some(w) = self.walker.as_ref() else { return false };
+        if w.stepping(now) || w.upstairs.is_some() || !w.route.is_empty() || !self.swimming() {
+            return false;
+        }
+        let (cell, depth, from) = (w.cell, w.depth, w.pos(now));
+        let to = if dive { self.map.dive(&self.content, cell, depth, self.can_dive, self.min_level) } else { self.map.rise(depth) };
+        match to {
+            Ok(d) => {
+                let to = self.walker_pos(cell, d);
+                let w = self.walker.as_mut().unwrap();
+                w.sink(from, to, now);
+                w.depth = d;
+                self.status = if d == 0 { "Back at the surface".into() } else { format!("Depth {}", -(d as i32)) };
+                crate::platform::set_hook("dive", "");
+            }
+            Err(r) => {
+                self.status = r.message().into();
+                crate::platform::set_hook("dive", &format!("{r:?}").to_lowercase());
+            }
+        }
+        true
+    }
+
     fn stand(&mut self, cell: (i32, i32), facing: f32) {
-        let pos = self.cell_pos(cell);
+        let pos = self.walker_pos(cell, 0);
         let inside = self.walker.as_ref().and_then(|w| w.inside);
-        self.walker = Some(Walker { cell, from: pos, to: pos, t0: 0.0, dur: STEP_MS, hop: 0.0, upstairs: None, facing, inside, route: VecDeque::new(), free_moving: false });
+        self.walker = Some(Walker { cell, from: pos, to: pos, t0: 0.0, dur: STEP_MS, hop: 0.0, upstairs: None, facing, inside, route: VecDeque::new(), free_moving: false, depth: 0, eased: false });
         self.blocked = Some(self.map.blocked(&self.content));
         self.story.started = false;
         // standing on cells counts as entering them
@@ -288,7 +364,7 @@ impl MapEditor {
         }
         self.stand((x, z), 0.0);
         self.story.started = true;
-        self.cam.target = self.cell_pos((x, z));
+        self.cam.target = self.walker_pos((x, z), 0);
     }
 
     /// A map opened for a walker coming from the map next to it: it stands where it
@@ -354,14 +430,18 @@ impl MapEditor {
             v.y = 0.0;
             self.move_freely(v, if running { FREE_RUN } else { FREE_SPEED }, dt, now)
         };
+        // in the water: R dives a level, L rises one
+        let (dive, rise) = (pressed(crate::input::Button::R), pressed(crate::input::Button::L));
+        let changed_depth = !moved_freely && (dive || rise) && self.change_depth(dive, now);
         let w = self.walker.as_ref().unwrap();
+        let depth = w.depth;
         let t = ((now - w.t0) / w.dur).clamp(0.0, 1.0) as f32;
-        let pos = w.from.lerp(w.to, t);
+        let pos = w.along(now);
         let upstairs = w.upstairs;
         let routed = w.route.front().map(|&n| (n.0 - w.cell.0, n.1 - w.cell.1));
         // a step's time: running, the player's own steps (a script's walk at its own pace)
         let pace = if running && routed.is_none() { RUN_MS } else { STEP_MS };
-        let dir = if moved_freely {
+        let dir = if moved_freely || changed_depth {
             None
         } else if let Some(d) = routed {
             if t >= 1.0 { Some(d) } else { None }
@@ -419,9 +499,10 @@ impl MapEditor {
             let next = (cell.0 + d.0, cell.1 + d.1);
             let facing = facing_of(d);
             if self.map.index(next.0, next.1).is_none() {
-                // off the map: on into the piece next to it in the world, if there's one
+                // off the map: on into the piece next to it in the world, if there's one (not
+                // from under water)
                 self.walker.as_mut().unwrap().facing = facing;
-                if let Some((id, there)) = self.across(next) {
+                if let Some((id, there)) = self.across(next).filter(|_| depth == 0) {
                     let level = self.map.level_at(cell.0, cell.1).unwrap_or(0);
                     match self.can_cross(&id, there, level) {
                         _ if self.dirty => self.status = format!("Save {} first, then walk on into {id}", self.map.id),
@@ -454,12 +535,18 @@ impl MapEditor {
                 let b = &self.map.buildings[bi];
                 self.stairs_or_blocking(bi, 0, (next.0 - b.at[0], next.1 - b.at[1]))
             });
-            let free = (self.map.can_step(self.blocked.as_ref().unwrap(), cell, next) || routed.is_some() && self.map.index(next.0, next.1).is_some()) && !someone && !on_stairs.unwrap_or(false);
-            let to = self.cell_pos(next);
+            // into, through or out of water: swimming's rules (the floor walls the way under
+            // water, the Abyss never), else walking's
+            let swim = self.map.swim_step(&self.content, self.blocked.as_ref().unwrap(), cell, next, depth, self.can_dive);
+            let free = match swim {
+                Some(ok) => ok && !someone,
+                None => (self.map.can_step(self.blocked.as_ref().unwrap(), cell, next) || routed.is_some() && self.map.index(next.0, next.1).is_some()) && !someone && !on_stairs.unwrap_or(false),
+            };
+            let to = self.walker_pos(next, depth);
             // down a ledge a level high: facing it already, its way pressed again, running held
-            // (a script's route never jumps)
+            // (a script's route never jumps; nor does a swimmer)
             let was_facing = self.walker.as_ref().is_some_and(|w| (w.facing - facing).abs() < 0.5);
-            let ledge = (!free && routed.is_none() && running && was_facing && fresh == Some(d)).then(|| self.ledge_below(cell, d)).flatten();
+            let ledge = (!free && swim.is_none() && routed.is_none() && running && was_facing && fresh == Some(d)).then(|| self.ledge_below(cell, d)).flatten();
             let w = self.walker.as_mut().unwrap();
             w.facing = facing;
             if routed.is_some() {
@@ -534,6 +621,8 @@ impl MapEditor {
         }
         self.extra_changed = true;
         crate::platform::set_hook("walker", &format!("{},{}", cell.0, cell.1));
+        crate::platform::set_hook("depth", &self.depth().to_string());
+        crate::platform::set_hook("depthlabel", &self.depth_label().unwrap_or_default());
         crate::platform::set_hook("walkerpos", &format!("{:.2},{:.2}", pos.x, pos.z));
         crate::platform::set_hook("freemove", if moved_freely { "moving" } else if self.content.props.get(CHARACTER).is_some_and(|p| p.free_move) { "free" } else { "" });
         // (as it's drawn: up in the air through a jump; the camera stays level)
@@ -548,7 +637,8 @@ impl MapEditor {
     /// keep the grid).
     fn move_freely(&mut self, v: Vec3, speed: f32, dt: f32, now: f64) -> bool {
         let Some(w) = self.walker.as_ref() else { return false };
-        if w.stepping(now) || !w.route.is_empty() || w.upstairs.is_some() || v.length_squared() < 1e-6 {
+        // (in the water: the grid's steps, swimming's rules)
+        if w.stepping(now) || !w.route.is_empty() || w.upstairs.is_some() || v.length_squared() < 1e-6 || self.swimming() {
             if let Some(w) = self.walker.as_mut() {
                 w.free_moving = false;
             }
@@ -627,7 +717,7 @@ impl MapEditor {
     /// other end free (nothing blocking there, nobody standing on it).
     fn jump_landing(&self, cell: (i32, i32), dir: Option<(i32, i32)>, routed: bool) -> Option<(i32, i32)> {
         let w = self.walker.as_ref()?;
-        if routed || w.upstairs.is_some() {
+        if routed || w.upstairs.is_some() || self.swimming() {
             return None;
         }
         let land = self.map.jump_from(cell, dir?)?;
@@ -716,7 +806,7 @@ impl MapEditor {
         let mut pos = w.pos(now);
         if w.free_moving {
             pos.y += (((now / STEP_MS) as f32) * std::f32::consts::PI).sin().abs() * 0.05;
-        } else if t < 1.0 && w.hop == 0.0 {
+        } else if t < 1.0 && w.hop == 0.0 && !w.eased {
             pos.y += (t * std::f32::consts::PI).sin() * 0.06;
         }
         out.append(&prop_scene(prop, &self.models), placement(pos, w.facing, 1.0));
@@ -745,6 +835,92 @@ mod tests {
         *down = keys.to_vec();
         let mut out = ctx.run_ui(egui::RawInput { events, time: Some(now / 1000.0), ..Default::default() }, |ui| ed.walk(ui.ctx(), now));
         out.textures_delta.clear();
+    }
+
+    /// A shore (grass at 0, x 0 to 2) and a sea east of it: floors at -1 (x 3), -2 (x 4 and 5),
+    /// then the Abyss (x 6). The walker on the shore at (2, 1).
+    fn seaside() -> MapEditor {
+        let mut ed = editor();
+        let mut c = (*ed.content).clone();
+        c.terrains.put(content::Terrain { id: "sea".into(), name: "Sea".into(), walk: "water".into(), ..Default::default() }, content::Space::Content);
+        ed.content = Arc::new(c);
+        let mut map = world::WorldMap::new("bay", "Bay", 8, 3, "grass");
+        let sea = map.terrain_index("sea");
+        for z in 0..3 {
+            for (x, floor) in [(3, -1), (4, -2), (5, -2), (6, content::ABYSS)] {
+                let i = map.index(x, z).unwrap();
+                (map.terrain[i], map.level[i]) = (sea, floor);
+            }
+        }
+        ed.map = map;
+        ed.blocked = None;
+        ed.walk_to(2, 1);
+        ed
+    }
+
+    /// Presses a key for a frame at `now`, lets go a little later (a step or a dive done by
+    /// then): where the walker is, how deep, how high it's drawn.
+    fn press(ed: &mut MapEditor, ctx: &egui::Context, key: egui::Key, now: f64) -> ((i32, i32), Level, f32) {
+        let mut down = vec![];
+        frame(ed, ctx, &[key], &mut down, now);
+        frame(ed, ctx, &[], &mut down, now + 200.0);
+        frame(ed, ctx, &[], &mut down, now + 400.0);
+        let w = ed.walker.as_ref().unwrap();
+        (w.cell, w.depth, w.pos(now + 400.0).y)
+    }
+
+    /// With a diver in the party: onto the water from the shore, R (E) down a level at a time
+    /// to the floor, the floor walling the way under water, the Abyss never entered, L (Q) up
+    /// a level at a time to the surface, and out onto the shore. Without one: no swimming.
+    #[test]
+    fn a_diver_swims_out_dives_to_the_floor_rises_to_the_surface_and_comes_ashore() {
+        let mut ed = seaside();
+        let ctx = egui::Context::default();
+        let h = ed.level_height;
+        let (r, l) = (egui::Key::E, egui::Key::Q);
+        let mut now = 1000.0;
+        let mut go = |ed: &mut MapEditor, key| {
+            now += 1000.0;
+            press(ed, &ctx, key, now)
+        };
+        // on land the buttons do nothing; without a diver the water stops the walker
+        assert_eq!(go(&mut ed, r), ((2, 1), 0, 0.0));
+        assert_eq!(go(&mut ed, egui::Key::ArrowRight).0, (2, 1), "no ally can dive: no swimming");
+        ed.can_dive = true;
+        assert_eq!(go(&mut ed, egui::Key::ArrowRight), ((3, 1), 0, 0.0), "out onto the water, at the surface");
+        assert!(ed.swimming() && ed.depth() == 0);
+        assert_eq!(go(&mut ed, r), ((3, 1), -1, -h), "down a level");
+        assert_eq!(crate::platform::hook("depth").as_deref(), Some("-1"));
+        assert_eq!(ed.depth_label().as_deref(), Some("Depth 1"), "the HUD says how deep");
+        // it sinks softly: slow at first, fast through the middle, slow at the end (the camera
+        // follows the same line)
+        let w = ed.walker.as_ref().unwrap();
+        let y = |k: f64| w.pos(w.t0 + DIVE_MS * k).y;
+        assert!(y(0.0) == 0.0 && y(0.25) > -0.25 * h && (y(0.5) + 0.5 * h).abs() < 1e-4 && y(0.75) < -0.75 * h && y(1.0) == -h, "{} {} {}", y(0.25), y(0.5), y(0.75));
+        assert_eq!(w.along(w.t0 + DIVE_MS * 0.25), w.pos(w.t0 + DIVE_MS * 0.25), "no arc");
+        assert_eq!(go(&mut ed, r).1, -1, "the floor is at -1 here");
+        assert_eq!(crate::platform::hook("dive").as_deref(), Some("floor"));
+        assert_eq!(go(&mut ed, egui::Key::ArrowLeft).0, (3, 1), "no stepping ashore under water");
+        assert_eq!(go(&mut ed, egui::Key::ArrowRight), ((4, 1), -1, -h), "on over deeper water");
+        assert_eq!(go(&mut ed, r), ((4, 1), -2, -2.0 * h));
+        assert_eq!(go(&mut ed, egui::Key::ArrowLeft).0, (4, 1), "the floor at -1 walls the way at -2");
+        assert_eq!(go(&mut ed, egui::Key::ArrowRight).0, (5, 1), "as deep: on");
+        assert_eq!(go(&mut ed, egui::Key::ArrowRight).0, (5, 1), "never into the Abyss");
+        // up a level at a time, to the surface and no higher
+        assert_eq!(go(&mut ed, l), ((5, 1), -1, -h));
+        assert_eq!(go(&mut ed, l), ((5, 1), 0, 0.0), "the surface");
+        assert_eq!(ed.depth_label().as_deref(), Some("At the surface"));
+        assert_eq!(go(&mut ed, l).1, 0);
+        assert_eq!(crate::platform::hook("dive").as_deref(), Some("surface"));
+        assert_eq!(go(&mut ed, egui::Key::ArrowRight).0, (5, 1), "the Abyss, from the surface too");
+        // back ashore along the surface; a diver lost on the way still gets out
+        go(&mut ed, egui::Key::ArrowLeft);
+        ed.can_dive = false;
+        assert_eq!(go(&mut ed, r), ((4, 1), 0, 0.0), "no ally can dive: no dive");
+        assert_eq!(crate::platform::hook("dive").as_deref(), Some("nodiver"));
+        assert_eq!(go(&mut ed, egui::Key::ArrowLeft), ((3, 1), 0, 0.0));
+        assert_eq!(go(&mut ed, egui::Key::ArrowLeft), ((2, 1), 0, 0.0), "ashore");
+        assert!(!ed.swimming() && ed.depth_label().is_none(), "on land: nothing beside the map's name");
     }
 
     /// A stand-in character that moves freely: with the arrow held it goes on, off the grid,

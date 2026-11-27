@@ -589,6 +589,12 @@ impl Content {
                 }
             }
         }
+        // the game's own abilities name a mechanic the engine knows (or none yet); local
+        // placeholders may name one that isn't built
+        for e in self.abilities.entries().iter().filter(|e| e.space == Space::Content) {
+            let a = &e.value;
+            need(a.effect.is_empty() || model::ABILITY_EFFECTS.contains(&a.effect.as_str()), format!("abilities/{}: effect \"{}\", the engine knows no such mechanic", a.id, a.effect));
+        }
         for m in self.moves.iter() {
             let at = format!("moves/{}", m.id);
             need(self.types.contains(&m.ty), format!("{at}: type \"{}\", no such type", m.ty));
@@ -1811,6 +1817,25 @@ mod tests {
         assert_eq!(with(&c, "meadow", [10, 2]), ["settings/world: start: 10, 2 is off meadow (10 x 8)"]);
         // kept out of the record when it's not set
         assert!(!to_text(&Settings::default()).contains("start"));
+    }
+
+    /// The game's own abilities name a mechanic the engine knows, `dive` among them;
+    /// temporary placeholders may name one that isn't built yet.
+    #[test]
+    fn abilities_name_a_mechanic_the_engine_knows() {
+        assert!(ABILITY_EFFECTS.windows(2).all(|w| w[0] < w[1]), "sorted, each once");
+        assert!(ABILITY_EFFECTS.contains(&DIVE));
+        let said = |effect: &str, space: Space| {
+            let mut c = Content::default();
+            c.abilities.put(Ability { id: "gills".into(), name: "Gills".into(), effect: effect.into(), ..Default::default() }, space);
+            c.validate().into_iter().filter(|p| p.starts_with("abilities/")).collect::<Vec<_>>()
+        };
+        for ok in ["dive", "float", ""] {
+            assert!(said(ok, Space::Content).is_empty(), "{ok}: {:?}", said(ok, Space::Content));
+        }
+        assert_eq!(said("breathe_water", Space::Content), ["abilities/gills: effect \"breathe_water\", the engine knows no such mechanic"]);
+        assert_eq!(said("Dive", Space::Content).len(), 1, "keys are lowercase");
+        assert!(said("breathe_water", Space::Temporary).is_empty(), "a placeholder");
     }
 
     #[test]

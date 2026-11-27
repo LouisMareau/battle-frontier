@@ -162,6 +162,13 @@ impl TeamLog {
         main.into_iter().chain((0..ids.len()).filter(|&i| Some(i) != main && !self.is_lost(&ids[i]))).collect()
     }
 
+    /// Can the team take the player underwater: does one of those still with them (none lost
+    /// for good) dive?
+    pub fn can_dive(&self, dex: &rules::dex::Dex, party: &[MonSpec]) -> bool {
+        let along: Vec<MonSpec> = self.battle_order(&ids(party)).into_iter().filter_map(|i| party.get(i).cloned()).collect();
+        rules::mon::party_can_dive(dex, &along)
+    }
+
     /// In how many of the last battles `id` fought.
     pub fn uses(&self, id: &str) -> usize {
         self.battles.iter().filter(|b| b.iter().any(|f| f == id)).count()
@@ -347,6 +354,23 @@ mod tests {
         log.record(vec![]);
         assert_eq!(log.battles.len(), RECENT, "a battle no one fought in isn't one");
         assert_eq!((log.uses("old"), log.uses("new")), (0, RECENT));
+    }
+
+    /// The team dives when one still with it has a diving ability; one lost for good takes
+    /// nobody down.
+    #[test]
+    fn a_diver_still_with_the_team_takes_it_underwater() {
+        use rules::dex::Dex;
+        let mut c = super::fixture::content();
+        c.abilities.put(content::Ability { id: "deep".into(), name: "Deep".into(), number: 999, effect: content::DIVE.into(), description: String::new() }, content::Space::Content);
+        let dex = Dex::from_content(&c).unwrap();
+        let mut party = team(&["voltkit", "nibbler"]);
+        let mut log = TeamLog::default();
+        assert!(!log.can_dive(&dex, &party), "nobody dives");
+        party[1].ability = Some("deep".into());
+        assert!(log.can_dive(&dex, &party));
+        log.knocked_out("nibbler", 10, 10);
+        assert!(!log.can_dive(&dex, &party), "the diver is lost for good");
     }
 
     /// Who fought: the creatures that came out (two at once in a double battle), once each;

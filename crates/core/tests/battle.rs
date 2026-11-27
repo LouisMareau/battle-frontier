@@ -334,3 +334,36 @@ fn basic_attacks_restore_mp_moves_spend_it() {
     b.resolve(&p, Timing { success: true, hits: None });
     assert_eq!(b.mon(me).mp, 5);
 }
+
+#[test]
+fn the_tests_abilities_are_mechanics_the_content_knows() {
+    for a in fixture::content().abilities.iter() {
+        assert!(content::ABILITY_EFFECTS.contains(&a.effect.as_str()), "{}: {}", a.id, a.effect);
+    }
+}
+
+/// An ally takes the player underwater when its ability has the `dive` mechanic, whatever
+/// the ability is called; one with no ability of its own when its kind may have it.
+#[test]
+fn the_party_can_dive_with_an_ally_whose_ability_dives() {
+    use content::{Ability, Space};
+    use rules::mon::{can_dive, party_can_dive};
+    let mut c = fixture::content();
+    c.abilities.put(Ability { id: "gills".into(), name: "Gills".into(), number: 99, effect: content::DIVE.into(), ..Default::default() }, Space::Content);
+    let mut kind = c.creatures.get("nibbler").unwrap().clone();
+    kind.abilities.push("gills".into());
+    c.creatures.put(kind, Space::Content);
+    let d = Dex::from_content(&c).unwrap();
+    let with = |species: &str, ability: Option<&str>| MonSpec { ability: ability.map(String::from), ..MonSpec::new(species, 10) };
+    // its own ability, or one its kind may have
+    assert!(can_dive(&d, &with("voltkit", Some("gills"))));
+    assert!(can_dive(&d, &with("nibbler", None)));
+    // another ability, a kind none of whose abilities dive, an unknown creature
+    assert!(!can_dive(&d, &with("nibbler", Some("sure_escape"))));
+    assert!(!can_dive(&d, &with("voltkit", None)));
+    assert!(!can_dive(&d, &with("nobody", None)));
+    // the party: one diver is enough, none (or no one) is no dive
+    assert!(party_can_dive(&d, &[with("voltkit", None), with("nibbler", None)]));
+    assert!(!party_can_dive(&d, &[with("voltkit", None), with("drowsbear", None)]));
+    assert!(!party_can_dive(&d, &[]));
+}

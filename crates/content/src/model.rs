@@ -434,10 +434,64 @@ pub struct Ability {
     pub id: String,
     pub name: String,
     pub number: u16,
-    /// the engine's mechanic for it ("" = none yet)
+    /// the engine's mechanic for it ("" = none yet): one of `ABILITY_EFFECTS`
     pub effect: String,
     pub description: String,
 }
+
+/// The ability effect that takes the player underwater: with an ally that has it, the
+/// player can dive below the water's surface and rise again.
+pub const DIVE: &str = "dive";
+
+/// The mechanics the engine knows for abilities (`Ability::effect`), in battle and out.
+pub const ABILITY_EFFECTS: &[&str] = &[
+    "absorb_electric",
+    "absorb_fire",
+    "absorb_water",
+    "contact_burn",
+    "contact_damage",
+    "contact_paralysis",
+    "contact_poison",
+    "contact_spores",
+    "cure_on_switch",
+    DIVE,
+    "double_attack",
+    "double_chances",
+    "float",
+    "heavy_cost",
+    "keep_accuracy",
+    "keep_attack",
+    "lower_attack_on_entry",
+    "no_burn",
+    "no_confusion",
+    "no_flinch",
+    "no_freeze",
+    "no_paralysis",
+    "no_poison",
+    "no_recoil",
+    "no_side_effects",
+    "no_sleep",
+    "no_stat_drops",
+    "only_super_effective",
+    "pinch_bug",
+    "pinch_fire",
+    "pinch_grass",
+    "pinch_water",
+    "power_over_aim",
+    "rain_speed",
+    "resist_fire_ice",
+    "rest_every_other",
+    "sharp_aim",
+    "shed_status",
+    "speed_up_each_round",
+    "status_defense",
+    "status_power",
+    "summon_rain",
+    "summon_sun",
+    "sun_speed",
+    "sure_escape",
+    "wake_early",
+];
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
