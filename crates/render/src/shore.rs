@@ -40,21 +40,76 @@ pub fn shore_field(water: &[bool], width: usize, height: usize) -> Vec<f32> {
 /// furthest a swash goes, from a cell's corner).
 const NEAR: i64 = 3;
 
+/// How deep (levels under the water's surface) the floor shows through it whole, and from
+/// how deep it's gone: the shader's `FLOOR_FULL` and `FLOOR_GONE`.
+pub const FLOOR_FULL: f32 = 1.0;
+pub const FLOOR_GONE: f32 = 5.0;
+
+/// How much of the floor shows through the water `depth` levels over it: all of it to
+/// `FLOOR_FULL`, fading smoothly to none at `FLOOR_GONE` and deeper (the shader's
+/// `floor_seen`, its smoothstep).
+pub fn floor_visibility(depth: f32) -> f32 {
+    let t = ((depth - FLOOR_FULL) / (FLOOR_GONE - FLOOR_FULL)).clamp(0.0, 1.0);
+    1.0 - t * t * (3.0 - 2.0 * t)
+}
+
+/// A level byte as the cells' texture has it (two's complement: -1 is 255, the Abyss 128),
+/// signed.
+fn signed(level: u8) -> i8 {
+    level as i8
+}
+
+/// The Abyss's level byte (`content::ABYSS`, -128).
+const ABYSS: u8 = 128;
+
+/// The level of the water's surface over a cell of level `level` (its byte): the sea's, 0,
+/// over every cell under it (the Abyss too), else the cell's own.
+fn surface(level: u8) -> i8 {
+    signed(level).max(0)
+}
+
+/// The sea over the cells under level 0 (they hold their floor's terrain, not a water's): the
+/// terrain of the most common oceanic water in `cells` (as `shore_texels` has them), else of
+/// the most common water, else none (the shader's own blue).
+pub fn sea_terrain(cells: &[u8], kinds: &[u8]) -> Option<usize> {
+    let mut count = vec![0usize; 256];
+    for c in cells.as_chunks::<4>().0 {
+        if kinds.get(c[0] as usize).is_some_and(|&k| k > 0) {
+            count[c[0] as usize] += 1;
+        }
+    }
+    let most = |kind: Option<u8>| (0..256).filter(|&t| count[t] > 0 && kind.is_none_or(|k| kinds[t] == k)).max_by_key(|&t| (count[t], std::cmp::Reverse(t)));
+    most(Some(2)).or_else(|| most(None))
+}
+
 /// The field for a world map's cells (`cells` as their texture has them: terrain, level, 0,
 /// 255 a texel, `width` a row; `kinds` each terrain's water: 0 none, 1 inland, 2 oceanic):
 /// each cell's [distance, way x, way z, water]. The way to the land is a unit long, or none
 /// where there's no telling (far from any shore, or where two shores are as near): the
 /// distance's slope, smoothed over the cells around (twice over three by three). `water` is
-/// one more than the terrain of the water a cell is (the water's own), or of the nearest
-/// water on its level within three cells (the land's), else 0.
+/// one more than the terrain of the water a cell is (the water's own; the sea's,
+/// `sea_terrain`, for a cell under level 0 that isn't water), or of the nearest water whose
+/// surface is on its level within three cells (the land's), else 0. A cell under level 0 is
+/// under the sea, whose surface is at 0: it is water, and a beach at 0 knows it. On the Abyss
+/// `water` is that, plus one, negated (-1: the sea with no terrain to say it), so the shader
+/// tells the Abyss from the fields' four nearest texels it already reads, and blends its dark
+/// across a cell's edge.
 pub fn shore_texels(cells: &[u8], width: usize, height: usize, kinds: &[u8]) -> Vec<[f32; 4]> {
+    texels_under(cells, width, height, kinds, sea_terrain(cells, kinds))
+}
+
+/// `shore_texels` with the sea over the cells under level 0 given (the whole map's).
+fn texels_under(cells: &[u8], width: usize, height: usize, kinds: &[u8], sea: Option<usize>) -> Vec<[f32; 4]> {
     let n = width * height;
     if cells.len() != n * 4 || n == 0 {
         return vec![[SHORE_FAR, 0.0, 0.0, 0.0]; n];
     }
     let terrain = |i: usize| cells[i * 4] as usize;
-    let level = |i: usize| cells[i * 4 + 1];
-    let wet = |i: usize| kinds.get(terrain(i)).is_some_and(|&k| k > 0);
+    let level = |i: usize| surface(cells[i * 4 + 1]);
+    let own_water = |i: usize| kinds.get(terrain(i)).is_some_and(|&k| k > 0);
+    let wet = |i: usize| own_water(i) || signed(cells[i * 4 + 1]) < 0;
+    // which water a wet cell is, plus one (0: the sea, with no terrain to say it)
+    let water_of = |i: usize| if own_water(i) { (terrain(i) + 1) as f32 } else { sea.map_or(0.0, |s| (s + 1) as f32) };
     let water: Vec<bool> = (0..n).map(wet).collect();
     let d = shore_field(&water, width, height);
     let at = |x: i64, z: i64| d[(z.clamp(0, height as i64 - 1) as usize) * width + x.clamp(0, width as i64 - 1) as usize];
@@ -82,7 +137,7 @@ pub fn shore_texels(cells: &[u8], width: usize, height: usize, kinds: &[u8]) -> 
     // which water each cell is, or is near on its level
     let near = |i: usize| -> f32 {
         if water[i] {
-            return (terrain(i) + 1) as f32;
+            return water_of(i);
         }
         if d[i] > NEAR as f32 {
             return 0.0;
@@ -101,7 +156,7 @@ pub fn shore_texels(cells: &[u8], width: usize, height: usize, kinds: &[u8]) -> 
                 }
             }
         }
-        best.map_or(0.0, |(_, j)| (terrain(j) + 1) as f32)
+        best.map_or(0.0, |(_, j)| water_of(j))
     };
     d.iter()
         .zip(way)
@@ -109,7 +164,8 @@ pub fn shore_texels(cells: &[u8], width: usize, height: usize, kinds: &[u8]) -> 
         .map(|(i, (&d, [x, z]))| {
             let len = (x * x + z * z).sqrt();
             let (wx, wz) = if len > 1e-3 { (x / len, z / len) } else { (0.0, 0.0) };
-            [d, wx, wz, near(i)]
+            let water = near(i);
+            [d, wx, wz, if cells[i * 4 + 1] == ABYSS { -(water + 1.0) } else { water }]
         })
         .collect()
 }
@@ -123,12 +179,19 @@ const WINDOW: usize = SHORE_FAR as usize + 6;
 /// level changed, as far as the field can change round them (x0, z0, x1, z1, out), and the
 /// field's texels there, worked out from the cells round it as far again (as the whole map's
 /// would be). None when nothing the field is made from changed; the whole map when `old`
-/// isn't the same size. Only the cells in `look` (x0, z0, x1, z1, out) can have changed.
+/// isn't the same size, or when the sea over the cells under level 0 (`sea_terrain`) isn't the
+/// same water any more. Only the cells in `look` (x0, z0, x1, z1, out) can have changed.
 pub fn shore_window(old: &[u8], new: &[u8], width: usize, height: usize, kinds: &[u8], look: [usize; 4]) -> Option<([usize; 4], Vec<[f32; 4]>)> {
     if old.len() != new.len() || new.len() != width * height * 4 {
         return Some(([0, 0, width, height], shore_texels(new, width, height, kinds)));
     }
-    let wet = |c: &[u8]| kinds.get(c[0] as usize).is_some_and(|&k| k > 0);
+    // (only a map with cells under the sea minds which water it is)
+    let under = |c: &[u8]| c.as_chunks::<4>().0.iter().any(|t| signed(t[1]) < 0);
+    let sea = sea_terrain(new, kinds);
+    if (under(old) || under(new)) && sea_terrain(old, kinds) != sea {
+        return Some(([0, 0, width, height], texels_under(new, width, height, kinds, sea)));
+    }
+    let wet = |c: &[u8]| kinds.get(c[0] as usize).is_some_and(|&k| k > 0) || signed(c[1]) < 0;
     let mut changed: Option<[usize; 4]> = None;
     for z in look[1]..look[3].min(height) {
         let row = z * width;
@@ -152,7 +215,7 @@ pub fn shore_window(old: &[u8], new: &[u8], width: usize, height: usize, kinds: 
     for z in read[1]..read[3] {
         cells.extend_from_slice(&new[(z * width + read[0]) * 4..(z * width + read[2]) * 4]);
     }
-    let field = shore_texels(&cells, rw, rh, kinds);
+    let field = texels_under(&cells, rw, rh, kinds, sea);
     let ww = write[2] - write[0];
     let mut out = Vec::with_capacity(ww * (write[3] - write[1]));
     for z in write[1]..write[3] {
@@ -352,6 +415,140 @@ mod tests {
         assert!(shore_window(&new, &grass, w, h, &kinds, [0, 0, w, h]).is_none());
         // and looked for only where the cells changed: the same
         assert_eq!(shore_window(&old, &new, w, h, &kinds, [40, 120, 47, 124]), Some((r, texels)));
+    }
+
+    /// The floor shows through the water whole in the shallows, fading smoothly, and none of
+    /// it from five levels down.
+    #[test]
+    fn the_floor_fades_out_by_five_levels_down() {
+        assert_eq!((floor_visibility(0.0), floor_visibility(FLOOR_FULL)), (1.0, 1.0));
+        assert_eq!((floor_visibility(FLOOR_GONE), floor_visibility(6.0), floor_visibility(20.0)), (0.0, 0.0, 0.0));
+        assert!((floor_visibility(3.0) - 0.5).abs() < 1e-6, "halfway down the fade, half of it");
+        let steps: Vec<f32> = (0..=60).map(|k| floor_visibility(k as f32 * 0.1)).collect();
+        assert!(steps.windows(2).all(|w| w[1] <= w[0] && w[0] - w[1] < 0.05), "less and less, never a jump: {steps:?}");
+    }
+
+    /// Levels as the cells' texture has them: signed bytes.
+    fn levels(l: &[i8]) -> Vec<u8> {
+        l.iter().map(|&l| l as u8).collect()
+    }
+
+    /// Cells under level 0 are under the sea: water, the sea's (the map's oceanic water) where
+    /// they're not water themselves, the Abyss too; a beach on 0 next to them knows it, a cliff
+    /// over them doesn't.
+    #[test]
+    fn the_cells_under_level_0_are_under_the_sea() {
+        let (w, h) = (9, 3);
+        // the sea (terrain 1, oceanic) far west, then floors of sand (0) going up to a beach on
+        // 0, the Abyss among them, and a cliff (level 2) past the beach
+        let terrain = [1, 0, 0, 0, 0, 0, 0, 0, 0].repeat(h);
+        let level = levels(&[0, -6, -3, -128, -1, 0, 0, 2, 2].repeat(h));
+        let t = shore_texels(&cells_of(&terrain, &level), w, h, &[0, 2]);
+        let at = |x: usize| t[w + x];
+        for x in [0, 1, 2, 4] {
+            assert!(at(x)[0] < 0.0 && at(x)[3] == 2.0, "{x}: under the sea, the sea's (terrain 1, plus one): {:?}", at(x));
+        }
+        assert!(at(3)[0] < 0.0 && at(3)[3] == -3.0, "the Abyss: the sea's, plus one, negated: {:?}", at(3));
+        assert!(at(5)[0] > 0.0 && at(5)[3] == 2.0, "the beach on 0 knows the sea next to it: {:?}", at(5));
+        assert_eq!(at(7)[3], 0.0, "the cliff over it doesn't");
+        // the same map with its levels 0 and up only: the floors are land, as ever
+        let flat = levels(&[0, 0, 0, 0, 0, 0, 0, 2, 2].repeat(h));
+        let t = shore_texels(&cells_of(&terrain, &flat), w, h, &[0, 2]);
+        assert!(t[w + 1][0] > 0.0 && t[w + 1][3] == 2.0 && t[w + 4][3] == 0.0);
+    }
+
+    /// The sea over the floors: the map's most common oceanic water, else its most common
+    /// water, else none (then the floors' water says 0, and the shader has its own blue).
+    #[test]
+    fn the_sea_is_the_maps_own_ocean() {
+        let kinds = [0, 1, 2, 2];
+        let cells = |t: &[u8]| cells_of(t, &vec![0; t.len()]);
+        assert_eq!(sea_terrain(&cells(&[1, 1, 1, 3, 2, 2, 0]), &kinds), Some(2), "oceanic, however much inland water");
+        assert_eq!(sea_terrain(&cells(&[1, 0, 0]), &kinds), Some(1), "no ocean: the water there is");
+        assert_eq!(sea_terrain(&cells(&[0, 0]), &kinds), None);
+        let floors = cells_of(&[0, 0, 0, 0], &levels(&[0, -1, -2, 0]));
+        let t = shore_texels(&floors, 4, 1, &kinds);
+        assert!(t[1][0] < 0.0 && t[1][3] == 0.0, "under the sea, which is no water of the map's: {:?}", t[1]);
+    }
+
+    /// The Abyss says so in the field's fourth, below 0 (the water over it, plus one, negated),
+    /// and nothing else does: with the sea's terrain or none, in water painted on it, and a
+    /// change to or from it comes out round it as the whole map's would.
+    #[test]
+    fn the_abyss_is_marked_below_0_and_nothing_else_is() {
+        let (w, h) = (6, 2);
+        let kinds = [0, 2, 1];
+        // the sea (terrain 1), the Abyss under sand (0) and under inland water (2), a floor at
+        // -4, a beach on 0
+        let terrain = [1, 0, 2, 0, 0, 0].repeat(h);
+        let level = levels(&[0, -128, -128, -4, 0, 0].repeat(h));
+        let t = shore_texels(&cells_of(&terrain, &level), w, h, &kinds);
+        assert_eq!(t[1][3], -3.0, "under sand: the sea's (terrain 1), plus one, negated");
+        assert_eq!(t[2][3], -4.0, "painted with water: that water's own (terrain 2)");
+        assert!([0, 3, 4, 5].iter().all(|&x| t[x][3] >= 0.0), "only the Abyss: {t:?}");
+        // a map with no water at all: the Abyss is still told, the sea with no terrain
+        let dry = cells_of(&[0, 0, 0], &levels(&[0, -128, -2]));
+        let t = shore_texels(&dry, 3, 1, &kinds);
+        assert_eq!((t[1][3], t[2][3]), (-1.0, 0.0));
+        // the Abyss dug in a floor, and filled back: worked out round it as the whole map's
+        let (w, h) = (100, 80);
+        let terrain: Vec<u8> = (0..w * h).map(|i| (i % w < 10) as u8).collect();
+        let floor: Vec<i8> = vec![-3; w * h];
+        let mut dug = floor.clone();
+        dug[40 * w + 50] = -128;
+        let (old, new) = (cells_of(&terrain, &levels(&floor)), cells_of(&terrain, &levels(&dug)));
+        for (a, b) in [(&old, &new), (&new, &old)] {
+            let (r, texels) = shore_window(a, b, w, h, &kinds, [0, 0, w, h]).expect("a change");
+            let whole = shore_texels(b, w, h, &kinds);
+            for z in r[1]..r[3] {
+                for x in r[0]..r[2] {
+                    assert_eq!(texels[(z - r[1]) * (r[2] - r[0]) + x - r[0]], whole[z * w + x], "{x},{z}");
+                }
+            }
+        }
+        assert_eq!(shore_texels(&new, w, h, &kinds)[40 * w + 50][3], -3.0);
+    }
+
+    /// A floor dug under the sea, or the sea's water changed, comes out round the change as the
+    /// whole map's would.
+    #[test]
+    fn a_change_under_the_sea_is_worked_out_as_the_whole_map_would_be() {
+        let (w, h) = (120, 90);
+        let kinds = [0, 2, 2];
+        // the sea (terrain 1) west of x 20, floors of sand at -2 from there to x 40, land on 0
+        let terrain: Vec<u8> = (0..w * h).map(|i| (i % w < 20) as u8).collect();
+        let level: Vec<i8> = (0..w * h).map(|i| if (20..40).contains(&(i % w)) { -2 } else { 0 }).collect();
+        let old = cells_of(&terrain, &levels(&level));
+        // a pit dug on the land, deeper under the floor (no wetter), and a floor raised to 0
+        let mut dug = level.clone();
+        for z in 60..63 {
+            for x in 80..84 {
+                dug[z * w + x] = -1;
+            }
+        }
+        dug[10 * w + 30] = -5;
+        dug[11 * w + 39] = 0;
+        let new = cells_of(&terrain, &levels(&dug));
+        let (r, texels) = shore_window(&old, &new, w, h, &kinds, [0, 0, w, h]).expect("a change");
+        let whole = shore_texels(&new, w, h, &kinds);
+        for z in r[1]..r[3] {
+            for x in r[0]..r[2] {
+                let t = texels[(z - r[1]) * (r[2] - r[0]) + x - r[0]];
+                assert!(t.iter().zip(whole[z * w + x]).all(|(a, b)| (a - b).abs() < 1e-4), "{x},{z}: {t:?} for {:?}", whole[z * w + x]);
+            }
+        }
+        assert!(whole[61 * w + 81][0] < 0.0 && whole[61 * w + 81][3] == 2.0, "the pit is under the sea");
+        // more of another ocean than the old one: the sea is another water, all over the map
+        let mut other = terrain.clone();
+        for t in other.iter_mut().skip(w * 30).take(w * 40) {
+            if *t == 0 {
+                *t = 2;
+            }
+        }
+        let changed = cells_of(&other, &levels(&level));
+        let (r, texels) = shore_window(&old, &changed, w, h, &kinds, [0, 30, w, 70]).expect("a change");
+        assert_eq!(r, [0, 0, w, h]);
+        assert_eq!(texels[5 * w + 30][3], 3.0, "a floor far from the change is under the new sea");
     }
 
     #[test]

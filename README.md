@@ -222,8 +222,8 @@ maps).
 floor) to its `max_level` (9), both in `settings/world.json`; a record that doesn't say
 `min_level` gets -20. A level below 0 stands that many levels down, cliffs and ramps as above
 (a ramp can go from 0 down to -1; none goes down from the lowest level). A cell can also be
-the **Abyss**: a hole with no floor, kept for quests and zones to come. Nothing is drawn on
-it (no ground, no grass, no trees); the cliffs round it go straight down to four levels under the
+the **Abyss**: a hole with no floor, kept for quests and zones to come. No ground, grass or
+trees are drawn on it: it reads as bottomless dark water (see below); the cliffs round it go straight down to four levels under the
 map's lowest ground (or under 0, if none is lower). Nobody walks onto it or out of it, no creature spawns on it, and the
 content check refuses anything put on it: a prop, an actor, a building, a flooring, a ramp, a
 jump's end, a link's treeline or the start of new games (zones, tree areas and events may
@@ -289,6 +289,8 @@ dug maps only to builds with the Dig tool.* The content check reports a void wit
 not under its ceiling, outside `min_level` to `max_level`, in the Abyss, reaching the top,
 touching or overlapping another, off the map, out of order or outside its chunk, and voids in a
 map with no `format` 2.
+
+**Water over the floor.** The sea's surface is at level 0, and every cell below 0 is under it. The water shows that floor (its terrain, its colour) through itself: clear in the first level of depth, fading smoothly, and gone from about 5 levels down, where only the water's own deep colour is left. A floor deeper than 5 is hidden, so painting it is for the map's logic, not for the eye. The Abyss shows no floor at all: it reads as bottomless dark water, which blends into the floor around it with no seam. Waves and foam are drawn on all of it. The water is the map's own: the most common oceanic water terrain among its terrains (else its most common water), so give the map one. Floor terrains should not be water terrains. Water painted at level 0 and up looks as it always did, and so does a map that only uses levels 0 to 9.
 
 - **Terrains** are painted per cell; the border between two is drawn by the ground shader
   (the four nearest cells vote with noise and priority), so edges come out organic and

@@ -850,12 +850,71 @@ fn is_beach(t: i32) -> bool {
     return pal(t, 2).a > 0.5;
 }
 
+// ---------------------------------------------------------------- under the sea
+
+// The sea's surface is at level 0: a cell under it (its level below 0, the Abyss too) is its
+// floor, seen through the water, all of it to FLOOR_FULL levels down, fading to none at
+// FLOOR_GONE (`shore::FLOOR_FULL`, `FLOOR_GONE`, `floor_visibility`); at its clearest the
+// water's own colour still tints it by the rest of FLOOR_CLEAR. Which water it is: the
+// shore field's fourth (`shore::sea_terrain`), -1 when the map has no water to take it from
+// (then the sea's colours are SEA_DEEP and SEA_SHALLOW, oceanic). Water on level 0 and up
+// stays as it is: a terrain on a cell's top, its own surface.
+const FLOOR_FULL: f32 = 1.0;
+const FLOOR_GONE: f32 = 5.0;
+const FLOOR_CLEAR: f32 = 0.8;
+const SEA_DEEP: vec3<f32> = vec3<f32>(0.02, 0.1, 0.2);
+const SEA_SHALLOW: vec3<f32> = vec3<f32>(0.1, 0.33, 0.42);
+// The Abyss (`content::ABYSS`): no floor at all. What's drawn there (the faces going down into
+// it and the top closing it far down, `mesh::hole_foot`) is all water, going to ABYSS_DARK of
+// the water's deep colour by where it is on the map alone, so it looks the same from any way,
+// with its waves and foam still on it. Its dark, and the floor's going, run across its edge
+// with the four nearest cells (`Shore.abyss`): no line where it meets a floor.
+const ABYSS_LEVEL: i32 = -128;
+const ABYSS_DARK: f32 = 0.22;
+
+fn floor_seen(depth: f32) -> f32 {
+    return 1.0 - smoothstep(FLOOR_FULL, FLOOR_GONE, depth);
+}
+
+// a water's colours, linear: row 0 the deep one, 1 the shallows' (the sea's own when `t` is
+// -1)
+fn water_color(t: i32, row: i32) -> vec3<f32> {
+    if (t < 0) {
+        return select(SEA_SHALLOW, SEA_DEEP, row == 0);
+    }
+    return to_linear(pal(t, row).rgb);
+}
+
+// a water's kind (the sea's, oceanic, when `t` is -1)
+fn water_kind_of(t: i32) -> i32 {
+    return select(water_kind(t), 2, t < 0);
+}
+
+// which water the shore field's fourth says (`shore::shore_texels`: its terrain plus one, on
+// the Abyss that plus one, negated), -1 none
+fn shore_water(a: f32) -> i32 {
+    return i32(round(select(a, -a - 1.0, a < 0.0))) - 1;
+}
+
+// the water over the cell `c` (`cc` its `cell_at`) under level 0: its own terrain when that is
+// water, else the sea's (-1: the map has none to say)
+fn water_over(c: vec2<i32>, cc: vec2<i32>) -> i32 {
+    if (water_kind(cc.x) > 0) {
+        return cc.x;
+    }
+    let size = vec2<i32>(textureDimensions(shore)) - vec2<i32>(1, 1);
+    return shore_water(textureLoad(shore, clamp(c + vec2<i32>(1, 1), vec2<i32>(0, 0), size), 0).a);
+}
+
 // the shore at a point of the map (its own cells): how far it is (cells; negative out on
 // the water) and which way the land is (none where there's no telling), from the field at
-// the four nearest cells' centres (r the distance, gb the way, smoothed: it turns gently)
+// the four nearest cells' centres (r the distance, gb the way, smoothed: it turns gently),
+// and how much of them is the Abyss (a below 0; a quarter at least anywhere on it, a half
+// halfway along its edge with one cell, all of it inside)
 struct Shore {
     d: f32,
     land: vec2<f32>,
+    abyss: f32,
 };
 
 fn shore_at(p: vec2<f32>) -> Shore {
@@ -872,6 +931,8 @@ fn shore_at(p: vec2<f32>) -> Shore {
     var s: Shore;
     s.d = v.r;
     s.land = select(vec2<f32>(0.0, 0.0), v.gb / max(length(v.gb), 0.0001), length(v.gb) > 0.05);
+    let ab = select(vec4<f32>(0.0), vec4<f32>(1.0), vec4<f32>(v00.a, v10.a, v01.a, v11.a) < vec4<f32>(-0.5));
+    s.abyss = mix(mix(ab.x, ab.y, f.x), mix(ab.z, ab.w, f.x), f.y);
     return s;
 }
 
@@ -910,11 +971,13 @@ fn onshore(land: vec2<f32>) -> f32 {
 // from its edge (cells, negative out on it), the land that way. Inland: ripples going with
 // the wind (barely any when it's calm), the calm water's slow glints, small waves landing on
 // the shore the wind blows to, foam along it. Oceanic: waves always rolling in to the land,
-// shorter and steeper as it shoals, breaking near the shore in foam.
-fn water(kind: i32, t: i32, pg: vec2<f32>, d: f32, land_way: vec2<f32>) -> Ground {
+// shorter and steeper as it shoals, breaking near the shore in foam. Under it, `bed` (the
+// ground's colour) showing through as much as `vis` says (0: none, water as it always was),
+// and the Abyss's dark as much as `abyss` says (0: none).
+fn water(kind: i32, t: i32, pg: vec2<f32>, d: f32, land_way: vec2<f32>, bed: vec3<f32>, vis: f32, abyss: f32) -> Ground {
     let time = g.world.w;
-    let c1 = to_linear(pal(t, 0).rgb);
-    let c2 = to_linear(pal(t, 1).rgb);
+    let c1 = water_color(t, 0);
+    let c2 = water_color(t, 1);
     let s = g.wind.z;
     let way = g.wind.xy;
     // far from any land the field has no slope: there the waves go with the wind
@@ -926,6 +989,14 @@ fn water(kind: i32, t: i32, pg: vec2<f32>, d: f32, land_way: vec2<f32>) -> Groun
         col = mix(col, c1 * 0.72, smoothstep(5.0, 16.0, depth));
     }
     col = col * (0.94 + 0.12 * fbm((pg - g.wind_b.xy * 0.04) * 0.18));
+    // the floor through it, under the waves and the foam
+    if (vis > 0.0) {
+        col = mix(col, bed, vis * FLOOR_CLEAR);
+    }
+    // the Abyss under it, bottomless: dark
+    if (abyss > 0.0) {
+        col = mix(col, c1 * ABYSS_DARK, abyss);
+    }
     var slope = vec2<f32>(0.0, 0.0);
     var foam = 0.0;
     if (kind == 2) {
@@ -997,7 +1068,7 @@ fn swash(sand: vec3<f32>, kind: i32, wt: i32, pg: vec2<f32>, d: f32, land: vec2<
     var out: Ground;
     out.n = vec3<f32>(0.0, 1.0, 0.0);
     out.shine = mix(wet * 0.6, 0.8, sheet);
-    let col = mix(sand * (1.0 - wet), to_linear(pal(wt, 1).rgb) * 0.95, (0.22 + 0.3 * thin) * sheet);
+    let col = mix(sand * (1.0 - wet), water_color(wt, 1) * 0.95, (0.22 + 0.3 * thin) * sheet);
     let advancing = 1.0 - smoothstep(0.22, 0.36, cycle);
     let edge = smoothstep(0.07, 0.0, abs(d - front)) * (0.55 + 0.35 * advancing) * smoothstep(0.0, 0.05, front);
     out.col = mix(col, FOAM, edge);
@@ -1073,7 +1144,8 @@ fn fs_ground(i: MapOut) -> Solid {
     var glow = vec3<f32>(0.0);
     var height = 0.0;
     let fc = p - vec2<f32>(own_cell);
-    if (rocky < 0.999) {
+    // (the top closing the Abyss has no ground to draw: only the water over it, below)
+    if (rocky < 0.999 && own.y != ABYSS_LEVEL) {
         let gr = ground_color(own_cell, own, p, pg, fc);
         col = gr.col;
         shine = gr.shine;
@@ -1111,6 +1183,31 @@ fn fs_ground(i: MapOut) -> Solid {
         let up = normalize(cross(side, n));
         n = normalize(n + (side * r.tilt.x + up * r.tilt.y) * k);
     }
+    // under the sea (its surface at level 0, over a cell below it): what's drawn so far is the
+    // floor, seen through the water, less of it the deeper it is; the water's waves and foam
+    // over it. The cell it's over: a top's own, a face's (or a bevel's) the one it goes down to.
+    // Near the Abyss the floor goes before its edge (gone at a quarter of the Abyss among the
+    // four nearest cells, which every point over it has: none of its faces' rock) and the dark
+    // comes on across it. The sun's shadow is looked up as far down the water as the floor
+    // shows (at the surface where none does): what's under the sea throws none on the water.
+    let depth = (place.offset.y - i.world.y) / g.world.z;
+    var light_pos = i.light_pos;
+    if (depth > 0.0) {
+        let over = vec2<i32>(floor(p + normalize(i.normal).xz * 0.5));
+        let oc = cell_at(over);
+        if (oc.y < 0) {
+            let sea = water_over(over, oc);
+            let sh = shore_at(p);
+            let vis = floor_seen(depth) * (1.0 - smoothstep(0.0, 0.25, sh.abyss));
+            let w = water(water_kind_of(sea), sea, pg, min(sh.d + shore_wobble(pg), 0.0), sh.land, col, vis, smoothstep(0.0, 1.0, sh.abyss));
+            col = w.col;
+            shine = w.shine;
+            glow = glow * vis;
+            n = normalize(mix(w.n, n, vis));
+            let surface = g.light_view_proj * vec4<f32>(i.world.x, place.offset.y + g.shadow.x, i.world.z, 1.0);
+            light_pos = mix(surface, i.light_pos, vis);
+        }
+    }
     if (g.editor.y > 0.5 && !focused(own_cell)) {
         col = col * 0.16;
         glow = glow * 0.16;
@@ -1120,11 +1217,11 @@ fn fs_ground(i: MapOut) -> Solid {
         col = col * mix(0.72, 1.0, smoothstep(0.012, 0.035, line));
     }
     let bounced = 1.0 - clamp(dot(glow, vec3<f32>(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
-    var lit = col * (1.0 - place.grid.z) * sunlit_with(n, i.light_pos, i.world, bounced);
+    var lit = col * (1.0 - place.grid.z) * sunlit_with(n, light_pos, i.world, bounced);
     // the sun glinting on the water, and on wet sand
     if (shine > 0.0) {
         let h = normalize(g.sun_dir.xyz + normalize(g.camera.xyz - i.world));
-        lit = lit + g.sun_color.rgb * pow(max(dot(n, h), 0.0), 120.0) * shine * 0.8 * lit_by_sun(i.light_pos);
+        lit = lit + g.sun_color.rgb * pow(max(dot(n, h), 0.0), 120.0) * shine * 0.8 * lit_by_sun(light_pos);
     }
     // what glows of itself, whatever the light (lava, magic: at night as by day)
     let shining = glow * (1.0 - place.grid.z);
@@ -1220,33 +1317,58 @@ fn ground_color(own_cell: vec2<i32>, own: vec2<i32>, p: vec2<f32>, pg: vec2<f32>
     var out: Ground;
     out.n = vec3<f32>(0.0, 1.0, 0.0);
     out.shine = 0.0;
-    // water among the four nearest (on this level), and land
+    // water among the four nearest (on this level), and land; a top under the sea is its
+    // floor, drawn dry (`fs_ground` puts the water over it)
     var tv = ts;
+    let under = own.y < 0;
+    var wet = false;
     var wt = -1;
     var dry = false;
     // the terrain drawn here, on the land
     var drawn = own.x;
     for (var k = 0; k < 4; k = k + 1) {
-        if (water_kind(tv[k]) > 0) {
-            if (wt < 0) {
+        if (!under && water_kind(tv[k]) > 0) {
+            if (!wet) {
                 wt = tv[k];
+                wet = true;
             }
         } else {
             dry = true;
         }
     }
-    if (wt >= 0) {
+    // next to ground on level 0, a cell under the sea is water on its level (the sea's surface)
+    if (own.y == 0 && (c0.y < 0 || c1.y < 0 || c2.y < 0 || c3.y < 0)) {
+        let cs = array<vec2<i32>, 4>(c0, c1, c2, c3);
+        let at = array<vec2<i32>, 4>(b, b + vec2<i32>(1, 0), b + vec2<i32>(0, 1), b + vec2<i32>(1, 1));
+        dry = false;
+        for (var k = 0; k < 4; k = k + 1) {
+            if (cs[k].y < 0) {
+                if (!wet) {
+                    wt = water_over(at[k], cs[k]);
+                    wet = true;
+                }
+            } else if (water_kind(tv[k]) > 0) {
+                if (!wet) {
+                    wt = tv[k];
+                    wet = true;
+                }
+            } else {
+                dry = true;
+            }
+        }
+    }
+    if (wet) {
         // out on the water, or where it meets the land: the water's edge runs along the
         // shore's field, wavering; up a beach, the swash
         let sh = shore_at(p);
         let d = sh.d + shore_wobble(pg);
         if (!dry || d < 0.0) {
-            out = water(water_kind(wt), wt, pg, min(d, 0.0), sh.land);
+            out = water(water_kind_of(wt), wt, pg, min(d, 0.0), sh.land, vec3<f32>(0.0), 0.0, smoothstep(0.0, 1.0, sh.abyss));
         } else {
             let v = vote(ts, f, pg, true);
             out = shaded(out, voted_shade(v, pg));
             if (is_beach(v.bt)) {
-                out = swash(out.col, water_kind(wt), wt, pg, d, sh.land);
+                out = swash(out.col, water_kind_of(wt), wt, pg, d, sh.land);
             }
         }
     } else if (ts[0] == ts[1] && ts[1] == ts[2] && ts[2] == ts[3]) {
@@ -1260,8 +1382,9 @@ fn ground_color(own_cell: vec2<i32>, own: vec2<i32>, p: vec2<f32>, pg: vec2<f32>
     }
     // a beach a little further from the water (what's drawn there: a beach's sand reaches
     // into the cells round it), the swash reaching it: the water its cell is near, on its
-    // own level (the field's fourth: that water's terrain, plus one)
-    if (wt < 0 && is_beach(drawn)) {
+    // own level (the field's fourth: that water's terrain, plus one; none on a floor under the
+    // sea)
+    if (!wet && !under && is_beach(drawn)) {
         let size = vec2<i32>(textureDimensions(shore)) - vec2<i32>(1, 1);
         let nt = i32(round(textureLoad(shore, clamp(own_cell + vec2<i32>(1, 1), vec2<i32>(0, 0), size), 0).a)) - 1;
         if (nt >= 0) {

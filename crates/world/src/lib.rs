@@ -974,10 +974,13 @@ mod tests {
         assert!(blocked[4] && blocked[9] && !blocked[14] && blocked.iter().filter(|&&b| b).count() == 2);
         assert!(w.can_step(&blocked, (0, 0), (1, 0)) && !w.can_step(&blocked, (1, 0), (2, 0)) && !w.can_step(&blocked, (3, 0), (4, 0)));
         assert!(w.can_step(&blocked, (1, 2), (2, 2)) && w.can_step(&blocked, (3, 2), (4, 2)));
-        // drawn: a top on -20 at its height, none over the Abyss
+        // drawn: a top on -20 at its height; on the Abyss no floor, only the top closing it
+        // where the faces into it stop, under the lowest ground
         let (tops, _, _) = mesh::ground_region(&w, &c, 2.0, mesh::whole(&w), &mesh::Alone);
         assert!(tops.vertices.iter().any(|v| v.pos[0] > 0.2 && v.pos[0] < 0.8 && (v.pos[1] + 40.0).abs() < 1e-4));
-        assert!(!tops.vertices.iter().any(|v| v.pos[0] > 4.01 && v.pos[2] < 1.99), "a top over the Abyss");
+        let foot = -40.0 - mesh::ABYSS_DEPTH * 2.0;
+        let abyss: Vec<f32> = tops.vertices.iter().filter(|v| v.pos[0] > 4.01 && v.pos[2] < 1.99).map(|v| v.pos[1]).collect();
+        assert!(!abyss.is_empty() && abyss.iter().all(|&y| (y - foot).abs() < 1e-4), "over the Abyss: {abyss:?}");
         // written back: the same rows
         assert_eq!(content::to_text(&w.to_record()), content::to_text(&m));
         assert_eq!(w.to_record().levels, ["[[!0~", "[[!0~", "[!!00"]);

@@ -1505,9 +1505,18 @@ pub fn ground_region_all(map: &WorldMap, content: &Content, level_height: f32, r
     };
     for (x, z) in region_cells(map, region) {
         let own = level(x, z);
-        // the Abyss: nothing at all (its neighbours' faces go down past it, as at the edge)
-        let Some(y) = own.map(|l| l as f32 * level_height) else { continue };
         let (fx, fz) = (x as f32, z as f32);
+        // the Abyss: no ground; its neighbours' faces go down past it (`hole_foot`), and a flat
+        // top closes it where they stop, so nothing behind the world shows through (the shader
+        // draws all of it as the sea's dark water over no floor). Nothing over it at the sea's
+        // surface: that would shade the floors next to it from the sun.
+        let Some(y) = own.map(|l| l as f32 * level_height) else {
+            if abyss(x, z) {
+                let y = hole(x, z);
+                top_piece(&mut tops, &[(Vec3::new(fx, y, fz), 0.0), (Vec3::new(fx, y, fz + 1.0), 0.0), (Vec3::new(fx + 1.0, y, fz + 1.0), 0.0), (Vec3::new(fx + 1.0, y, fz), 0.0)], [fx + 0.5, fz + 0.5]);
+            }
+            continue;
+        };
         let uv = [fx + 0.5, fz + 0.5];
         // each side's run along the cell's edge, seen from outside, and its corners
         let sides = [
@@ -2597,8 +2606,9 @@ mod jump_tests {
     }
 
     /// Columns of ground on -20, -1, 0, the Abyss, 0 and 0, three cells deep: each top on its
-    /// level, nothing over the Abyss and the faces round it going down into it, and every face
-    /// going down from its top, never up (the map's edge under 0 too).
+    /// level, the faces round the Abyss going down into it and a flat top closing it where they
+    /// stop (no floor of its own), and every face going down from its top, never up (the map's
+    /// edge under 0 too).
     #[test]
     fn ground_below_0_stands_on_its_level_and_the_abyss_has_no_floor() {
         let lh = 2.0;
@@ -2620,8 +2630,14 @@ mod jump_tests {
             let want = columns[x] as f32 * lh;
             assert!(!ys.is_empty() && ys.iter().all(|&y| (y - want).abs() < 1e-4), "column {x} (level {}): {ys:?}", columns[x]);
         }
-        // the Abyss: no top at all over it
-        assert!(!tops.vertices.iter().any(|v| v.pos[0] > 3.0 + 1e-3 && v.pos[0] < 4.0 - 1e-3), "a top over the Abyss");
+        // the Abyss: no floor; closed where the faces round it stop (below), one flat quad a
+        // cell, facing up, no rock, its corners the cell's, and nothing over it (nothing to
+        // shade the floors next to it from the sun)
+        let foot = -(20.0 + ABYSS_DEPTH) * lh;
+        let over: Vec<&Vertex> = tops.vertices.iter().filter(|v| v.pos[0] > 3.0 - 1e-3 && v.pos[0] < 4.0 + 1e-3 && v.uv[0] == 3.5).collect();
+        assert_eq!(over.len(), 3 * 4, "a quad a cell");
+        assert!(over.iter().all(|v| (v.pos[1] - foot).abs() < 1e-3 && v.normal == [0.0, 1.0, 0.0] && v.color[3] == 0.0 && (v.pos[0] == 3.0 || v.pos[0] == 4.0)), "{over:?}");
+        assert!(!tops.vertices.iter().any(|v| v.pos[0] > 3.0 + 1e-3 && v.pos[0] < 4.0 - 1e-3), "nothing inside it but its corners");
         // the faces either side of it go down ABYSS_DEPTH levels under the lowest ground
         let face = |at: f32, east: bool| -> Vec<f32> { cliffs.vertices.iter().filter(|v| (v.pos[0] - at).abs() < 1e-4 && (v.normal[0] > 0.5) == east && v.normal[0].abs() > 0.5).map(|v| v.pos[1]).collect() };
         for (at, east) in [(3.0, true), (4.0, false)] {

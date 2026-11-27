@@ -53,8 +53,14 @@ are as ever; -1 to -20 are `!#$%&()*+,-/:;<=>?@[` in that order, and `~` is the 
 chunk files a level is its number, and the Abyss is -128. Maps made with 0 to 9 load and save
 unchanged.
 
+Water shows the floor beneath it: the sea is at level 0, so a cell below 0 is seen through the
+water, clearly in the first level, fading, and gone from about 5 levels down (a deeper floor is
+hidden). The Abyss shows no floor: it reads as bottomless dark water. The sea's colours are
+the map's most common oceanic water terrain, so give the map one; floor terrains should not be
+water terrains.
+
 The Abyss is a hole with no floor, reserved for quests and zones to come: nobody can walk
-onto it, nothing is drawn there, and the content check refuses anything placed on it (props,
+onto it, it is drawn as bottomless dark water, and the content check refuses anything placed on it (props,
 actors, buildings, floorings, ramps, jump ends, link treelines, the start of new games). Zones,
 tree areas and events may cover it. Paint it with the Ground tool's "Paint the Abyss" (or the red Abyss choice in the editor's level
 row). The ocean floor is painted like any ground: choose a level from -1 to -20 (PageUp/PageDown
