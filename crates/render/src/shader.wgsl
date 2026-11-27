@@ -57,6 +57,12 @@ struct Globals {
     // what's kept in sight through the trees and props in front of it (the walker): xyz where,
     // w the see-through cone's radius there (cells; 0: none)
     see_through: vec4<f32>,
+    // the ground cut away over a walker under it (a tunnel's, a cavern's): xyz where they're
+    // seen (their chest), w the cylinder's radius round the line to them (cells); b: x their
+    // room's ceiling (world height), y their feet's, z how much (0: nothing cut, as on the
+    // surface), w the tube's radius (what's in front of them)
+    cut: vec4<f32>,
+    cut_b: vec4<f32>,
     // the picture's light: x the exposure, y how much of the glow's blur (the bloom) is added,
     // z the tone map (0: a soft shoulder, 1: filmic), w what else blooms (the colour's
     // brightness past this)
@@ -438,7 +444,7 @@ fn shade_map(i: MapOut, c: vec4<f32>) -> Solid {
 @fragment
 fn fs_map(i: MapOut) -> Solid {
     let c = textureSample(tex, samp, i.uv) * i.color;
-    if (c.a < 0.5) {
+    if (c.a < 0.5 || ceiling_cut(i.world, i.clip.xy)) {
         discard;
     }
     return shade_map(i, c);
@@ -479,11 +485,37 @@ fn seen_through(world: vec3<f32>, frag: vec2<f32>) -> bool {
     return k * 0.85 > dither(frag);
 }
 
+// whether a point of the ground (or of what stands on it) is cut away so a walker under it is
+// seen in their room: in a cylinder round the line from the eye to them (`cut.w` wide, round
+// them too), all above their room's ceiling; in a narrower tube round it (`cut_b.w`), all in
+// front of them above their feet (the walls on the camera's side). Soft rims, dithered; `cut_b.z`
+// of it (0: nothing, the surface's ground as it always was)
+fn ceiling_cut(world: vec3<f32>, frag: vec2<f32>) -> bool {
+    let amount = g.cut_b.z;
+    if (amount <= 0.0) {
+        return false;
+    }
+    let eye = g.camera.xyz;
+    let axis = g.cut.xyz - eye;
+    let len = max(length(axis), 0.0001);
+    let along = dot(world - eye, axis) / len;
+    let d = distance(world, eye + axis * clamp(along / len, 0.0, 1.0));
+    var k = 0.0;
+    if (world.y > g.cut_b.x) {
+        k = 1.0 - smoothstep(g.cut.w * 0.66, g.cut.w, d);
+    }
+    // (in front of them only: never their own body, nor what's behind them)
+    if (along < len - 0.8 && world.y > g.cut_b.y + 0.05) {
+        k = max(k, 1.0 - smoothstep(g.cut_b.w * 0.6, g.cut_b.w, d));
+    }
+    return k * amount >= dither(frag);
+}
+
 // trees and props, with the walker kept in sight through them
 @fragment
 fn fs_map_through(i: MapOut) -> Solid {
     let c = textureSample(tex, samp, i.uv) * i.color;
-    if (c.a < 0.5 || seen_through(i.world, i.clip.xy)) {
+    if (c.a < 0.5 || seen_through(i.world, i.clip.xy) || ceiling_cut(i.world, i.clip.xy)) {
         discard;
     }
     return shade_map(i, c);
@@ -493,7 +525,7 @@ fn fs_map_through(i: MapOut) -> Solid {
 fn fs_map_opaque_through(i: MapOut) -> Solid {
     // (sampled first: a texture is read in uniform control flow)
     let c = textureSample(tex, samp, i.uv) * i.color;
-    if (seen_through(i.world, i.clip.xy)) {
+    if (seen_through(i.world, i.clip.xy) || ceiling_cut(i.world, i.clip.xy)) {
         discard;
     }
     return shade_map(i, c);
@@ -1129,6 +1161,47 @@ fn rock(c: vec3<f32>, q: vec2<f32>) -> Rock {
 
 @fragment
 fn fs_ground(i: MapOut) -> Solid {
+    return ground_shaded(i);
+}
+
+// what the ground cut over a walker under it writes: a solid's, and its depth
+struct SolidCut {
+    @location(0) color: vec4<f32>,
+    @location(1) look: vec4<u32>,
+    @location(2) emit: vec4<f32>,
+    @builtin(frag_depth) depth: f32,
+};
+
+// the colour of the rock where the cut goes through it
+const CUT_ROCK: vec3<f32> = vec3<f32>(0.075, 0.062, 0.052);
+
+// the ground with what's over a walker under it cut away (`ceiling_cut`): drawn only while
+// there's something cut, so the surface's ground keeps a shader with no discard and its own
+// depth. What's cut is the solid rock's section: dark, as far back as a plane a little under
+// the walker's feet, behind their room's floor and walls (nearer, so they're seen), never the
+// sky through a mountain that has no faces inside
+@fragment
+fn fs_ground_cut(i: MapOut) -> SolidCut {
+    let s = ground_shaded(i);
+    var o: SolidCut;
+    o.color = s.color;
+    o.look = s.look;
+    o.emit = s.emit;
+    o.depth = i.clip.z;
+    if (ceiling_cut(i.world, i.clip.xy)) {
+        let eye = g.camera.xyz;
+        let ray = i.world - eye;
+        let t = (g.cut_b.y - 0.6 * g.world.z - eye.y) / min(ray.y, -0.0001);
+        let q = eye + ray * max(t, 1.0);
+        let c = g.view_proj * vec4<f32>(q, 1.0);
+        o.depth = clamp(c.z / c.w, 0.0, 1.0);
+        o.color = vec4<f32>(fog(CUT_ROCK, q), 1.0);
+        o.emit = vec4<f32>(0.0);
+    }
+    return o;
+}
+
+fn ground_shaded(i: MapOut) -> Solid {
     // in the map's own cells, and on the world's grid (where the patterns are drawn, so
     // they run on from one map into the next)
     let p = i.world.xz - place.offset.xz;

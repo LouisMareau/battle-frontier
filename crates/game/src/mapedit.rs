@@ -3035,6 +3035,7 @@ impl MapEditor {
         // what's under the pointer
         self.plane_hit = None;
         self.ground_hit = None;
+        self.ramp.dug = None;
         let ray = if hovered { pointer.and_then(|p| self.ray(p)) } else { None };
         if let Some((o, d)) = ray {
             self.plane_hit = Self::plane(o, d, self.level as f32 * self.level_height);
@@ -3107,6 +3108,7 @@ impl MapEditor {
                     }
                 }
                 if self.ramp.on {
+                    self.ramp.dug = self.dug_under(origin, dir);
                     self.ramp_input(response.hovered(), primary_pressed, primary_released);
                     return;
                 }
@@ -3462,6 +3464,7 @@ impl MapEditor {
             frost: self.frost,
             wind: crate::stage::wind_look(&self.wind_settings()),
             see_through,
+            ceiling: self.ceiling(now),
             pushers,
             radiance: crate::stage::radiance_look(&self.light_settings()),
         }

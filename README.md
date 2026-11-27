@@ -87,6 +87,7 @@ node tools/buildcheck.mjs              # drives the Build tool (footprint, doors
 node tools/tilecheck.mjs               # cell by cell: flooring, wall styles, a hole upstairs (walked up to)
 node tools/floorcheck.mjs              # floors laid with a set of tiles: a house's floor painted all over with the flagstones, every two cells side by side agreeing (each long slab whole), laid again another way, a slab put by hand staying as put, a long half put mirrored across the house's middle with the set laid round both; the grass out of doors laid so too (the Ground tool's Floors tab), a cell taken away, halves put with quarter turns round a corner picked on the map and with both mirrors, taken away all round and undone in one step; the tiles, turns, mirrored and hand-put ones in the download
 node tools/rampcheck.mjs               # ramps: one dragged along a step's top, refused two levels down, two rows deep or where nothing's a level down, walked up, down and along (not off its sides, nor up the cliff beside), picked, smoothed, removed and back, saved; stone stairs from the asset browser refused off a ramp and laid along one (every tread stone, flush at its foot and top), a mud slide on one rising west, both saved; gone when a cell of it is painted to another level, the stairs with it
+node tools/undercheck.mjs              # dug ground: on a made-up mountain, in up a mouth's dug ramp, along a tunnel, up a dug ramp into a cavern and out again, the walker's floor and height a level up at each ramp, never through a wall nor onto the top; the ground over it cut away (no sky through the hill) and back outside; saved with each ramp's floor, opened again the same
 node tools/grasscheck.mjs              # grown grass as copies: a field of a made-up 16,000-vertex grass, culled on the GPU, its vertices within what the picture shows near, mid and far (the finest levels up close, none far off), the frame rate, no error
 node tools/bladecheck.mjs [--webgl]    # a meadow made on the GPU: a field of grass, daisies and poppies, culled on the GPU, the finest templates up close and the simplest far off, only a few of a cell's blades from the farthest, its vertices within what the picture shows, the frame rate, no error; the blades swaying in the wind up close (the picture changing moment to moment), still when the wind is calm and when the plants are rigid, giving way round the walker's feet (the picture there differs with the trampling on and off, not further off); --webgl: on WebGL 2 (WebGPU hidden), culled on the CPU patch by patch
 node tools/jumpcheck.mjs               # jumps: two clicks two cells apart over a ditch, refused onto another level and into a pond (saying why), jumped over and back on foot in an arc, a ledge jumped down with Shift (not without, never back up), one way (there, never back) and turned round, an end's level kept under the brush, removed with Delete and back with an undo, saved
@@ -274,9 +275,97 @@ A column is stored as before, its top level, plus a sparse sorted list of voids 
 trees, props, buildings, ramps, zones, the far view) still reads the top. Each void is drawn
 with a floor, a ceiling and rock walls, and a cliff it opens onto gets a mouth exactly as tall
 as the void. A room of one level is a crawl hole: it can exist, but a character (1.5 cells
-tall) is not meant to walk in it; two levels is the least that can be walked. The walker still
-moves on the surface only, so a tunnel can be dug and seen but not yet walked, and a cavern
-under its roof can't be seen from above (no cut-away yet).
+tall) is not meant to walk in it; two levels is the least that can be walked.
+
+**Walking under a hill.** The player stands on one **floor** of a cell: a tunnel's or a cavern's
+floor (the void's `from`), or the cell's top. A step goes from the floor you are on to a floor of
+the next cell that is level with it, and nothing else, so a tunnel under a hill's top is walked
+without climbing the hill: the top is a level or more above the tunnel's floor, which is a ledge,
+not a step. You change floor only where the ground itself changes: a tunnel's **mouth** (the
+tunnel's floor level with the ground outside) or a **ramp**. Free movement follows the same
+rules and slides along a tunnel's wall; the drawn height and the camera follow the floor. A room
+needs two levels of height to be walked in (a crawl hole of one is never entered), and nobody
+walks into the Abyss. Underground, stairs, jumps, ledges, swimming, crossing into the next map
+and going inside a building are off (they are the surface's). Creatures and people stay on the
+surface: one on the hill above doesn't block the tunnel below, nor the other way round, and a
+walker in a tunnel can't talk to someone through the roof. Event areas (`enter`) carry no level, so
+they still fire under a hill. A saved game stores the cell only, and a walker placed on a cell
+with a tunnel stands on its top. The editor's `underfloor` hook gives the floor while
+underground (empty on the surface).
+
+**Ramps underground.** A ramp's `floor` says which floor of its cells it lies on. Left out, it is
+the cells' top, as ever (every saved ramp is one, and a map with no underground ramp is saved
+byte for byte as before). `"floor": -1` puts it on the tunnel or cavern floor dug at level -1
+under its cells. Like a ramp on the ground it is a row one cell deep along the top of a step, it
+goes down **one** level, and its foot is on the floor a level below, past its cells: another
+tunnel's or cavern's floor, or the ground outside when a tunnel's mouth is a level above it.
+It has one rule more than a surface ramp, since there is a roof: every cell of it needs two
+levels of room above its floor. The content check and the editor refuse, and say why:
+
+- its cells have no dug floor on that level ("there's no dug floor on level N");
+- the room above a cell is under two levels ("no room to walk above it");
+- past its foot is rock, the Abyss or the map's edge, or a floor with under two levels of room;
+- there is no level below it (the world's `min_level`);
+- another ramp is on the same cell and floor (a surface ramp and an underground one can share a
+  column: they are different floors);
+- a ramp on the ground over a hollow whose roof is one slab thick (the ramp's slope would cut
+  through the roof).
+
+Props and what lies along ramps (stairs, a mud slide) go on surface ramps only: none on a tunnel
+floor. The Dig tool doesn't dig a cell with a ramp of either kind, so the roof over an
+underground ramp can't be lowered.
+
+*Linking a tunnel to the surface.* Two ways, as the ground outside the mouth lies:
+
+1. **Level with the floor.** Dig the tunnel at the level of the ground outside (the Dig tool's
+   level is the tile's floor, so pick the tile whose floor is the outside ground's level, and
+   drag into the hill). The mouth is open ground: nothing to place, you walk in.
+2. **A level under the floor.** Dig the tunnel one level above the ground outside and lay a ramp
+   from its mouth: Ground tool, **Ramps** tab, a drag along the tunnel's last cell with the
+   pointer on its floor. The ramp's foot is the ground outside; the cell past it must be ground a
+   level lower than the tunnel's floor, never two.
+
+*Joining two tunnels (or a cavern).* Dig them a level apart and lay a ramp on the upper one's
+floor, towards the lower one: its foot is the lower floor. Each ramp is one level; for a deeper
+cavern, chain them (tunnel, ramp, a landing, ramp). A cavern reaches a tunnel the same way. A
+cavern with no way in is allowed (sealed), if you want one for a quest.
+
+*Making one in the editor.* Dig first, so the floors exist. With the Ramps tab open, the pointer
+picks the floor under it: a tunnel's floor seen through its mouth, or, over the hill, the Dig
+tool's level where the cell is dug on it. The bottom bar says "A ramp dug on level N, 2 cells
+long, its foot to the east". Picking, "Another look", Remove and Delete work as on the ground,
+one undo step each. Where it can't be, the bar says why (the list above). The ramp tab hints
+the same under ground.
+
+*An older build* ignores `floor` on a ramp and shows it as a flat tunnel (its next save drops
+it): publish a map with an underground ramp only to builds that have it, as with voids.
+
+**The camera under a roof.** When the walker is in a tunnel or a cavern, the camera cuts the
+rock away over its room, so the room is seen as a room: everything above the room's ceiling inside a
+cylinder about 3 cells wide round the line from the camera to the walker, and the near wall of
+the room in front of the walker (a narrower tube), with a soft, dotted edge. Where the cut goes
+through solid rock it shows the rock's section, dark, just under the walker's feet (never the
+sky through the hill). The cut eases in as
+the walker goes under, and out again over about half a second once they're outside; on the
+surface nothing is cut and the ground is drawn as before. Props and people are cut with the
+ground. The `ceilingcut` hook gives the amount (`0.00` to `1.00`). Not cut yet: grass blades on
+a hill's top can show inside the cut, and the editor doesn't use the cut for the Dig and Ramps
+tools, so aim at a cavern through its mouth or by the working level, as above. Shadows and
+indirect light under a cut roof haven't been looked at.
+
+**Underground ramps and the checks.** The rules above are in Rust (`Ramp::problems_on`, the
+content check's `check_ramps`) and have tests there (`cargo test -p engine-content -p
+engine-world -p engine-game`), among them: both links walked there and back, the ramp's height,
+no open seam and no sky through its mesh from eight views, the saved form, and the walker's
+floors. `WorldMap::unreached_floors` lists the walkable dug floors nobody can reach on foot (a
+sealed cavern, a tunnel with no mouth or ramp), and a test runs it over every map in
+`content/data/maps` (none may have one). `node tools/undercheck.mjs` is the browser check: on a
+made-up dug map it walks in through a mouth's ramp, along a tunnel, up a dug ramp into a cavern
+and back out, checks the walker's floor and height, the walls and the top it can't go through,
+the camera's cut (and no sky through the hill), and the saved ramps' `floor`.
+`node tools/rampcheck.mjs` still covers ramps on the ground; the other map checks (`levelcheck`,
+`mapcheck`, `worldcheck`) hold no ramp or void logic and only need to pass. The design is in
+`docs/research/underground-ramps.md`.
 
 **Saved form.** In rows, a map with voids has `"voids": [{ "at": [12, 7], "from": 3, "to": 5 }]`;
 in chunk files each chunk has `"voids": [[4, 7, 3, 5]]` (x and z within the chunk, from, to), so
@@ -713,7 +802,7 @@ camera is on; a drag that runs on past the step's end is cut back to it), and sa
 it can't be (two levels down, two rows deep, nothing a level down, water, a building); a click
 picks one (how uneven it is, "Another look", Remove or Delete), and painting another level over
 one of its cells takes it away (with what lay along it). On foot a ramp is walked up and down
-and along, never off its sides; props, trees and creatures stand on its slope. Its **Floors**
+and along, never off its sides (under ground, a ramp on a tunnel's floor: see **Ramps underground**); props, trees and creatures stand on its slope. Its **Floors**
 tab lays flooring on the ground out of doors (a pavement, a plaza, old ruins), the brush's
 cells on their own level (never on a ramp's slope), clearing their trees: a tile, or a set of
 tiles laid to fit (each cell the tile that fits the cells round it, the stroke laid again all
@@ -1220,7 +1309,7 @@ through the same add-on (`tools/blender/requests.md`, `request_kit.py`).
 | `crates/world` (`world`) | Maps as the engine works on them: the record decoded into a grid and back (`lib.rs`), procedural tree areas (`trees.rs`: each tree keeping its crown's room, each spot its own dice, placed again after an edit only where it can move them: `Woods`), the meadows' blades and flowers placed (`meadow.rs`: in clumps alike, thinner in patches, each plant by its weight, the same every time), grown grass's models thinned into levels (`grass.rs`: each blade kept widened across, about the line down its middle), which cells block, where walls are and who can step where (up and down ramps too), ramps' ground (`ramps.rs`: the slope down a level, the unevenness, the rock), buildings' geometry (`buildings.rs`; railings put together from their style's pieces, `railings.rs`; floors laid with a set's tiles to fit, `floors.rs`; cut away above a floor, the walls facing the camera there down to a stub), roaming creatures (`spawn.rs`), glTF models in and out (`gltf_in.rs`, `gltf_out.rs`, the `export-glb` tool), the geometry (`mesh.rs`: cell tops, bevelled where the ground steps down or up, lumpy cliff faces with their outer corners cut, tall grass, props' stand-in models from their parts; every vertex's wind: sway, flutter, phase, height above its foot), the FX meshes and sheets (`fx.rs`), and the timeline maths (`timeline.rs`: poses, frames, beats, the camera, the impact). |
 | `crates/render` (`render`) | The renderer on wgpu 30: battle maps (`map.rs`: ground, boxes, cutouts, the battle spot), world maps (cell tops and cliff faces through the ground shader, which draws terrain borders from a texture of the cells and rock on the faces and bevels; vertex-coloured props and trees), billboards, discs, rings, rectangles, glows, rain, the sun's shadow map, day/night light and fog, the picture in linear light past white (Rgba16Float), what shines written beside the colour for the bloom and bounced as indirect light by radiance cascades in compute shaders (`gi.rs`, `gi.wgsl`; see Light below), the bloom, the exposure and the tone map in the blit, the toon look (banded light for what's flagged toon; ink lines found in the blit from a second target the solid things write their looks to, each pixel's toon, distance and facing; colour steps over everything; the clouds' shadows, each pixel put back in the world from its distance, cast from the clouds' height and changing shape), the wind (what's painted for it swaying in the vertex shaders, shadows too; its gusts', swaying's and the water's motions added up frame by frame), the water (inland ripples and the sea's waves, foam, the swash up a beach, from the shore's field: `shore.rs`, worked out again round a change only), trees and props seen through round the walker (a dithered cone from the eye), the post-processing (`Retro`: the pixelation, the scene drawn small, its pixels whole squares of the screen's, as dense as asked and bigger or smaller with the camera's zoom, in 15-bit colour; an old handheld's LCD, its colours and the gaps between its pixels) and a small blurred copy of the picture for frosted glass (`frost_view`, which the game hands egui) (`scene.rs`, `shader.wgsl`); grown grass as copies of its models in levels (`grass.rs`, `grass.wgsl`) and the meadows' blades and flowers made as they're drawn (`blades.rs`, `blade_lod.wgsl`, `blades.wgsl`, `blades_draw.wgsl`), both culled on the GPU. Draws into its own target (what's solid, then what's see-through), then blits into the host's pass. What reads storage buffers or runs compute shaders on WebGPU has its own way on WebGL 2 (the skinned models' joints from a uniform buffer, the grass and the blades culled on the CPU), so WebGL 2 works as well as WebGPU. |
 | `crates/game` | The program (eframe 0.36, as GBMapping): `app.rs` (menu, loading, battle, results, frame stats, test hooks), `editor.rs` (the content browser), `mapedit.rs` (the map editor; `mapedit/build.rs` the Build tool, `mapedit/rooms.rs` inside and outside a building, `mapedit/assets.rs` the asset browser, dropped files and the disk watch, `mapedit/requests.rs` the model requests' window, its Bones window and their files, `mapedit/review.rs` a pull request reviewed in the editor (its changes marked everywhere they show, Review by Claude), `mapedit/builds.rs` the Builds panel (the game built into a folder by cargo or Trunk, cancelled and taken back), `mapedit/welcome.rs` the editor's Menu, its welcome and where new games start, `mapedit/stream.rs` the maps on the GPU square by square, `mapedit/around.rs` the maps around the open one and stepping into them, `mapedit/dock.rs` the panels docked or floating, their toggles and the layout kept, `mapedit/post.rs` the Post-processing window, `mapedit/ramps.rs` the Ground tool's ramps, `mapedit/abilities.rs` the Abilities window, `mapedit/timeline.rs` the Timeline panel, the preview, the FX editor and the Drawing window, `mapedit/worlds.rs` the World view, `mapedit/walk.rs` walking (across seams too), `mapedit/zones.rs` zones, links and roaming creatures, `mapedit/actors.rs` the actors alive, `mapedit/events.rs` the story, the dialog box and the Events tool, `mapedit/sounds.rs` what's heard, `mapedit/templates.rs` templates captured and dropped, `mapedit/models.rs` props' models, their rigs posed and exports to Blender), `audio.rs` (the mixer: Web Audio and rodio), `director.rs` (turn flow, event playback, the animation + timing state machine), `stage.rs` (battlers, motions, effects, camera; the light through the day), `hud.rs` and `menu.rs` (egui), `input.rs` (A/B/d-pad/L/R and the player's keys and controller buttons for them; tap, hold-release and rhythm reads), `pads.rs` (controllers through gilrs, and which device is listened to), `layout.rs` (the HUD's layout groups, frosted buttons, the ring from one to the next), `play_hud.rs` (the overworld's HUD: the Team, its list, its board of cards and a creature's details, Settings, Exit), `team.rs` (who of the team fought in the last battles, the main, the order the team goes into a battle, the board's order, lifeforce), `presets.rs` (battles from encounters), `platform.rs` (clocks: the steady one and the local time of day; files, hooks), `title.rs` (the main menu over the world, its tweens, the fonts, the Options in tabs and their categories), `shot.rs` (the tests' pictures of windows, drawn on the GPU). |
-| `tools/` | `serve.mjs`, `check.mjs`, `frames.mjs`, `perf.mjs`, `encounters.mjs` (which encounters the checks play, by kind), `mapcheck.mjs`, `buildcheck.mjs`, `tilecheck.mjs` (the Build tool cell by cell: flooring, walls, holes), `floorcheck.mjs` (floors laid with a set of tiles, in a house and out of doors, and tiles put by hand, mirrored and with a symmetry), `rampcheck.mjs` (ramps made, refused, walked, saved; stairs and a slide laid along them), `jumpcheck.mjs` (jumps made, refused, jumped over and back, a ledge jumped down, one way, their ends' level kept, saved), `divecheck.mjs` (diving and rising a level at a time, the floor, the Abyss, the surface), `grasscheck.mjs` (grown grass drawn as copies in levels, culled on the GPU), `bladecheck.mjs` (a meadow's blades and flowers made and culled on the GPU), `levelcheck.mjs` (the Ground brush painting levels on the cell under the pointer), `zonecheck.mjs`, `assetcheck.mjs`, `worldcheck.mjs`, `eventcheck.mjs` (the test meadow's story, its flag waving; `--webgl` on WebGL 2), `explorecheck.mjs` (the overworld: the story, the cottage walked into, its walls facing the camera down, another as the camera turns), `templatecheck.mjs`, `postcheck.mjs` (the toon look), `gicheck.mjs` (the indirect light: the ground lit by lava and by glowing moss, a plateau's shadow, the Light section; `--webgl` on WebGL 2), `abilitycheck.mjs` (an ability, its timeline, an FX drawn and exported), `timelinebattle.mjs` (a battle playing an ability's timeline), `pwacheck.mjs` (the site installs as an app: `url=` for the deployed one), `menucheck.mjs` (the main menu, the Options, the Editor's welcome), `layoutcheck.mjs` (the editor's panels docked, floating, dragged and dropped, pinged and kept), `padcheck.mjs` (controllers, through stand-ins for the Gamepad API), `hudcheck.mjs` (the overworld's HUD, the Team's list and board of cards, the Bag's window with a stack dragged to other cells, the pixelation and the LCD), `watercheck.mjs` (the wind and the water: foam on the downwind shore, the sea rougher onshore, what sways, a two-sided leaf fluttering as one, the clouds' shadows going with the wind, the Wind section), `blender/` (the Blender add-on, its test, `make_flag.py` for the rigged sample), `make_sounds.py` (the sample sounds), `make_icons.py` (the app's icons), `shot.mjs`, `cdp.mjs` (headless Chrome). |
+| `tools/` | `serve.mjs`, `check.mjs`, `frames.mjs`, `perf.mjs`, `encounters.mjs` (which encounters the checks play, by kind), `mapcheck.mjs`, `buildcheck.mjs`, `tilecheck.mjs` (the Build tool cell by cell: flooring, walls, holes), `floorcheck.mjs` (floors laid with a set of tiles, in a house and out of doors, and tiles put by hand, mirrored and with a symmetry), `rampcheck.mjs` (ramps made, refused, walked, saved; stairs and a slide laid along them), `undercheck.mjs` (tunnels, dug ramps and a cavern walked, the camera's cut under a roof, saved), `jumpcheck.mjs` (jumps made, refused, jumped over and back, a ledge jumped down, one way, their ends' level kept, saved), `divecheck.mjs` (diving and rising a level at a time, the floor, the Abyss, the surface), `grasscheck.mjs` (grown grass drawn as copies in levels, culled on the GPU), `bladecheck.mjs` (a meadow's blades and flowers made and culled on the GPU), `levelcheck.mjs` (the Ground brush painting levels on the cell under the pointer), `zonecheck.mjs`, `assetcheck.mjs`, `worldcheck.mjs`, `eventcheck.mjs` (the test meadow's story, its flag waving; `--webgl` on WebGL 2), `explorecheck.mjs` (the overworld: the story, the cottage walked into, its walls facing the camera down, another as the camera turns), `templatecheck.mjs`, `postcheck.mjs` (the toon look), `gicheck.mjs` (the indirect light: the ground lit by lava and by glowing moss, a plateau's shadow, the Light section; `--webgl` on WebGL 2), `abilitycheck.mjs` (an ability, its timeline, an FX drawn and exported), `timelinebattle.mjs` (a battle playing an ability's timeline), `pwacheck.mjs` (the site installs as an app: `url=` for the deployed one), `menucheck.mjs` (the main menu, the Options, the Editor's welcome), `layoutcheck.mjs` (the editor's panels docked, floating, dragged and dropped, pinged and kept), `padcheck.mjs` (controllers, through stand-ins for the Gamepad API), `hudcheck.mjs` (the overworld's HUD, the Team's list and board of cards, the Bag's window with a stack dragged to other cells, the pixelation and the LCD), `watercheck.mjs` (the wind and the water: foam on the downwind shore, the sea rougher onshore, what sways, a two-sided leaf fluttering as one, the clouds' shadows going with the wind, the Wind section), `blender/` (the Blender add-on, its test, `make_flag.py` for the rigged sample), `make_sounds.py` (the sample sounds), `make_icons.py` (the app's icons), `shot.mjs`, `cdp.mjs` (headless Chrome). |
 
 ## Light
 

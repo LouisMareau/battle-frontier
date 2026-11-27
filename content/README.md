@@ -105,6 +105,16 @@ to]]` with x and z inside the chunk. Voids of one cell never touch (they merge) 
 the Abyss. A map without voids has neither field and is saved exactly as before; a `format`
 above 2 is refused. An older build ignores `voids`, so don't publish a dug map to one.
 
+A ramp can lie on a dug floor: its `floor` (a level, in a ramp's entry of `ramps`) is the
+`from` of the voids under its cells, and it goes down one level to a floor dug there or to the
+ground. Left out, the ramp is on the cells' top, and a map with no such ramp is saved as
+before. The content check refuses one with no dug floor under a cell, under two levels of room
+above it, rock, the Abyss, the map's edge or a floor with no room to walk past its foot, nothing
+below it, or another ramp on the same floor; a ramp on the ground is also refused over a hollow
+dug a slab under it. An older build ignores `floor` and shows a flat tunnel, so publish such a map
+only to builds that have underground ramps. How to make one: the root `README.md`, **Ramps
+underground**.
+
 `content chunk MAP` converts a map, `unchunk MAP` converts it back. Worlds (`data/worlds/`)
 place maps as pieces on one grid of cells; pieces may touch (a seam, walked across where the
 levels match) but never overlap.

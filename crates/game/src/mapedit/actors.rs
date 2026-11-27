@@ -118,7 +118,8 @@ impl MapEditor {
         if !self.map.can_step(blocked, from, to) {
             return false;
         }
-        if self.walker.as_ref().map(|w| w.cell == to).unwrap_or(false) {
+        // (actors keep to the tops: a walker in a tunnel under one is not in the way)
+        if self.walker.as_ref().is_some_and(|w| w.cell == to && self.map.level_at(to.0, to.1) == Some(w.floor)) {
             return false;
         }
         !self.live.iter().enumerate().any(|(k, l)| k != i && !l.hidden && l.cell == to)

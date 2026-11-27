@@ -302,6 +302,7 @@ mod tests {
         let compute: Vec<&str> = module.entry_points.iter().filter(|e| e.stage == naga::ShaderStage::Compute).map(|e| e.name.as_str()).collect();
         assert_eq!(compute, ["gi_clear", "gi_map", "gi_cascade", "gi_resolve"]);
         assert!(module.entry_points.iter().any(|e| e.name == "fs_ground"));
+        assert!(module.entry_points.iter().any(|e| e.name == "fs_ground_cut"), "the ground cut over a walker under it");
     }
 
     /// The region sits round where the camera looks, on the probes' grid, and its height

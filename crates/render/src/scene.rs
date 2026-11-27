@@ -264,6 +264,11 @@ struct Globals {
     /// what's kept in sight through the trees and props in front of it: xyz where, w the
     /// see-through cone's radius there (0: none)
     see_through: [f32; 4],
+    /// the ground cut away over a walker under it (`Frame::ceiling`): xyz where they're seen,
+    /// w the cylinder's radius; b: x their room's ceiling, y their feet, z how much (0: none),
+    /// w the tube's radius
+    cut: [f32; 4],
+    cut_b: [f32; 4],
     /// the picture's light: exposure, bloom, the tone map (0 soft, 1 filmic), what else
     /// blooms (the colour's brightness past this)
     tone: [f32; 4],
@@ -497,6 +502,9 @@ pub struct Frame {
     /// what's kept in sight through the trees and props in front of it (the walker): where,
     /// and how wide the see-through cone is round it (cells); none: nothing is
     pub see_through: Option<(Vec3, f32)>,
+    /// the ground cut away over a walker under it (in a tunnel, a cavern), so their room is
+    /// seen; none: nothing is (the surface)
+    pub ceiling: Option<Ceiling>,
     /// who tramples the grass, and ghosts of them where they've just been: each where it is
     /// (their feet), how wide it pushes (cells) and how much; the meadows' blades and what's
     /// painted for the wind give way round them, the most to whichever bends them most (the
@@ -504,6 +512,24 @@ pub struct Frame {
     pub pushers: Vec<Pusher>,
     /// the picture's light: its exposure and tone map, the bloom, the indirect light
     pub radiance: Radiance,
+}
+
+/// What's cut away of the ground and what stands on it over a walker under it: in a cylinder
+/// round the line from the eye to them, all above their room's ceiling (the roof, the
+/// mountain over it, what stands on it); in a narrower tube round that line, all in front of
+/// them above their feet (the walls on the camera's side). The rims are soft (dithered).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ceiling {
+    /// where they're seen: their chest
+    pub at: Vec3,
+    /// their feet's height and their room's ceiling's (world units)
+    pub feet: f32,
+    pub top: f32,
+    /// the cylinder's radius and the tube's (cells)
+    pub radius: f32,
+    pub tube: f32,
+    /// how much is cut: 0 (nothing, as on the surface) to 1, eased in and out
+    pub amount: f32,
 }
 
 /// The wind as the frame has it: the way it blows on the ground (x, z, a unit long), how
@@ -888,6 +914,10 @@ pub struct SceneRenderer {
     frost_generation: u64,
     wind_clock: WindClock,
     ground_pipeline: wgpu::RenderPipeline,
+    /// the same with what's over a walker under the ground cut away (`Frame::ceiling`)
+    ground_cut_pipeline: wgpu::RenderPipeline,
+    /// something is cut this frame (`Frame::ceiling`): the ground's drawn with the cut
+    cutting: bool,
     ground_layout: wgpu::BindGroupLayout,
     /// the world maps shown, by id: the one the camera is on and the ones around it
     worlds: BTreeMap<String, WorldGpu>,
@@ -1325,6 +1355,7 @@ impl SceneRenderer {
         let bloom_down_pipeline = pipeline("bloom down", &frost_pipeline_layout, "vs_blit", "fs_bloom_down", &[], bloomed(None), None);
         let bloom_up_pipeline = pipeline("bloom up", &frost_pipeline_layout, "vs_blit", "fs_bloom_up", &[], bloomed(Some(add_up)), None);
         let ground_pipeline = pipeline("ground", &ground_pipeline_layout, "vs_map", "fs_ground", &map_buffers, solid(true), Some(depth(true)));
+        let ground_cut_pipeline = pipeline("ground cut", &ground_pipeline_layout, "vs_map", "fs_ground_cut", &map_buffers, solid(true), Some(depth(true)));
         let gi = compute.then(|| Gi::new(device, &globals_layout, &ground_layout, &empty_layout));
         let (shadow_view, shadow_bind) = Self::make_light(device, &shadow_layout, &shadow_sampler, SHADOW_SIZE, gi.as_ref().map_or((&blank_gi.0, &blank_gi.1), Gi::views));
 
@@ -1335,7 +1366,7 @@ impl SceneRenderer {
             map_pipeline, opaque_pipeline, through_pipeline, opaque_through_pipeline, map_shadow_pipeline, height_pipeline, sprite_pipeline, sprite_shadow_pipeline, blend_pipeline, add_pipeline, blit_pipeline,
             bloom_first_pipeline, bloom_down_pipeline, bloom_up_pipeline,
             frost_pipeline, frost_x_pipeline, frost_y_pipeline, frost_layout, frost: None, frost_generation: 0, wind_clock: WindClock::default(),
-            ground_pipeline, ground_layout, worlds: BTreeMap::new(), extra: vec![], fade: vec![], grass, blades,
+            ground_pipeline, ground_cut_pipeline, cutting: false, ground_layout, worlds: BTreeMap::new(), extra: vec![], fade: vec![], grass, blades,
             textures: HashMap::new(), meshes: vec![], map_name: None, spot: None, target: None, sprite_buffer: None,
             sprite_draws: vec![], blend_draws: vec![], add_draws: vec![], overlay_draws: vec![], overlay_pipeline, sky: [0.1, 0.1, 0.1],
             output_srgb: output.is_srgb(),
@@ -1440,6 +1471,8 @@ impl SceneRenderer {
             pass.draw(0..3, 0..1);
             pass.set_bind_group(1, &ground.2, &[]);
             pass.set_pipeline(&self.ground_pipeline);
+            pass.draw(0..3, 0..1);
+            pass.set_pipeline(&self.ground_cut_pipeline);
             pass.draw(0..3, 0..1);
         }
         {
@@ -1967,6 +2000,7 @@ impl SceneRenderer {
         };
         // the clouds' shadows are the sun's: as strong as it is (a day's full, the moon's weak)
         let sun_strength = (l.sun.dot(Vec3::new(0.2126, 0.7152, 0.0722)) / 0.78).clamp(0.2, 1.0);
+        self.cutting = frame.ceiling.is_some_and(|c| c.amount > 0.0);
         let globals = Globals {
             view_proj: frame.view_proj.to_cols_array_2d(),
             light_view_proj: light_view_proj.to_cols_array_2d(),
@@ -2010,6 +2044,8 @@ impl SceneRenderer {
             wind_b: [clock.gusts.x, clock.gusts.y, clock.sway as f32, clock.flutter as f32],
             wind_c: [clock.ripple as f32, clock.lap as f32, 0.0, 0.0],
             see_through: frame.see_through.map_or([0.0; 4], |(p, r)| [p.x, p.y, p.z, r.max(0.0)]),
+            cut: frame.ceiling.map_or([0.0; 4], |c| [c.at.x, c.at.y, c.at.z, c.radius.max(0.0)]),
+            cut_b: frame.ceiling.map_or([0.0; 4], |c| [c.top, c.feet, c.amount.clamp(0.0, 1.0), c.tube.max(0.0)]),
             tone: [frame.radiance.exposure.max(0.0), frame.radiance.bloom.max(0.0), frame.radiance.filmic as u32 as f32, frame.radiance.threshold.max(0.0)],
             gi: gi_region.map_or([0.0; 4], |r| [frame.radiance.gi.max(0.0), 1.0 / r.width, r.width, r.spacing()]),
             gi_b: gi_region.map_or([0.0; 4], |r| [r.origin.x, r.origin.y, crate::gi::BOUNCE, crate::gi::SCREEN]),
@@ -2433,8 +2469,8 @@ impl SceneRenderer {
             self.grass.draw(&mut pass, false, &|k| &self.textures.get(k).unwrap_or(&self.textures[WHITE]).bind, &mut stats);
             self.blades.draw(&mut pass, false, &mut stats);
             // the ground last, its cliffs too: what stands on it hides most of it, and its
-            // shader is the costliest
-            pass.set_pipeline(&self.ground_pipeline);
+            // shader is the costliest (cut over a walker under it only when there is one)
+            pass.set_pipeline(if self.cutting { &self.ground_cut_pipeline } else { &self.ground_pipeline });
             for (k, w) in self.worlds.values().enumerate() {
                 pass.set_bind_group(0, &self.globals_bind, &[slot(k)]);
                 pass.set_bind_group(1, &w.bind, &[]);
@@ -2813,6 +2849,7 @@ mod tests {
             frost: false,
             wind: Wind { way: Vec2::new(1.0, 0.0), strength: 0.6, gusts: 0.5 },
             see_through: None,
+            ceiling: None,
             pushers: vec![],
             radiance: Radiance::default(),
         }

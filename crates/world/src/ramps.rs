@@ -105,7 +105,7 @@ mod tests {
     use super::*;
 
     fn ramp(rough: f64) -> Ramp {
-        Ramp { at: [4, 10], size: [3, 1], up: "n".into(), rough, seed: 7 }
+        Ramp { at: [4, 10], size: [3, 1], up: "n".into(), rough, seed: 7, floor: None }
     }
 
     #[test]
@@ -259,7 +259,7 @@ mod tests {
         let ideal = |p: Vec3| {
             let (cx, cz) = (p.x.floor() as i32, p.z.floor() as i32);
             let l = map.level_at(cx, cz)? as f32 * level_height;
-            Some(map.ramps.iter().find(|r| r.has(cx, cz)).map(|r| height(r, l, level_height, p.x, p.z)).unwrap_or(l))
+            Some(map.ramp_at(cx, cz).map(|r| height(r, l, level_height, p.x, p.z)).unwrap_or(l))
         };
         let mut out = vec![];
         for j in 0..h {
@@ -323,7 +323,7 @@ mod tests {
                 let up = ["n", "e", "s", "w"][next(4) as usize];
                 let long = 1 + next(3) as u16;
                 let size = if matches!(up, "n" | "s") { [long, 1] } else { [1, long] };
-                let r = Ramp { at: [x, z], size, up: up.into(), rough: [0.0, 0.5, 1.0][next(3) as usize], seed: next(1000) as u32 };
+                let r = Ramp { at: [x, z], size, up: up.into(), rough: [0.0, 0.5, 1.0][next(3) as usize], seed: next(1000) as u32, floor: None };
                 let ((dx, dz), cells) = (r.way(), r.cells());
                 let Some(top) = map.level_at(x, z).filter(|&l| l >= 1) else { continue };
                 let inside = |cx: i32, cz: i32| cx > 0 && cz > 0 && cx < n - 1 && cz < n - 1;
@@ -396,7 +396,7 @@ mod tests {
     /// where they meet, nothing between them; and the sky doesn't show through anywhere.
     #[test]
     fn a_cliff_s_face_onto_a_ramp_meets_the_next_face_without_a_slit() {
-        let map = ground(&["0000000", "0222100", "0222100", "0233100", "0011100", "0000000"], vec![Ramp { at: [4, 2], size: [1, 1], up: "w".into(), rough: 0.0, seed: 1 }]);
+        let map = ground(&["0000000", "0222100", "0222100", "0233100", "0011100", "0000000"], vec![Ramp { at: [4, 2], size: [1, 1], up: "w".into(), rough: 0.0, seed: 1, floor: None }]);
         let (_, cliffs, _) = crate::mesh::ground_region(&map, &content::Content::default(), 2.0, crate::mesh::whole(&map), &crate::mesh::Alone);
         // the faces' points on the line where they meet (x 4, z 2), from below the cliff's
         // top: all on it, none pushed off it by the rock's lumps
@@ -415,7 +415,7 @@ mod tests {
     /// side meet in it down onto the ramp; nothing open, no sky through.
     #[test]
     fn a_corner_over_a_ramp_is_not_cut_round() {
-        let map = ground(&["000000000", "000022100", "000022100", "000011100", "000000000", "000000000"], vec![Ramp { at: [5, 3], size: [1, 1], up: "n".into(), rough: 0.0, seed: 1 }]);
+        let map = ground(&["000000000", "000022100", "000022100", "000011100", "000000000", "000000000"], vec![Ramp { at: [5, 3], size: [1, 1], up: "n".into(), rough: 0.0, seed: 1, floor: None }]);
         let mut level_ground = map.clone();
         level_ground.ramps.clear();
         let (_, cliffs, _) = crate::mesh::ground_region(&map, &content::Content::default(), 2.0, crate::mesh::whole(&map), &crate::mesh::Alone);
@@ -439,7 +439,7 @@ mod tests {
                 map.level[z * 10 + x] = 1;
             }
         }
-        map.ramps.push(Ramp { at: [3, 3], size: [2, 1], up: "n".into(), rough: 0.5, seed: 3 });
+        map.ramps.push(Ramp { at: [3, 3], size: [2, 1], up: "n".into(), rough: 0.5, seed: 3, floor: None });
         map
     }
 
@@ -649,7 +649,7 @@ mod tests {
         for x in 3..5 {
             map.terrain[3 * 10 + x] = tall;
         }
-        map.ramps.push(Ramp { at: [3, 3], size: [2, 1], up: "n".into(), rough: 1.0, seed: 5 });
+        map.ramps.push(Ramp { at: [3, 3], size: [2, 1], up: "n".into(), rough: 1.0, seed: 5, floor: None });
         let ground = |m: &crate::WorldMap| crate::mesh::ground_region(m, &content, 2.0, crate::mesh::whole(m), &crate::mesh::Alone);
         let halfway = |tops: &crate::mesh::Mesh| tops.vertices.iter().filter(|v| v.uv[0] > 3.0 && v.uv[0] < 5.0 && v.uv[1] > 3.0 && v.uv[1] < 4.0 && (v.pos[2] - 3.5).abs() < 1e-5).map(|v| v.pos[1]).collect::<Vec<f32>>();
         let on_it = |grass: &crate::mesh::Mesh| grass.vertices.iter().filter(|v| v.pos[0] > 3.0 && v.pos[0] < 5.0 && v.pos[2] > 3.0 && v.pos[2] < 4.0).count();
@@ -741,5 +741,165 @@ mod tests {
         };
         let (a, b, whole) = (count([0, 0, 6, 10]), count([6, 0, 12, 10]), count(crate::mesh::whole(&map)));
         assert_eq!((a.0 + b.0, a.1 + b.1, a.2 + b.2), whole);
+    }
+
+    /// A mountain (level 6, x 2 to 11, z 2 to 7) on ground at 0, dug along z 4: a tunnel on 2
+    /// from x 3 to 7, a ramp dug at its east end (x 7) down to a tunnel on 1 from x 8 to 11
+    /// (higher at x 8, over the ramp's foot), and a ramp dug in the mouth at x 11 down to the
+    /// ground outside on 0.
+    fn dug_ramps() -> crate::WorldMap {
+        let mut m = crate::WorldMap::new("ramps", "Ramps", 14, 10, "grass");
+        for z in 2..8 {
+            for x in 2..12 {
+                m.level[z * 14 + x] = 6;
+            }
+        }
+        let v = |x: i32, from: content::Level, to: content::Level| content::Void { at: [x, 4], from, to };
+        m.voids = (3..8).map(|x| v(x, 2, 4)).chain([v(8, 1, 4)]).chain((9..12).map(|x| v(x, 1, 3))).collect();
+        m.normalize_voids();
+        m.ramps = vec![
+            Ramp { at: [7, 4], up: "w".into(), rough: 0.5, seed: 4, floor: Some(2), ..Default::default() },
+            Ramp { at: [11, 4], up: "w".into(), rough: 1.0, seed: 9, floor: Some(1), ..Default::default() },
+        ];
+        m
+    }
+
+    #[test]
+    fn a_ramp_dug_between_two_tunnels_and_out_of_a_mouth() {
+        let map = dug_ramps();
+        let floors = |x: i32, z: i32| map.ramp_floors(x, z);
+        for r in &map.ramps {
+            assert!(r.problems_on(&floors, -20).is_empty(), "{r:?}: {:?}", r.problems_on(&floors, -20));
+            assert_eq!(Ramp::rising_on(r.at, r.size, (1.0, 0.0), r.floor, &floors, -20).as_deref(), Ok("w"), "{r:?}");
+        }
+        // the floor's own ramp: the dug one on its floor, none on the top over it
+        assert_eq!(map.ramp_on(7, 4, 2), Some(&map.ramps[0]));
+        assert!(map.ramp_on(7, 4, 6).is_none() && map.ramp_at(7, 4).is_none() && map.ramp_on(6, 4, 2).is_none());
+        // walked from the upper tunnel down the ramp, along the lower one, down out of the mouth
+        let blocked = vec![false; 140];
+        let mut floor = 2;
+        let mut floors_walked = vec![];
+        for x in 5..12 {
+            floor = map.step_on(&blocked, (x, 4), floor, (x + 1, 4)).unwrap_or_else(|| panic!("from {x}, 4 on {floor}"));
+            floors_walked.push(floor);
+        }
+        assert_eq!(floors_walked, [2, 2, 1, 1, 1, 1, 0]);
+        // and back up
+        for x in (6..13).rev() {
+            floor = map.step_on(&blocked, (x, 4), floor, (x - 1, 4)).unwrap_or_else(|| panic!("from {x}, 4 on {floor}"));
+        }
+        assert_eq!(floor, 2);
+        // its ground: a level down at its foot, its floor's level at its top; the top over it
+        // as it was
+        assert!((map.ground_y(8.0 - 1e-4, 4.5, 2, 2.0) - 2.0).abs() < 1e-2 && (map.ground_y(7.0 + 1e-4, 4.5, 2, 2.0) - 4.0).abs() < 1e-2);
+        assert_eq!(map.ground_y(7.5, 4.5, 6, 2.0), 12.0);
+        assert_eq!(map.edge_level(7, 4, (1, 0)), Some(6.0));
+        // no crack anywhere, no sky through
+        for level_height in [1.0, 2.0] {
+            let open = open_seams(&map, level_height);
+            assert!(open.is_empty(), "level height {level_height}: open at {:?}", &open[..open.len().min(6)]);
+            for d in views(8) {
+                let sky = sky_through(&map, level_height, d, 0.03);
+                assert!(sky.is_empty(), "level height {level_height}: the sky through along {d} at {:?}", &sky[..sky.len().min(4)]);
+            }
+        }
+        // the ramp's ground laid on the void's floor, flush with both floors
+        let (_, cliffs, _) = crate::mesh::ground_region(&map, &content::Content::default(), 2.0, crate::mesh::whole(&map), &crate::mesh::Alone);
+        let slope: Vec<[f32; 3]> = cliffs.vertices.iter().filter(|v| v.uv == [7.5, 4.5] && v.normal[1] > 0.3).map(|v| v.pos).collect();
+        assert_eq!(slope.len(), 49);
+        assert!(slope.iter().filter(|p| p[0] == 8.0).all(|p| (p[1] - 2.0).abs() < 1e-4) && slope.iter().filter(|p| p[0] == 7.0).all(|p| (p[1] - 4.0).abs() < 1e-4));
+    }
+
+    #[test]
+    fn a_dug_ramp_needs_a_floor_under_it_and_one_past_its_foot() {
+        let map = dug_ramps();
+        let problems = |m: &crate::WorldMap, r: &Ramp| r.problems_on(&|x, z| m.ramp_floors(x, z), -20);
+        let at = |x: i32, floor: content::Level| Ramp { at: [x, 4], up: "w".into(), floor: Some(floor), ..Default::default() };
+        // past its foot, the tunnel's own floor on 2: rock a level down
+        assert!(problems(&map, &at(4, 2))[0].contains("past its foot is rock at 5, 4"), "{:?}", problems(&map, &at(4, 2)));
+        // no floor dug on 1 there; nor in the rock beside the tunnel
+        assert!(problems(&map, &at(7, 1))[0].contains("no dug floor on level 1 at 7, 4"));
+        assert!(problems(&map, &Ramp { at: [7, 3], ..at(7, 2) })[0].contains("no dug floor"));
+        // the Abyss past the mouth; the world's floor
+        let mut abyss = map.clone();
+        let i = abyss.index(12, 4).unwrap();
+        abyss.level[i] = content::ABYSS;
+        assert!(problems(&abyss, &abyss.ramps[1].clone())[0].contains("past its foot is the Abyss"));
+        assert!(map.ramps[1].problems_on(&|x, z| map.ramp_floors(x, z), 1)[0].contains("nothing below it"));
+        // a crawl hole: no room to walk
+        let mut low = map.clone();
+        low.voids.retain(|v| v.at != [7, 4]);
+        low.voids.push(content::Void { at: [7, 4], from: 2, to: 3 });
+        low.normalize_voids();
+        assert!(problems(&low, &low.ramps[0].clone())[0].contains("no room to walk above it"));
+        // the editor's way: why not, in the same words
+        let why = Ramp::rising_on([4, 4], [1, 1], (1.0, 0.0), Some(2), &|x, z| map.ramp_floors(x, z), -20).unwrap_err();
+        assert!(why.contains("rock"), "{why}");
+        // on the top, never over a hollow a slab under it (its ground would cut its roof)
+        let mut roofed = hill();
+        roofed.voids.push(content::Void { at: [3, 3], from: -2, to: 0 });
+        roofed.normalize_voids();
+        let r = roofed.ramps[0].clone();
+        assert!(problems(&roofed, &r)[0].contains("cut through its roof"), "{:?}", problems(&roofed, &r));
+        assert!(Ramp::rising_on(r.at, r.size, (0.0, 1.0), None, &|x, z| roofed.ramp_floors(x, z), -20).unwrap_err().contains("roof"));
+        roofed.voids = vec![content::Void { at: [3, 3], from: -3, to: -1 }];
+        assert!(problems(&roofed, &r).is_empty());
+        // its foot past the map's edge: a tunnel dug to the west edge, a ramp at its end
+        let mut edge = crate::WorldMap::new("edge", "Edge", 4, 1, "grass");
+        edge.level = vec![6; 4];
+        edge.voids = (0..4).map(|x| content::Void { at: [x, 0], from: 1, to: 4 }).collect();
+        let r = Ramp { at: [0, 0], up: "e".into(), floor: Some(1), ..Default::default() };
+        assert!(problems(&edge, &r)[0].contains("past the map's edge"), "{:?}", problems(&edge, &r));
+    }
+
+    #[test]
+    fn every_dug_floor_is_reached_on_foot_through_mouths_and_dug_ramps_or_listed() {
+        let map = dug_ramps();
+        let blocked = vec![false; 140];
+        assert_eq!(map.unreached_floors(&blocked), [], "in by the mouth's ramp, up the tunnels' one");
+        // without the ramp between the tunnels, the upper one is shut in
+        let mut shut = map.clone();
+        shut.ramps.remove(0);
+        assert_eq!(shut.unreached_floors(&blocked), (3..8).map(|x| (x, 4, 2)).collect::<Vec<_>>());
+        // without the mouth's, nothing dug is reached (the ground outside is a level down)
+        let mut sealed = map.clone();
+        sealed.ramps.remove(1);
+        assert_eq!(sealed.unreached_floors(&blocked).len(), 9);
+        // a cavern dug in the rock with no way in, under a top one walks on; a crawl hole is
+        // never listed (nobody walks it)
+        let mut cavern = map.clone();
+        cavern.voids.extend([(4, 6), (5, 6)].map(|(x, z)| content::Void { at: [x, z], from: 1, to: 4 }));
+        cavern.voids.push(content::Void { at: [9, 6], from: 2, to: 3 });
+        cavern.normalize_voids();
+        assert_eq!(cavern.unreached_floors(&blocked), [(4, 6, 1), (5, 6, 1)]);
+        // the mountain dug with no ramp: the tunnel at 1 in from the west, its cavern and the
+        // void below 0 under the mouth reached; the hollows shut in the rock listed
+        let m = dug_mountain();
+        let unreached = m.unreached_floors(&vec![false; 120]);
+        assert!(!unreached.iter().any(|&(x, z, _)| z == 4 && (3..9).contains(&x)), "the tunnel: {unreached:?}");
+        assert!(unreached.contains(&(4, 3, 2)), "the upper void of two in one column: {unreached:?}");
+    }
+
+    /// The game's maps (`BF_MAPS_ROOT`: another tree's): every dug floor one can walk on is
+    /// reached on foot from the ground under the sky.
+    #[test]
+    fn the_games_maps_have_no_dug_floor_out_of_reach() {
+        use std::path::{Path, PathBuf};
+        let root = std::env::var_os("BF_MAPS_ROOT").map(PathBuf::from).unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."));
+        let content = content::disk::load(&root);
+        let mut seen = 0;
+        for entry in std::fs::read_dir(root.join("content/data/maps")).unwrap().flatten() {
+            let path = entry.path();
+            if path.extension().is_none_or(|e| e != "json") {
+                continue;
+            }
+            let m: content::Map = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            let chunks = if m.chunked() { content::disk::read_chunks(&root, content::Space::Content, &m).unwrap() } else { vec![] };
+            let w = crate::WorldMap::from_chunks(&m, &chunks);
+            let unreached = w.unreached_floors(&w.blocked(&content));
+            assert!(unreached.is_empty(), "{}: dug floors no one reaches on foot at {:?}", m.id, &unreached[..unreached.len().min(8)]);
+            seen += 1;
+        }
+        assert!(seen > 0, "no map read");
     }
 }

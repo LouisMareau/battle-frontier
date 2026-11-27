@@ -6,7 +6,7 @@
 //! Place tool lays it along the ramp under the pointer, Select drags it from one to another,
 //! and it goes with its ramp.
 
-use content::{Placed, Prop, Ramp};
+use content::{Level, Placed, Prop, Ramp};
 use egui::RichText;
 use glam::Vec3;
 use render::scene::{Shape, ShapeKind};
@@ -20,6 +20,11 @@ pub(super) struct RampTool {
     pub on: bool,
     /// a drag's first cell, and the last it was over
     pub drag: Option<((i32, i32), (i32, i32))>,
+    /// the floor a drag goes along: none, the cells' top; else a floor dug under it
+    pub drag_floor: Option<Level>,
+    /// the floor dug under the ground the pointer is on, if it's on one (`dug_under`): the
+    /// cell and the floor; else the pointer is on the top of the cell it's over
+    pub dug: Option<((i32, i32), Level)>,
     /// the ramp picked (its index in the map's)
     pub selected: Option<usize>,
 }
@@ -47,16 +52,18 @@ impl MapEditor {
     pub(super) fn ramp_panel(&mut self, ui: &mut egui::Ui) {
         section(ui, "Ramps");
         hint(ui, "Drag along the top of a step in the ground (the cells a level up, where it steps down one level; never two): they become a ramp down to the ground below, one cell deep. A click makes one of a cell, down the side you look at where it could go two ways. Click a ramp to pick it; Delete takes it away.");
+        hint(ui, "Under ground: on a tunnel's or a cavern's floor (the floor under the pointer, or the working level's where it's dug under the cell), a ramp goes down a level to the floor dug past its foot, or out of a mouth onto the ground a level down.");
         let Some(i) = self.ramp.selected.filter(|&i| i < self.map.ramps.len()) else {
             let n = self.map.ramps.len();
             hint(ui, &format!("{n} ramp{} on this map.", if n == 1 { "" } else { "s" }));
             return;
         };
         let r = self.map.ramps[i].clone();
-        let top = self.map.level_at(r.at[0], r.at[1]).unwrap_or(0);
+        let top = self.ramp_level(&r);
         section(ui, "This ramp");
         ui.label(RichText::new(format!("{} cell{} long", r.length(), if r.length() == 1 { "" } else { "s" })).strong());
-        hint(ui, &format!("Down from level {top} to {}, its foot to the {}", top.saturating_sub(1), foot_name(&r.up)));
+        let dug = if r.floor.is_some() { " (dug, under ground)" } else { "" };
+        hint(ui, &format!("Down from level {top} to {}{dug}, its foot to the {}", top.saturating_sub(1), foot_name(&r.up)));
         let mut rough = r.rough;
         let s = ui.add(egui::Slider::new(&mut rough, 0.0..=1.0).text("uneven")).on_hover_text("How bumpy its ground is, and how its slope changes along it: 0, smooth and even");
         mark("uiRampRough", &s);
@@ -87,30 +94,35 @@ impl MapEditor {
     /// The pointer on the map while the Ground tool makes ramps: a press on a ramp picks it,
     /// elsewhere starts a drag; letting go makes the ramp the drag went along.
     pub(super) fn ramp_input(&mut self, hovered: bool, pressed: bool, released: bool) {
+        // the layer under the pointer: a floor dug under the ground, else the top
+        let hit = self.ramp.dug.map(|(c, f)| (c, Some(f))).or(self.ground_hit.map(|c| (c, None)));
         if pressed && hovered {
-            if let Some((x, z)) = self.ground_hit {
-                match self.map.ramps.iter().position(|r| r.has(x, z)) {
+            if let Some(((x, z), floor)) = hit {
+                match self.map.ramps.iter().position(|r| r.floor == floor && r.has(x, z)) {
                     Some(i) => {
                         self.ramp.selected = Some(i);
                         self.ramp.drag = None;
                     }
                     None if self.map.inside(x, z) => {
                         self.ramp.drag = Some(((x, z), (x, z)));
+                        self.ramp.drag_floor = floor;
                         self.ramp.selected = None;
                     }
                     None => {}
                 }
             }
         }
-        if let (Some((a, _)), Some(c)) = (self.ramp.drag, self.ground_hit.filter(|c| self.map.inside(c.0, c.1))) {
+        // (along the floor it began on)
+        if let (Some((a, _)), Some((c, _))) = (self.ramp.drag, hit.filter(|(c, f)| self.map.inside(c.0, c.1) && *f == self.ramp.drag_floor)) {
             self.ramp.drag = Some((a, c));
         }
         if released {
             if let Some((a, b)) = self.ramp.drag.take() {
-                match self.make_ramp(a, b) {
+                match self.make_ramp_on(a, b, self.ramp.drag_floor) {
                     Ok(i) => {
                         let r = &self.map.ramps[i];
-                        self.status = format!("A ramp {} cell{} long, its foot to the {}", r.length(), if r.length() == 1 { "" } else { "s" }, foot_name(&r.up));
+                        let dug = r.floor.map(|f| format!(" dug on level {f}")).unwrap_or_default();
+                        self.status = format!("A ramp{dug} {} cell{} long, its foot to the {}", r.length(), if r.length() == 1 { "" } else { "s" }, foot_name(&r.up));
                         self.ramp.selected = Some(i);
                     }
                     Err(why) => self.status = why,
@@ -123,7 +135,16 @@ impl MapEditor {
     /// top of a step, down to the side that steps down a level (the side the camera looks from,
     /// where two do); a row that runs on past the step's top (cells lower than the rest at its
     /// ends) is cut back to it. Why not, if it can't be there.
+    #[cfg(test)]
     pub(super) fn make_ramp(&mut self, a: (i32, i32), b: (i32, i32)) -> Result<usize, String> {
+        self.make_ramp_on(a, b, None)
+    }
+
+    /// `make_ramp` on a floor: none, the cells' top; else a floor dug under it (a tunnel's, a
+    /// cavern's), the ramp going down a level to the floor dug past its foot or the ground
+    /// outside a mouth; a row that runs on past the floor dug (into rock at its ends) is cut
+    /// back to it.
+    pub(super) fn make_ramp_on(&mut self, a: (i32, i32), b: (i32, i32), floor: Option<Level>) -> Result<usize, String> {
         let (mut x0, mut x1) = (a.0.min(b.0), a.0.max(b.0));
         let (mut z0, mut z1) = (a.1.min(b.1), a.1.max(b.1));
         if x1 > x0 && z1 > z0 {
@@ -131,8 +152,15 @@ impl MapEditor {
         }
         let map = &self.map;
         let level = |x: i32, z: i32| map.level_at(x, z);
-        let top = (z0..=z1).flat_map(|z| (x0..=x1).map(move |x| (x, z))).filter_map(|(x, z)| level(x, z)).max().ok_or("The ramp goes off the map")?;
-        let low = |x: i32, z: i32| level(x, z).is_some_and(|l| l < top);
+        let floors = |x: i32, z: i32| map.ramp_floors(x, z);
+        let top = match floor {
+            Some(f) => f,
+            None => (z0..=z1).flat_map(|z| (x0..=x1).map(move |x| (x, z))).filter_map(|(x, z)| level(x, z)).max().ok_or("The ramp goes off the map")?,
+        };
+        let low = |x: i32, z: i32| match floor {
+            Some(f) => !map.voids_at(x, z).iter().any(|v| v.from == f),
+            None => level(x, z).is_some_and(|l| l < top),
+        };
         while x0 < x1 && low(x0, z0) {
             x0 += 1;
         }
@@ -147,13 +175,13 @@ impl MapEditor {
         }
         let (at, size) = ([x0, z0], [(x1 - x0 + 1) as u16, (z1 - z0 + 1) as u16]);
         let yaw = self.cam.yaw.to_radians();
-        let up = Ramp::rising(at, size, (yaw.sin(), yaw.cos()), &level, self.min_level)?;
-        let r = Ramp { at, size, up, seed: seed_of(at, size), ..Default::default() };
+        let up = Ramp::rising_on(at, size, (yaw.sin(), yaw.cos()), floor, &floors, self.min_level)?;
+        let r = Ramp { at, size, up, seed: seed_of(at, size), floor, ..Default::default() };
         for (x, z) in r.cells() {
-            if map.buildings.iter().any(|b| b.covers((x, z))) {
+            if floor.is_none() && map.buildings.iter().any(|b| b.covers((x, z))) {
                 return Err("No ramp there: a building stands on it".into());
             }
-            if map.ramp_at(x, z).is_some() {
+            if map.ramps.iter().any(|o| o.floor == floor && o.has(x, z)) {
                 return Err("No ramp there: there's one already".into());
             }
             if map.terrain_at(x, z).and_then(|t| self.content.terrains.get(t)).is_some_and(|t| t.walk == "water") {
@@ -164,6 +192,30 @@ impl MapEditor {
         self.map.ramps.push(r);
         self.ramp_changed();
         Ok(self.map.ramps.len() - 1)
+    }
+
+    /// The level a ramp's cells are on (its top): the floor it's dug on, else their top.
+    pub(super) fn ramp_level(&self, r: &Ramp) -> Level {
+        r.floor.or_else(|| self.map.level_at(r.at[0], r.at[1])).unwrap_or(0)
+    }
+
+    /// The floor dug under the ground the pointer is on, if it's on one: a hollow's floor the
+    /// ray meets (`dig::pick`: seen through a mouth or a cut), else the working level's where
+    /// the ray crosses it in a cell dug on it (a tunnel under a hill, reached through its
+    /// roof). None on a map with nothing dug.
+    pub(super) fn dug_under(&self, origin: Vec3, dir: Vec3) -> Option<((i32, i32), Level)> {
+        if self.map.voids.is_empty() {
+            return None;
+        }
+        let dug_on = |x: i32, z: i32, f: Level| self.map.voids_at(x, z).iter().any(|v| v.from == f);
+        if let Some((x, z, s)) = super::dig::pick(&self.map, self.level_height, origin, dir) {
+            if dug_on(x, z, s + 1) {
+                return Some(((x, z), s + 1));
+            }
+        }
+        let p = Self::plane(origin, dir, self.level as f32 * self.level_height)?;
+        let (x, z) = (p.x.floor() as i32, p.z.floor() as i32);
+        dug_on(x, z, self.level).then_some(((x, z), self.level))
     }
 
     /// Takes a ramp away: a cliff again (what lay along it goes with it).
@@ -203,7 +255,8 @@ impl MapEditor {
     /// next to the cell it's on (at its foot, past its top or its ends).
     pub(super) fn ramp_under_pointer(&self) -> Option<usize> {
         let (x, z) = self.ground_hit?;
-        let on = |x: i32, z: i32| self.map.ramps.iter().position(|r| r.has(x, z));
+        // (on the tops: nothing lies along a ramp dug under ground)
+        let on = |x: i32, z: i32| self.map.ramps.iter().position(|r| r.floor.is_none() && r.has(x, z));
         on(x, z).or_else(|| [(0, 1), (0, -1), (1, 0), (-1, 0)].into_iter().find_map(|(dx, dz)| on(x + dx, z + dz)))
     }
 
@@ -333,33 +386,39 @@ impl MapEditor {
     /// others faintly.
     pub(super) fn ramp_shapes(&self, shapes: &mut Vec<Shape>) {
         let lh = self.level_height;
-        // a cell's mark, over the highest of its corners
-        let cell = |x: i32, z: i32, color: [f32; 4]| {
-            let level = self.map.level_at(x, z).unwrap_or(0);
+        // a cell's mark on a floor of it (none: its top), over the highest of its corners
+        let cell = |x: i32, z: i32, floor: Option<Level>, color: [f32; 4]| {
+            let level = floor.or_else(|| self.map.level_at(x, z)).unwrap_or(0);
             let top = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)].iter().map(|&(u, v)| self.map.ground_y(x as f32 + u, z as f32 + v, level, lh)).fold(f32::MIN, f32::max);
             Shape { kind: ShapeKind::Rect { width: 0.94, depth: 0.94 }, center: Vec3::new(x as f32 + 0.5, top + 0.04, z as f32 + 0.5), color, additive: false }
         };
         if let Some((a, b)) = self.ramp.drag {
             for z in a.1.min(b.1)..=a.1.max(b.1) {
                 for x in a.0.min(b.0)..=a.0.max(b.0) {
-                    shapes.push(cell(x, z, [1.0, 1.0, 1.0, 0.35]));
+                    shapes.push(cell(x, z, self.ramp.drag_floor, [1.0, 1.0, 1.0, 0.35]));
                 }
             }
+        } else if let Some(((x, z), f)) = self.ramp.dug {
+            // the floor dug under the pointer, where a ramp would go
+            shapes.push(cell(x, z, Some(f), [1.0, 1.0, 1.0, 0.25]));
         }
         for (i, r) in self.map.ramps.iter().enumerate() {
             let color = if Some(i) == self.ramp.selected { [0.45, 0.8, 1.0, 0.42] } else { [0.45, 0.8, 1.0, 0.12] };
             for (x, z) in r.cells() {
-                shapes.push(cell(x, z, color));
+                shapes.push(cell(x, z, r.floor, color));
             }
         }
     }
 
     /// The ramps' marks for the checks: how many; the one picked (x, z; length; way up; how
-    /// uneven).
+    /// uneven; and the floor it's dug on, when it is).
     pub(super) fn ramp_hooks(&mut self) {
         crate::platform::set_hook("ramps", &self.map.ramps.len().to_string());
         crate::platform::set_hook("groundmode", if self.ramp.on { "ramps" } else if self.floorer.on { "floors" } else if self.jump.on { "jumps" } else { "paint" });
-        let picked = self.ramp.selected.and_then(|i| self.map.ramps.get(i)).map(|r| format!("{},{};{};{};{:.2}", r.at[0], r.at[1], r.length(), r.up, r.rough));
+        let picked = self.ramp.selected.and_then(|i| self.map.ramps.get(i)).map(|r| {
+            let dug = r.floor.map(|f| format!(";{f}")).unwrap_or_default();
+            format!("{},{};{};{};{:.2}{dug}", r.at[0], r.at[1], r.length(), r.up, r.rough)
+        });
         crate::platform::set_hook("ramp", &picked.unwrap_or_default());
         // what lies along ramps: the prop, the ramp's corner, how many copies laid on it;
         // looked for again only when the props or the ramps changed (`sync`), among the props
@@ -570,5 +629,61 @@ mod tests {
         ed.paint_ground((12, 7));
         assert_eq!(ed.map.props.iter().map(|p| p.prop.as_str()).collect::<Vec<_>>(), ["slide"]);
         assert!(ed.status.contains("with what lay along it"), "{}", ed.status);
+    }
+
+    /// The plateau's editor with a hill on it (level 6, x 2 to 11, z 9 to 14, south of the
+    /// plateau, on the lowland at 0) dug along z 11: a tunnel on 2 (x 3 to 7), one on 1 (x 8 to
+    /// 11, higher at x 8), its mouth east onto the lowland.
+    fn dug() -> MapEditor {
+        let mut ed = editor();
+        for z in 9..15 {
+            for x in 2..12 {
+                ed.map.level[z * 24 + x] = 6;
+            }
+        }
+        let v = |x: i32, from: Level, to: Level| content::Void { at: [x, 11], from, to };
+        ed.map.voids = (3..8).map(|x| v(x, 2, 4)).chain([v(8, 1, 4)]).chain((9..12).map(|x| v(x, 1, 3))).collect();
+        ed.map.normalize_voids();
+        ed
+    }
+
+    #[test]
+    fn a_ramp_dug_under_ground_from_one_tunnel_down_to_the_next_and_out_of_the_mouth() {
+        let mut ed = dug();
+        // pressed and let go on the tunnel's floor under the pointer: a ramp on it, its foot
+        // east on the tunnel a level down
+        ed.ramp.dug = Some(((7, 11), 2));
+        ed.ramp_input(true, true, false);
+        ed.ramp_input(true, false, true);
+        assert_eq!(ed.map.ramps.len(), 1, "{}", ed.status);
+        let r = ed.map.ramps[0].clone();
+        assert_eq!((r.at, r.size, r.up.as_str(), r.floor), ([7, 11], [1, 1], "w", Some(2)));
+        assert_eq!(ed.status, "A ramp dug on level 2 1 cell long, its foot to the east");
+        // out of the mouth onto the lowland; none past the tunnel's end into rock, none where
+        // nothing's dug
+        let i = ed.make_ramp_on((11, 11), (11, 11), Some(1)).unwrap();
+        assert_eq!((ed.map.ramps[i].up.as_str(), ed.map.ramps[i].floor), ("w", Some(1)));
+        assert!(ed.make_ramp_on((4, 11), (4, 11), Some(2)).unwrap_err().contains("past its foot is rock"));
+        assert!(ed.make_ramp_on((5, 10), (5, 10), Some(2)).unwrap_err().contains("no dug floor"));
+        assert!(ed.make_ramp_on((7, 11), (7, 11), Some(2)).unwrap_err().contains("one already"));
+        // the top over it is its own: no ramp there (it doesn't step down), and the dug one
+        // doesn't count; the map is valid
+        assert!(ed.make_ramp((7, 11), (7, 11)).unwrap_err().contains("don't step down"));
+        let floors = |x: i32, z: i32| ed.map.ramp_floors(x, z);
+        assert!(ed.map.ramps.iter().all(|r| r.problems_on(&floors, ed.min_level).is_empty()));
+        // picked by a press on its floor, not on the top over it
+        ed.ramp.dug = None;
+        ed.ground_hit = Some((7, 11));
+        ed.ramp_input(true, true, false);
+        assert_eq!(ed.ramp.selected, None);
+        ed.ramp.drag = None;
+        ed.ramp.dug = Some(((7, 11), 2));
+        ed.ramp_input(true, true, false);
+        assert_eq!(ed.ramp.selected, Some(0));
+        // one undo step each
+        ed.undo();
+        assert_eq!(ed.map.ramps.len(), 1);
+        ed.undo();
+        assert!(ed.map.ramps.is_empty());
     }
 }

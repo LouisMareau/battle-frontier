@@ -510,19 +510,28 @@ impl WorldMap {
         glam::Vec3::new(x, self.ground_y(x, z, p.level, level_height), z)
     }
 
-    /// The ramp a cell is on, if it's on one.
+    /// The ramp a cell's top is on, if it's on one (not one dug under it: `ramp_on`).
     pub fn ramp_at(&self, x: i32, z: i32) -> Option<&Ramp> {
-        self.ramps.iter().find(|r| r.has(x, z))
+        self.ramps.iter().find(|r| r.floor.is_none() && r.has(x, z))
     }
 
-    /// The ground's height at a point (in cells) of a cell on `level`: the level's, or where a
-    /// ramp goes down from that level, the ramp's there.
+    /// The ramp on floor `floor` of a cell (`footings`), if there's one: the top's ramp when
+    /// that's its top, else one dug on that floor (`Ramp::floor`).
+    pub fn ramp_on(&self, x: i32, z: i32, floor: Level) -> Option<&Ramp> {
+        if self.level_at(x, z) == Some(floor) {
+            return self.ramp_at(x, z);
+        }
+        self.ramps.iter().find(|r| r.floor == Some(floor) && r.has(x, z))
+    }
+
+    /// The ground's height at a point (in cells) of a cell on `level` (its top, or a floor dug
+    /// under it): the level's, or where a ramp goes down from that level, the ramp's there.
     pub fn ground_y(&self, px: f32, pz: f32, level: Level, level_height: f32) -> f32 {
         let (x, z) = (px.floor() as i32, pz.floor() as i32);
         let base = level as f32 * level_height;
-        match self.ramp_at(x, z) {
-            Some(r) if self.level_at(x, z) == Some(level) => ramps::height(r, base, level_height, px, pz),
-            _ => base,
+        match self.ramp_on(x, z, level) {
+            Some(r) => ramps::height(r, base, level_height, px, pz),
+            None => base,
         }
     }
 
@@ -608,6 +617,12 @@ impl WorldMap {
         voids.iter().map(|v| Footing { level: v.from, room: Some(v.to.saturating_sub(v.from)) }).chain(top.map(|level| Footing { level, room: None }))
     }
 
+    /// A cell's floors as ramps see them (`content::Floors`: its voids' and its top), for
+    /// `Ramp::problems_on` and `Ramp::rising_on`; None off the map.
+    pub fn ramp_floors(&self, x: i32, z: i32) -> content::Floors {
+        self.level_at(x, z).map(|top| content::floors_of(top, self.voids_at(x, z)))
+    }
+
     /// Puts the voids back in shape after they were edited by hand or read from a file:
     /// sorted (`Void::key`), the ones of a cell that touch or overlap made one, none off the
     /// map, on the Abyss or empty; and a void reaching its cell's top is no void but lower
@@ -670,7 +685,8 @@ impl WorldMap {
         if self.terrain_at(x, z).and_then(|t| content.terrains.get(t)).is_some_and(|t| t.walk == "water") {
             return Err(NoDig::Water);
         }
-        if self.ramp_at(x, z).is_some() {
+        // (any ramp: one dug under the top would lose its roof, or its floor)
+        if self.ramps.iter().any(|r| r.has(x, z)) {
             return Err(NoDig::Ramp);
         }
         if self.buildings.iter().any(|b| b.covers((x, z))) {
@@ -729,14 +745,20 @@ impl WorldMap {
     }
 
     /// How high floor `floor` of a cell is halfway along its side towards (dx, dz), in levels:
-    /// a void's floor is flat, the top is `edge_level`'s. None if the cell has no such floor.
-    pub fn edge_level_on(&self, x: i32, z: i32, d: (i32, i32), floor: Level) -> Option<f32> {
+    /// a void's floor is flat, or a ramp dug on it its (smooth) height there, a level down at
+    /// its foot; the top is `edge_level`'s. None if the cell has no such floor.
+    pub fn edge_level_on(&self, x: i32, z: i32, (dx, dz): (i32, i32), floor: Level) -> Option<f32> {
         let top = self.ground_at(x, z)?;
         if top == floor {
-            self.edge_level(x, z, d)
-        } else {
-            self.voids_at(x, z).iter().any(|v| v.from == floor).then_some(floor as f32)
+            return self.edge_level(x, z, (dx, dz));
         }
+        if !self.voids_at(x, z).iter().any(|v| v.from == floor) {
+            return None;
+        }
+        Some(match self.ramp_on(x, z, floor) {
+            Some(r) => floor as f32 - 1.0 + ramps::profile(r.along(x as f64 + 0.5 + dx as f64 * 0.5, z as f64 + 0.5 + dz as f64 * 0.5).0 as f32),
+            None => floor as f32,
+        })
     }
 
     /// The floor a step from floor `floor` of a cell onto the next lands on, if the player can
@@ -757,6 +779,43 @@ impl WorldMap {
                 level_with && (f.room.is_some() || (!blocked[b] && !self.wall_between(from, to, floor)))
             })
             .map(|f| f.level)
+    }
+
+    /// The dug floors one can walk on but never reach on foot from the ground under the sky,
+    /// as (x, z, floor), in the map's order: a sealed cavern, a tunnel with no mouth, one a
+    /// ramp's missing from. Walked from every top not `blocked`, through `step_on` only.
+    pub fn unreached_floors(&self, blocked: &[bool]) -> Vec<(i32, i32, Level)> {
+        let mut seen: std::collections::HashSet<(i32, i32, Level)> = std::collections::HashSet::new();
+        let mut queue = std::collections::VecDeque::new();
+        for z in 0..self.height as i32 {
+            for x in 0..self.width as i32 {
+                if let (Some(top), Some(i)) = (self.ground_at(x, z), self.index(x, z)) {
+                    if !blocked[i] && seen.insert((x, z, top)) {
+                        queue.push_back((x, z, top));
+                    }
+                }
+            }
+        }
+        while let Some((x, z, floor)) = queue.pop_front() {
+            for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                if let Some(f) = self.step_on(blocked, (x, z), floor, (x + dx, z + dz)) {
+                    if seen.insert((x + dx, z + dz, f)) {
+                        queue.push_back((x + dx, z + dz, f));
+                    }
+                }
+            }
+        }
+        let mut out = vec![];
+        for z in 0..self.height as i32 {
+            for x in 0..self.width as i32 {
+                for f in self.footings(x, z).filter(|f| f.room.is_some() && f.walkable()) {
+                    if !seen.contains(&(x, z, f.level)) {
+                        out.push((x, z, f.level));
+                    }
+                }
+            }
+        }
+        out
     }
 }
 

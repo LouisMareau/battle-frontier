@@ -891,9 +891,19 @@ impl Content {
         let index = |x: i32, z: i32| (x >= 0 && z >= 0 && x < w && z < h).then(|| (z * w + x) as usize);
         let level = |x: i32, z: i32| index(x, z).and_then(|i| cells.level.get(i).copied());
         let water = |i: usize| cells.terrain.get(i).and_then(|&t| cells.terrains.get(t as usize)).and_then(|id| self.terrains.get(id)).map(|t| t.walk == "water").unwrap_or(false);
+        // each cell's floors: its voids' (sorted by cell, then floor) and its top
+        let mut dug: HashMap<(i32, i32), Vec<Void>> = HashMap::new();
+        for v in &cells.voids {
+            dug.entry((v.at[0], v.at[1])).or_default().push(*v);
+        }
+        let floors = |x: i32, z: i32| level(x, z).map(|top| floors_of(top, dug.get(&(x, z)).map(|v| &v[..]).unwrap_or(&[])));
         let mut out = vec![];
         for r in &m.ramps {
-            out.extend(r.problems(&level, world.min_level).into_iter().map(|p| format!("{at}: {p}")));
+            out.extend(r.problems_on(&floors, world.min_level).into_iter().map(|p| format!("{at}: {p}")));
+            if r.floor.is_some() {
+                // (under ground: no water, nothing lies along it)
+                continue;
+            }
             if r.cells().into_iter().filter_map(|(x, z)| index(x, z)).any(water) {
                 out.push(format!("{at}: the ramp at {}, {} is on water", r.at[0], r.at[1]));
             }
@@ -1160,9 +1170,17 @@ impl Content {
                 out.push(format!("{at}: flooring at {x}, {z}: \"{}\" isn't a flooring (a prop of category \"floor\")", t.tile));
             }
         }
-        // the ramps: none over another or a building (on their cells: `check_ramps`)
+        // the ramps: none over another or a building (on their cells: `check_ramps`); one dug
+        // under ground over none on its floor (a cell's top and its dug floors are apart)
+        let mut dug_ramps: BTreeMap<(i32, i32, Level), String> = BTreeMap::new();
         for r in &m.ramps {
             let name = format!("the ramp at {}, {}", r.at[0], r.at[1]);
+            if let Some(f) = r.floor {
+                if let Some((x, z, other)) = r.cells().into_iter().find_map(|(x, z)| dug_ramps.insert((x, z, f), name.clone()).map(|o| (x, z, o))) {
+                    out.push(format!("{at}: {name} and {other} both cover {x}, {z} on level {f}"));
+                }
+                continue;
+            }
             for (x, z) in r.cells() {
                 if let Some(other) = taken.insert((x, z), name.clone()) {
                     let other = if other.starts_with("the ramp") { other } else { format!("building \"{other}\"") };
@@ -1174,7 +1192,7 @@ impl Content {
         // what lies along ramps: on one, one to a ramp (on its level: `check_ramps`)
         let mut along: BTreeMap<usize, &str> = BTreeMap::new();
         for p in m.props.iter().filter(|p| self.props.get(&p.prop).is_some_and(|q| q.ramp.is_some())) {
-            match m.ramps.iter().position(|r| r.has(p.at[0].floor() as i32, p.at[1].floor() as i32)) {
+            match m.ramps.iter().position(|r| r.floor.is_none() && r.has(p.at[0].floor() as i32, p.at[1].floor() as i32)) {
                 None => out.push(format!("{at}: \"{}\" at {}, {} lies along ramps, but there's no ramp there", p.prop, p.at[0], p.at[1])),
                 Some(i) => {
                     if let Some(other) = along.insert(i, &p.prop) {
@@ -1197,7 +1215,7 @@ impl Content {
             for c in [j.from, j.to] {
                 if c[0] < 0 || c[1] < 0 || c[0] >= m.width as i32 || c[1] >= m.height as i32 {
                     out.push(format!("{at}: {name}: {}, {} is off the map", c[0], c[1]));
-                } else if let Some(r) = m.ramps.iter().find(|r| r.has(c[0], c[1])) {
+                } else if let Some(r) = m.ramps.iter().find(|r| r.floor.is_none() && r.has(c[0], c[1])) {
                     out.push(format!("{at}: {name}: {}, {} is on the ramp at {}, {}", c[0], c[1], r.at[0], r.at[1]));
                 } else if let Some(b) = m.buildings.iter().find(|b| b.covers((c[0], c[1]))) {
                     out.push(format!("{at}: {name}: {}, {} is under building \"{}\"", c[0], c[1], b.id));

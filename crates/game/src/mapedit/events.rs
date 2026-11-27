@@ -271,11 +271,12 @@ impl MapEditor {
         let Some(w) = &self.walker else { return };
         let d = step_of(w.facing);
         let ahead = (w.cell.0 + d.0, w.cell.1 + d.1);
-        let own = w.cell;
+        let (own, floor) = (w.cell, w.floor);
         if self.open_container(ahead) {
             return;
         }
-        if let Some(a) = self.actor_at(ahead) {
+        // (actors keep to the tops: none to speak to through the roof of a tunnel)
+        if let Some(a) = self.actor_at(ahead).filter(|_| !self.underground() || self.map.level_at(ahead.0, ahead.1) == Some(floor)) {
             let events: Vec<EventRef> = (0..self.map.actors[a].events.len()).map(|i| EventRef::Actor(a, i)).collect();
             for r in events {
                 let e = self.event(r).unwrap();

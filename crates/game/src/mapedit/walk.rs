@@ -43,6 +43,10 @@ const FREE_RUN: f32 = 1000.0 / RUN_MS as f32;
 const FREE_CLEARANCE: f32 = 0.28;
 /// A building's upper floors and roof fading, in milliseconds.
 const FADE_MS: f64 = 450.0;
+/// What's cut away over a walker under the ground (`render::scene::Ceiling`): the cylinder's
+/// radius round the line from the eye to them, and the tube's in front of them (cells).
+const CUT_RADIUS: f32 = 3.0;
+const CUT_TUBE: f32 = 0.9;
 /// How dark the outside goes while inside, and how much closer the view comes.
 const INSIDE_DIM: f32 = 0.75;
 const INSIDE_ZOOM: f32 = 0.8;
@@ -95,6 +99,15 @@ pub(super) struct Walker {
     pub free_moving: bool,
     /// how deep it swims: 0 at the surface (and on land), below 0 under water
     pub depth: Level,
+    /// the floor it stands on (`WorldMap::footings`): its cell's top, or a floor dug under it
+    /// (a tunnel's, a cavern's), changed only by a step `WorldMap::step_on` lets it take
+    pub floor: Level,
+    /// how much of the ground over it is cut away (`ceiling`): 0 on the surface to 1 under
+    /// ground, easing over `FADE_MS`; when it was last eased; its room's floor (where its feet
+    /// are) and ceiling, world heights (kept as it comes out, while the cut eases back)
+    pub cut: f32,
+    cut_t: f64,
+    cut_room: (f32, f32),
     /// the move eases in and out (a dive or a rise: it sinks and comes up softly)
     eased: bool,
 }
@@ -140,9 +153,25 @@ impl Walker {
 impl MapEditor {
     /// Where one stands on a cell: its centre, on its ground (a ramp's slope there).
     pub(super) fn cell_pos(&self, c: (i32, i32)) -> Vec3 {
-        let level = self.map.level_at(c.0, c.1).unwrap_or(0);
+        self.cell_pos_on(c, self.top(c))
+    }
+
+    /// Where one stands on floor `floor` of a cell (its top, or a floor dug under it): its
+    /// centre, on that floor's ground (its own ramp's slope there).
+    pub(super) fn cell_pos_on(&self, c: (i32, i32), floor: Level) -> Vec3 {
         let (x, z) = (c.0 as f32 + 0.5, c.1 as f32 + 0.5);
-        Vec3::new(x, self.map.ground_y(x, z, level, self.level_height), z)
+        Vec3::new(x, self.map.ground_y(x, z, floor, self.level_height), z)
+    }
+
+    /// A cell's top, the floor one stands on out of doors (0 off the map).
+    fn top(&self, c: (i32, i32)) -> Level {
+        self.map.level_at(c.0, c.1).unwrap_or(0)
+    }
+
+    /// Whether the walker stands on a floor dug under its cell's top (in a tunnel or a
+    /// cavern): stairs, jumps, ledges and the map next door are the surface's, not taken there.
+    pub(super) fn underground(&self) -> bool {
+        self.walker.as_ref().is_some_and(|w| self.map.level_at(w.cell.0, w.cell.1) != Some(w.floor))
     }
 
     /// Where the walker is on a cell at a depth: in water at that depth (0: the surface, above
@@ -205,7 +234,7 @@ impl MapEditor {
     fn stand(&mut self, cell: (i32, i32), facing: f32) {
         let pos = self.walker_pos(cell, 0);
         let inside = self.walker.as_ref().and_then(|w| w.inside);
-        self.walker = Some(Walker { cell, from: pos, to: pos, t0: 0.0, dur: STEP_MS, hop: 0.0, upstairs: None, facing, inside, route: VecDeque::new(), free_moving: false, depth: 0, eased: false });
+        self.walker = Some(Walker { cell, from: pos, to: pos, t0: 0.0, dur: STEP_MS, hop: 0.0, upstairs: None, facing, inside, route: VecDeque::new(), free_moving: false, depth: 0, floor: self.top(cell), cut: 0.0, cut_t: 0.0, cut_room: (0.0, 0.0), eased: false });
         self.blocked = Some(self.map.blocked(&self.content));
         self.swimmable = None;
         self.story.started = false;
@@ -400,6 +429,12 @@ impl MapEditor {
             self.blocked = Some(self.map.blocked(&self.content));
             self.swimmable = None;
         }
+        // a floor its cell no longer has (into the map next door, the ground changed under
+        // it): back on the top
+        let (cell, floor) = { let w = self.walker.as_ref().unwrap(); (w.cell, w.floor) };
+        if !self.map.footings(cell.0, cell.1).any(|f| f.level == floor) {
+            self.walker.as_mut().unwrap().floor = self.top(cell);
+        }
         let typing = ctx.egui_wants_keyboard_input();
         // a script has the floor, or the HUD has the game's buttons: the arrows do nothing
         let frozen = self.story.machine.is_some() || self.story.dialog.is_some() || self.hud_busy;
@@ -435,6 +470,7 @@ impl MapEditor {
         // in the water: R dives a level, L rises one
         let (dive, rise) = (pressed(crate::input::Button::R), pressed(crate::input::Button::L));
         let changed_depth = !moved_freely && (dive || rise) && self.change_depth(dive, now);
+        let under = self.underground();
         let w = self.walker.as_ref().unwrap();
         let depth = w.depth;
         let t = ((now - w.t0) / w.dur).clamp(0.0, 1.0) as f32;
@@ -459,7 +495,7 @@ impl MapEditor {
             None
         };
         let stairs = match (dir, t >= 1.0) {
-            (Some(d), true) => self.stairs_step(w.cell, upstairs, d).map(|s| (d, s)),
+            (Some(d), true) if !under => self.stairs_step(w.cell, upstairs, d).map(|s| (d, s)),
             _ => None,
         };
         if let Some((d, (to_cell, to_floor, steps))) = stairs {
@@ -468,10 +504,12 @@ impl MapEditor {
                 Some((b, f)) => self.floor_pos(to_cell, b, f),
                 None => self.cell_pos(to_cell),
             };
+            let top = self.top(to_cell);
             let w = self.walker.as_mut().unwrap();
             w.facing = facing_of(d);
             w.go(pos, to, now, STEP_MS * steps as f64, 0.0);
             w.cell = to_cell;
+            w.floor = top;
             w.upstairs = to_floor;
             w.route.pop_front();
         } else if let (Some(d), true, Some((bi, f))) = (dir, t >= 1.0, upstairs) {
@@ -492,29 +530,33 @@ impl MapEditor {
             let (from, to) = (self.cell_pos(w.cell), self.cell_pos(land));
             let between = (w.cell.0 + d.0, w.cell.1 + d.1);
             let over = self.map.level_at(between.0, between.1).map(|l| l as f32 * self.level_height).unwrap_or(0.0) - from.y.max(to.y);
+            let top = self.top(land);
             let w = self.walker.as_mut().unwrap();
             w.facing = facing_of(d);
             w.go(pos, to, now, JUMP_MS, JUMP_HIGH.max(over + 0.45));
             w.cell = land;
+            w.floor = top;
         } else if let (Some(d), true) = (dir, t >= 1.0) {
-            let cell = w.cell;
+            let (cell, floor) = (w.cell, w.floor);
             let next = (cell.0 + d.0, cell.1 + d.1);
             let facing = facing_of(d);
             if self.map.index(next.0, next.1).is_none() {
                 // off the map: on into the piece next to it in the world, if there's one (not
                 // from under water)
                 self.walker.as_mut().unwrap().facing = facing;
-                if let Some((id, there)) = self.across(next).filter(|_| depth == 0) {
+                // (nor from under ground: a tunnel ends at the map's edge)
+                if let Some((id, there)) = self.across(next).filter(|_| depth == 0 && !under) {
                     let level = self.map.level_at(cell.0, cell.1).unwrap_or(0);
                     match self.can_cross(&id, there, level) {
                         _ if self.dirty => self.status = format!("Save {} first, then walk on into {id}", self.map.id),
                         // it's here already: the open map now, the step going on into it
                         Some(true) => {
                             if let Some(delta) = self.step_into(&id) {
-                                let to = self.cell_pos(there);
+                                let (to, top) = (self.cell_pos(there), self.top(there));
                                 let w = self.walker.as_mut().unwrap();
                                 w.go(pos - delta, to, now, pace, 0.0);
                                 w.cell = there;
+                                w.floor = top;
                                 self.cam.target = w.from;
                                 self.extra_changed = true;
                                 return;
@@ -531,24 +573,33 @@ impl MapEditor {
                     }
                 }
             }
-            let someone = self.actor_at(next).is_some();
+            // the floor the step lands on: the one level with the walker's where the cells meet
+            // (from the top onto a top, into a tunnel's mouth, up or down a ramp; never onto a
+            // mountain's top from the tunnel under it); a script's route goes along the tops
+            let landing = self.map.step_on(self.blocked.as_ref().unwrap(), cell, floor, next).or_else(|| routed.and(self.map.level_at(next.0, next.1)));
+            // (actors keep to the tops: one on the mountain is not in the tunnel under it)
+            let someone = self.actor_at(next).is_some() && landing.is_none_or(|f| self.map.level_at(next.0, next.1) == Some(f));
             // stairs on a building's ground floor are taken from their bottom, not walked over
             let on_stairs = self.map.buildings.iter().position(|b| b.covers(next)).map(|bi| {
                 let b = &self.map.buildings[bi];
                 self.stairs_or_blocking(bi, 0, (next.0 - b.at[0], next.1 - b.at[1]))
             });
             // into, through or out of water: swimming's rules (the floor walls the way under
-            // water, the Abyss never), else walking's
-            let swim = self.map.swim_step(&self.content, self.blocked.as_ref().unwrap(), cell, next, depth, self.can_dive);
+            // water, the Abyss never), else walking's (water is never dug: none under ground)
+            let swim = if under { None } else { self.map.swim_step(&self.content, self.blocked.as_ref().unwrap(), cell, next, depth, self.can_dive) };
             let free = match swim {
                 Some(ok) => ok && !someone,
-                None => (self.map.can_step(self.blocked.as_ref().unwrap(), cell, next) || routed.is_some() && self.map.index(next.0, next.1).is_some()) && !someone && !on_stairs.unwrap_or(false),
+                None => landing.is_some() && !someone && !on_stairs.unwrap_or(false),
             };
-            let to = self.walker_pos(next, depth);
             // down a ledge a level high: facing it already, its way pressed again, running held
             // (a script's route never jumps; nor does a swimmer)
             let was_facing = self.walker.as_ref().is_some_and(|w| (w.facing - facing).abs() < 0.5);
             let ledge = (!free && swim.is_none() && routed.is_none() && running && was_facing && fresh == Some(d)).then(|| self.ledge_below(cell, d)).flatten();
+            // swimming or down a ledge, onto the next cell's top; else on the floor stepped onto
+            let (to, to_floor) = match landing {
+                Some(f) if swim.is_none() && ledge.is_none() => (self.cell_pos_on(next, f), f),
+                _ => (self.walker_pos(next, depth), self.top(next)),
+            };
             let w = self.walker.as_mut().unwrap();
             w.facing = facing;
             if routed.is_some() {
@@ -564,16 +615,21 @@ impl MapEditor {
                 // up a little and down a level, onto its middle
                 w.go(pos, to, now, LEDGE_MS, LEDGE_HOP + (pos.y - to.y).max(0.0) * 0.5);
                 w.cell = next;
+                w.floor = to_floor;
             } else if free {
                 w.go(pos, to, now, pace, 0.0);
                 w.cell = next;
+                w.floor = to_floor;
             }
         }
         let (cell, was, upstairs) = { let w = self.walker.as_ref().unwrap(); (w.cell, w.inside, w.upstairs) };
         let level = self.map.level_at(cell.0, cell.1).unwrap_or(0);
+        let under = self.underground();
         let inside = match upstairs {
             // on an upper floor; on the roof, outside again
             Some((b, f)) => (f < self.map.buildings.get(b).map(|x| x.floors.len()).unwrap_or(0)).then_some((b, f)),
+            // (no building over a dug floor, but never inside one from under ground)
+            None if under => None,
             None => self.map.buildings.iter().position(|b| b.covers(cell)).map(|i| (i, (level as i32 - self.map.buildings[i].level as i32).max(0) as usize)),
         };
         // the walls facing the camera: cut down while inside (they'd hide the room)
@@ -623,6 +679,23 @@ impl MapEditor {
         }
         self.extra_changed = true;
         crate::platform::set_hook("walker", &format!("{},{}", cell.0, cell.1));
+        // the floor dug under the top it stands on (none on the top)
+        crate::platform::set_hook("underfloor", &self.walker.as_ref().filter(|_| under).map(|w| w.floor.to_string()).unwrap_or_default());
+        // the ground over it cut away while it's under it (its room seen), easing in on the
+        // way in and back out on the way out, as a building's floors fade
+        let lh = self.level_height;
+        let ceiling = {
+            let w = self.walker.as_ref().unwrap();
+            under.then(|| self.map.voids_at(cell.0, cell.1).iter().find(|v| v.from == w.floor).map(|v| v.to as f32 * lh)).flatten()
+        };
+        let w = self.walker.as_mut().unwrap();
+        let k = ((now - w.cut_t) / FADE_MS).clamp(0.0, 1.0) as f32;
+        w.cut = if under { (w.cut + k).min(1.0) } else { (w.cut - k).max(0.0) };
+        w.cut_t = now;
+        if let Some(top) = ceiling {
+            w.cut_room = (w.along(now).y, top);
+        }
+        crate::platform::set_hook("ceilingcut", &format!("{:.2}", w.cut));
         crate::platform::set_hook("depth", &self.depth().to_string());
         crate::platform::set_hook("depthlabel", &self.depth_label().unwrap_or_default());
         crate::platform::set_hook("walkerpos", &format!("{:.2},{:.2}", pos.x, pos.z));
@@ -649,6 +722,8 @@ impl MapEditor {
         let dir = v.normalize();
         let from = w.pos(now);
         let mut p = from;
+        // the floor it's on, the next cell's once it's in it
+        let mut floor = w.floor;
         for axis in [Vec3::X, Vec3::Z] {
             let d = dir.dot(axis);
             if d.abs() < 1e-6 {
@@ -659,44 +734,54 @@ impl MapEditor {
             let edge = q + axis * d.signum() * FREE_CLEARANCE;
             let here = (p.x.floor() as i32, p.z.floor() as i32);
             let there = (edge.x.floor() as i32, edge.z.floor() as i32);
-            if there == here || self.free_cell(here, there) {
+            if there == here {
                 p = q;
+            } else if let Some(f) = self.free_cell(here, floor, there) {
+                p = q;
+                if (q.x.floor() as i32, q.z.floor() as i32) == there {
+                    floor = f;
+                }
             }
         }
         let moved = (p - from).length_squared() > 1e-10;
         let cell = (p.x.floor() as i32, p.z.floor() as i32);
-        let level = self.map.level_at(cell.0, cell.1).unwrap_or(0);
-        p.y = self.map.ground_y(p.x, p.z, level, self.level_height);
+        p.y = self.map.ground_y(p.x, p.z, floor, self.level_height);
         let w = self.walker.as_mut().unwrap();
         // facing its way (degrees clockwise from south, as facing_of has it)
         w.facing = (-dir.x).atan2(dir.z).to_degrees().rem_euclid(360.0);
         if moved {
             (w.from, w.to, w.t0, w.hop) = (p, p, now - w.dur, 0.0);
             w.cell = cell;
+            w.floor = floor;
         }
         w.free_moving = moved;
         moved
     }
 
-    /// Whether a character moving freely may go from one cell into the next: as a step may
-    /// (nothing blocking, no wall between, the ground joining), nobody standing there, no
-    /// stairs or blocking prop of a building's ground floor there.
-    fn free_cell(&self, here: (i32, i32), there: (i32, i32)) -> bool {
-        let Some(blocked) = self.blocked.as_ref() else { return false };
-        if !self.map.can_step(blocked, here, there) || self.actor_at(there).is_some() {
-            return false;
+    /// The floor a character moving freely on floor `floor` of one cell goes onto in the next,
+    /// if it may: as a step may (`WorldMap::step_on`: nothing blocking, no wall between, the
+    /// ground joining), and on the next cell's top nobody standing there, no stairs or
+    /// blocking prop of a building's ground floor there.
+    fn free_cell(&self, here: (i32, i32), floor: Level, there: (i32, i32)) -> Option<Level> {
+        let blocked = self.blocked.as_ref()?;
+        let f = self.map.step_on(blocked, here, floor, there)?;
+        if self.map.level_at(there.0, there.1) != Some(f) {
+            // a floor dug under the top: nobody and nothing built down there
+            return Some(f);
         }
-        !self.map.buildings.iter().position(|b| b.covers(there)).is_some_and(|bi| {
-            let b = &self.map.buildings[bi];
-            self.stairs_or_blocking(bi, 0, (there.0 - b.at[0], there.1 - b.at[1]))
-        })
+        let in_the_way = self.actor_at(there).is_some()
+            || self.map.buildings.iter().position(|b| b.covers(there)).is_some_and(|bi| {
+                let b = &self.map.buildings[bi];
+                self.stairs_or_blocking(bi, 0, (there.0 - b.at[0], there.1 - b.at[1]))
+            });
+        (!in_the_way).then_some(f)
     }
 
     /// The cell a ledge drops to from `cell` the way `d`, when it can be jumped down: the cell
     /// next to it on this map exactly a level lower (never two), out of doors on both (not
     /// upstairs, no building on either, no ramp), nothing blocking it, nobody standing there.
     fn ledge_below(&self, cell: (i32, i32), d: (i32, i32)) -> Option<(i32, i32)> {
-        if self.walker.as_ref()?.upstairs.is_some() {
+        if self.walker.as_ref()?.upstairs.is_some() || self.underground() {
             return None;
         }
         let next = (cell.0 + d.0, cell.1 + d.1);
@@ -719,7 +804,7 @@ impl MapEditor {
     /// other end free (nothing blocking there, nobody standing on it).
     fn jump_landing(&self, cell: (i32, i32), dir: Option<(i32, i32)>, routed: bool) -> Option<(i32, i32)> {
         let w = self.walker.as_ref()?;
-        if routed || w.upstairs.is_some() || self.swimming() {
+        if routed || w.upstairs.is_some() || self.swimming() || self.underground() {
             return None;
         }
         let land = self.map.jump_from(cell, dir?)?;
@@ -754,6 +839,15 @@ impl MapEditor {
             }
             None => self.walker.as_ref().and_then(|w| w.inside).map(|_| 1.0).unwrap_or(0.0),
         }
+    }
+
+    /// What's cut away of the ground over the walker under it (in a tunnel, a cavern), so its
+    /// room is seen: none on the surface (once the cut has eased back out).
+    pub(super) fn ceiling(&self, now: f64) -> Option<render::scene::Ceiling> {
+        let w = self.walker.as_ref().filter(|w| w.cut > 0.0)?;
+        let (feet, top) = w.cut_room;
+        let k = w.cut;
+        Some(render::scene::Ceiling { at: w.pos(now) + Vec3::Y, feet, top, radius: CUT_RADIUS, tube: CUT_TUBE, amount: k * k * (3.0 - 2.0 * k) })
     }
 
     /// How dark the rest of the map goes: fully while a building is designed, somewhat
@@ -973,6 +1067,187 @@ mod tests {
         frame(&mut ed, &ctx, &[], &mut down, now + 100.0);
         assert!(!ed.walker.as_ref().unwrap().free_moving && (at(&ed, now + 200.0) - q).length() < 1e-4);
         assert_eq!(crate::platform::hook("freemove").as_deref(), Some("free"));
+    }
+
+    /// A mountain (level 6, x 2 to 11, z 2 to 7) on ground at 0, dug along z 4: a tunnel on 2
+    /// from x 3 to 7, a ramp dug at its east end (x 7) down to a tunnel on 1 from x 8 to 11,
+    /// and a ramp dug in the mouth (x 11) down to the ground outside on 0. Off the lower tunnel
+    /// a side tunnel a level higher (9, 5) and a crawl hole a level high (10, 5); the Abyss at
+    /// (12, 5).
+    fn dug() -> MapEditor {
+        let mut ed = editor();
+        let mut map = world::WorldMap::new("dug", "Dug", 14, 10, "grass");
+        for z in 2..8 {
+            for x in 2..12 {
+                map.level[z * 14 + x] = 6;
+            }
+        }
+        map.level[5 * 14 + 12] = content::ABYSS;
+        let v = |x: i32, z: i32, from: Level, to: Level| content::Void { at: [x, z], from, to };
+        map.voids = (3..8).map(|x| v(x, 4, 2, 4)).chain([v(8, 4, 1, 4)]).chain((9..12).map(|x| v(x, 4, 1, 3))).collect();
+        map.voids.extend([v(9, 5, 2, 4), v(10, 5, 1, 2)]);
+        map.normalize_voids();
+        map.ramps = vec![
+            content::Ramp { at: [7, 4], up: "w".into(), rough: 0.0, floor: Some(2), ..Default::default() },
+            content::Ramp { at: [11, 4], up: "w".into(), rough: 0.0, floor: Some(1), ..Default::default() },
+        ];
+        ed.map = map;
+        ed.blocked = None;
+        ed
+    }
+
+    /// From the ground outside a mountain: up the ramp in its mouth into a tunnel, along it,
+    /// up the ramp dug in it to the tunnel a level higher, to its end; then all the way back
+    /// out. Never onto the mountain's top over the tunnel, never off a ramp's side, never up
+    /// or down a level where there's no ramp, never into a crawl hole; drawn on the floor it
+    /// walks, not on the top over it.
+    #[test]
+    fn a_walker_goes_through_tunnels_and_up_and_down_their_ramps_under_the_mountain() {
+        use egui::Key::{ArrowDown as S, ArrowLeft as W, ArrowRight as E, ArrowUp as N};
+        let mut ed = dug();
+        let ctx = egui::Context::default();
+        let h = ed.level_height;
+        let mut now = 1000.0;
+        let mut go = |ed: &mut MapEditor, key| {
+            now += 1000.0;
+            let (cell, _, y) = press(ed, &ctx, key, now);
+            (cell, ed.walker.as_ref().unwrap().floor, y)
+        };
+        ed.walk_to(12, 4);
+        assert!(!ed.underground());
+        let (cell, floor, y) = go(&mut ed, W);
+        assert_eq!((cell, floor), ((11, 4), 1), "up the ramp in the mouth, onto the tunnel's floor");
+        assert!(y > 0.2 * h && y < 0.8 * h, "{y}: halfway up the ramp");
+        assert!(ed.underground());
+        assert_eq!(crate::platform::hook("underfloor").as_deref(), Some("1"));
+        assert_eq!(go(&mut ed, W), ((10, 4), 1, h), "in the tunnel, on its floor, not on the mountain's top");
+        assert_eq!(go(&mut ed, N).0, (10, 4), "the mountain over the tunnel: rock, no step onto its top");
+        assert_eq!(go(&mut ed, S).0, (10, 4), "a crawl hole: no room to walk");
+        assert_eq!(go(&mut ed, W), ((9, 4), 1, h));
+        assert_eq!(go(&mut ed, S).0, (9, 4), "a side tunnel a level higher: a wall, no step");
+        assert_eq!(go(&mut ed, W), ((8, 4), 1, h));
+        let (cell, floor, y) = go(&mut ed, W);
+        assert_eq!((cell, floor), ((7, 4), 2), "up the ramp dug in the tunnel");
+        assert!(y > 1.2 * h && y < 1.8 * h, "{y}: halfway up");
+        assert_eq!(go(&mut ed, N).0, (7, 4), "never off a ramp's side");
+        assert_eq!(go(&mut ed, W), ((6, 4), 2, 2.0 * h), "the upper tunnel");
+        for x in (3..6).rev() {
+            assert_eq!(go(&mut ed, W), ((x, 4), 2, 2.0 * h));
+        }
+        assert_eq!(go(&mut ed, W).0, (3, 4), "the tunnel's end: rock");
+        // all the way back out, down both ramps
+        let floors: Vec<Level> = (4..13).map(|_| go(&mut ed, E).1).collect();
+        assert_eq!(floors, [2, 2, 2, 2, 1, 1, 1, 1, 0]);
+        assert_eq!(ed.walker.as_ref().unwrap().cell, (12, 4));
+        assert!(!ed.underground() && crate::platform::hook("underfloor").as_deref() == Some(""), "out under the sky");
+        assert_eq!(go(&mut ed, S).0, (12, 4), "never into the Abyss");
+    }
+
+    /// On the mountain's top: over the tunnel dug under it, on its top all the way, never down
+    /// into the tunnel. Someone standing on that top stops a walker there, not one in the
+    /// tunnel under it.
+    #[test]
+    fn a_walker_on_a_mountain_walks_over_the_tunnel_under_it_and_someone_up_there_blocks_only_the_top() {
+        use egui::Key::{ArrowDown as S, ArrowLeft as W};
+        let mut ed = dug();
+        let ctx = egui::Context::default();
+        let h = ed.level_height;
+        let mut now = 1000.0;
+        let mut go = |ed: &mut MapEditor, key| {
+            now += 1000.0;
+            let (cell, _, y) = press(ed, &ctx, key, now);
+            (cell, ed.walker.as_ref().unwrap().floor, y)
+        };
+        ed.walk_to(5, 3);
+        assert_eq!(go(&mut ed, S), ((5, 4), 6, 6.0 * h), "over the tunnel, on the top");
+        assert!(!ed.underground());
+        assert_eq!(go(&mut ed, S), ((5, 5), 6, 6.0 * h));
+        // someone on the top over the lower tunnel at (9, 4)
+        ed.map.actors.push(content::Actor { id: "hiker".into(), at: [9, 4], level: 6, ..Default::default() });
+        ed.rebuild_actors();
+        ed.walk_to(9, 3);
+        assert_eq!(go(&mut ed, S).0, (9, 3), "on the top: they're in the way");
+        ed.walk_to(12, 4);
+        go(&mut ed, W);
+        go(&mut ed, W);
+        assert_eq!(go(&mut ed, W), ((9, 4), 1, h), "in the tunnel under them: nobody in the way");
+    }
+
+    /// Nothing is cut on the surface; into the tunnel, the ground over the walker is cut away
+    /// (its room's ceiling and floor where they are), easing in over a fade; back out, easing
+    /// out to nothing.
+    #[test]
+    fn the_ground_over_a_walker_under_it_is_cut_away_and_comes_back_out_of_doors() {
+        let mut ed = dug();
+        let ctx = egui::Context::default();
+        let h = ed.level_height;
+        let mut down = vec![];
+        let mut now = 1000.0;
+        // a key tapped (none: nothing), then frames at 60 a second for `ms`: the time it's then
+        let mut run = |ed: &mut MapEditor, keys: &[egui::Key], ms: f64| {
+            let end = now + ms;
+            frame(ed, &ctx, keys, &mut down, now);
+            while now < end {
+                now += 1000.0 / 60.0;
+                frame(ed, &ctx, &[], &mut down, now);
+            }
+            now
+        };
+        ed.walk_to(12, 4);
+        let t = run(&mut ed, &[], 100.0);
+        assert!(ed.ceiling(t).is_none(), "on the surface: nothing cut");
+        // up the mouth's ramp, under the mountain: cut, easing in
+        let t = run(&mut ed, &[egui::Key::ArrowLeft], FADE_MS * 0.5);
+        let c = ed.ceiling(t).expect("under the mountain: cut");
+        assert!(c.amount > 0.1 && c.amount < 0.9, "{}: halfway in", c.amount);
+        assert_eq!(c.top, 3.0 * h, "the lower tunnel's ceiling");
+        run(&mut ed, &[], FADE_MS);
+        let t = run(&mut ed, &[egui::Key::ArrowLeft], 400.0);
+        let c = ed.ceiling(t).unwrap();
+        assert_eq!((c.amount, c.feet, c.top), (1.0, h, 3.0 * h), "all cut, its feet on the tunnel's floor");
+        assert!((c.at - ed.walker.as_ref().unwrap().pos(t) - Vec3::Y).length() < 1e-4, "seen at its chest");
+        assert_eq!(crate::platform::hook("ceilingcut").as_deref(), Some("1.00"));
+        // back out under the sky: the cut eases out, the room as it was, then nothing
+        run(&mut ed, &[egui::Key::ArrowRight], 400.0);
+        let t = run(&mut ed, &[egui::Key::ArrowRight], FADE_MS * 0.5);
+        assert_eq!(ed.walker.as_ref().unwrap().cell, (12, 4));
+        assert!(ed.ceiling(t).is_some_and(|c| c.amount > 0.1 && c.amount < 0.9 && c.top == 3.0 * h), "easing out");
+        let t = run(&mut ed, &[], FADE_MS);
+        assert!(ed.ceiling(t).is_none() && crate::platform::hook("ceilingcut").as_deref() == Some("0.00"), "out of doors: nothing cut");
+    }
+
+    /// A stand-in character that moves freely goes up the ramp in the mouth into the tunnel,
+    /// slides along its wall (the mountain over it is no ground to step onto), and up the ramp
+    /// dug in it to the upper tunnel's end, drawn on the floor it's on all the way.
+    #[test]
+    fn a_character_moving_freely_goes_through_tunnels_and_ramps_and_stays_inside_them() {
+        let mut ed = dug();
+        let mut c = (*ed.content).clone();
+        c.props.put(content::Prop { id: CHARACTER.into(), name: "Stand-in".into(), category: "character".into(), free_move: true, ..Default::default() }, content::Space::Content);
+        ed.content = Arc::new(c);
+        let h = ed.level_height;
+        let ctx = egui::Context::default();
+        let mut down = vec![];
+        ed.walk_to(12, 4);
+        let mut now = 1000.0;
+        frame(&mut ed, &ctx, &[], &mut down, now);
+        let at = |ed: &MapEditor, now: f64| ed.walker.as_ref().unwrap().pos(now);
+        let mut hold = |ed: &mut MapEditor, keys: &[egui::Key], frames: usize, until: &dyn Fn(Vec3) -> bool| {
+            for _ in 0..frames {
+                now += 1000.0 / 60.0;
+                frame(ed, &ctx, keys, &mut down, now);
+                if until(at(ed, now)) {
+                    break;
+                }
+            }
+            (at(ed, now), ed.walker.as_ref().unwrap().floor)
+        };
+        let (p, floor) = hold(&mut ed, &[egui::Key::ArrowLeft], 300, &|p| p.x < 9.5);
+        assert!(p.x < 9.5 && floor == 1 && (p.y - h).abs() < 1e-4, "{p} on {floor}: in the lower tunnel, on its floor");
+        let (q, floor) = hold(&mut ed, &[egui::Key::ArrowUp], 30, &|_| false);
+        assert!(q.z > 4.25 && (q.x - p.x).abs() < 1e-3 && floor == 1, "{q} on {floor}: the tunnel's wall stops it");
+        let (r, floor) = hold(&mut ed, &[egui::Key::ArrowLeft], 300, &|_| false);
+        assert!(r.x > 3.2 && r.x < 3.35 && floor == 2 && (r.y - 2.0 * h).abs() < 1e-4, "{r} on {floor}: at the upper tunnel's end, on its floor");
     }
 
     /// Standing in a building whose ground lies below the building's level (the ocean floor,

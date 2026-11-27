@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::building::side_step;
-use crate::model::{Level, ABYSS};
+use crate::model::{Level, Void, ABYSS, FLOOR_LEVELS};
 
 /// How uneven a new ramp's ground is (`Ramp::rough`).
 pub const ROUGH: f64 = 0.5;
@@ -36,11 +36,60 @@ pub struct Ramp {
     pub rough: f64,
     /// its unevenness's own: the same seed, the same bumps
     pub seed: u32,
+    /// the dug floor it lies on (a tunnel's or a cavern's: its cells' voids' `from`), going
+    /// down to the floor a level lower past its foot (another void's, or the ground's); none:
+    /// on its cells' top, as every ramp was before ground was dug
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub floor: Option<Level>,
 }
 
 impl Default for Ramp {
     fn default() -> Ramp {
-        Ramp { at: [0, 0], size: [1, 1], up: "n".into(), rough: ROUGH, seed: 0 }
+        Ramp { at: [0, 0], size: [1, 1], up: "n".into(), rough: ROUGH, seed: 0, floor: None }
+    }
+}
+
+/// The floors of a cell as an underground ramp sees them, lowest first: each void's (its
+/// floor and the room above it, in levels), then the cell's top (`None`: open to the sky; the
+/// Abyss's too). None off the map.
+pub type Floors = Option<Vec<(Level, Option<Level>)>>;
+
+/// A cell's floors (`Floors`) from its top and its voids (lowest first).
+pub fn floors_of(top: Level, voids: &[Void]) -> Vec<(Level, Option<Level>)> {
+    let dug = if top == ABYSS { &[][..] } else { voids };
+    dug.iter().map(|v| (v.from, Some(v.to.saturating_sub(v.from)))).chain([(top, None)]).collect()
+}
+
+/// The room a dug floor needs above it to be walked on (`world::HEADROOM`).
+const HEADROOM: i32 = FLOOR_LEVELS as i32;
+
+/// The top among a cell's floors.
+fn top_of(floors: &[(Level, Option<Level>)]) -> Option<Level> {
+    floors.iter().find(|f| f.1.is_none()).map(|f| f.0)
+}
+
+/// Why a cell can't be the foot of an underground ramp coming down to level `l` (None: it
+/// can: a dug floor there with room to walk, or ground on that level).
+fn no_foot(floors: &Floors, l: Level, x: i32, z: i32) -> Option<String> {
+    let Some(fl) = floors else { return Some("its foot is past the map's edge".into()) };
+    if top_of(fl) == Some(ABYSS) {
+        return Some(format!("past its foot is the Abyss (at {x}, {z})"));
+    }
+    match fl.iter().find(|f| f.0 == l) {
+        None => Some(format!("past its foot is rock at {x}, {z}: a ramp goes down one level, {} to {l}, onto a floor dug there or the ground", l as i32 + 1)),
+        Some(&(_, Some(room))) if (room as i32) < HEADROOM => Some(format!("past its foot at {x}, {z} there's no room to walk ({room} levels, {HEADROOM} needed)")),
+        _ => None,
+    }
+}
+
+/// Why a cell can't hold an underground ramp on floor `f` (None: it can: a dug floor there
+/// with room to walk above it).
+fn no_cell(floors: &Floors, f: Level, x: i32, z: i32) -> Option<String> {
+    let Some(fl) = floors else { return Some("it goes off the map".into()) };
+    match fl.iter().find(|v| v.0 == f && v.1.is_some()) {
+        None => Some(format!("there's no dug floor on level {f} at {x}, {z} (an underground ramp lies in a tunnel or a cavern)")),
+        Some(&(_, Some(room))) if (room as i32) < HEADROOM => Some(format!("no room to walk above it at {x}, {z} ({room} levels, {HEADROOM} needed)")),
+        _ => None,
     }
 }
 
@@ -205,6 +254,111 @@ impl Ramp {
         }
         out
     }
+
+    /// `rising` on a map whose cells' floors `floors` gives (`Floors`), for a ramp on `floor`:
+    /// none, on the cells' top (`rising`, and never over a hollow a slab under it, which its
+    /// ground would cut into); a dug floor, from the side whose cells past it all have a floor
+    /// a level down (dug, or the ground's) with room to walk.
+    pub fn rising_on(at: [i32; 2], size: [u16; 2], towards: (f32, f32), floor: Option<Level>, floors: &dyn Fn(i32, i32) -> Floors, min_level: Level) -> Result<String, String> {
+        let probe = Ramp { at, size, floor, ..Default::default() };
+        let Some(f) = floor else {
+            let up = Ramp::rising(at, size, towards, &|x, z| floors(x, z).as_deref().and_then(top_of), min_level)?;
+            return match probe.thin_roof(floors) {
+                Some(why) => Err(format!("No ramp there: {why}")),
+                None => Ok(up),
+            };
+        };
+        if size[0] > 1 && size[1] > 1 {
+            return Err("A ramp is one cell deep: a row of cells along the top of a step".into());
+        }
+        if f == ABYSS || f <= min_level {
+            return Err(format!("No ramp there: there's nothing below level {f} to go down to"));
+        }
+        if let Some(why) = probe.cells().into_iter().find_map(|(x, z)| no_cell(&floors(x, z), f, x, z)) {
+            return Err(format!("No ramp there: {why}"));
+        }
+        let mut ways = vec![];
+        let mut why = None;
+        for up in ["n", "e", "s", "w"] {
+            let r = Ramp { up: up.into(), ..probe.clone() };
+            if r.depth() != 1 {
+                continue;
+            }
+            match r.past_foot().into_iter().find_map(|(x, z)| no_foot(&floors(x, z), f - 1, x, z)) {
+                None if !r.past_foot().is_empty() => ways.push(r),
+                None => {}
+                // (why, on the map before past its edge)
+                Some(w) if why.as_ref().is_none_or(|o: &String| o.contains("map's edge")) => why = Some(w),
+                Some(_) => {}
+            }
+        }
+        let facing = |r: &Ramp| {
+            let (dx, dz) = r.way();
+            -(dx as f32 * towards.0 + dz as f32 * towards.1)
+        };
+        match ways.into_iter().max_by(|a, b| facing(a).total_cmp(&facing(b))) {
+            Some(r) => Ok(r.up),
+            None => Err(format!("No ramp there: {}", why.unwrap_or_else(|| format!("these cells don't step down to a floor a level below ({})", f - 1)))),
+        }
+    }
+
+    /// What's wrong with it on a map whose cells' floors `floors` gives (`Floors`): on the
+    /// cells' top, `problems` (and no hollow a slab under it, which its ground would cut
+    /// into); on a dug floor, a floor there under every cell with room to walk above it, and
+    /// past its foot a floor a level down, dug or the ground's, never rock, the Abyss nor past
+    /// the map's edge.
+    pub fn problems_on(&self, floors: &dyn Fn(i32, i32) -> Floors, min_level: Level) -> Vec<String> {
+        let Some(f) = self.floor else {
+            let mut out = self.problems(&|x, z| floors(x, z).as_deref().and_then(top_of), min_level);
+            if out.is_empty() {
+                out.extend(self.thin_roof(floors).map(|why| format!("the ramp at {}, {}: {why}", self.at[0], self.at[1])));
+            }
+            return out;
+        };
+        let at = format!("the ramp at {}, {} (dug, on level {f})", self.at[0], self.at[1]);
+        let mut out = vec![];
+        if side_step(&self.up).is_none() {
+            out.push(format!("{at} rises \"{}\": n, e, s or w", self.up));
+            return out;
+        }
+        if self.size[0] == 0 || self.size[1] == 0 {
+            out.push(format!("{at} has no cells (size {:?})", self.size));
+            return out;
+        }
+        if self.depth() != 1 {
+            out.push(format!("{at} is {} cells deep up its way: a ramp is one (a row along the top of a step)", self.depth()));
+        }
+        if !(0.0..=1.0).contains(&self.rough) {
+            out.push(format!("{at}: rough {}, 0 to 1", self.rough));
+        }
+        if f == ABYSS {
+            out.push(format!("{at} is on the Abyss: there's no ground to go down from"));
+            return out;
+        }
+        if f <= min_level {
+            out.push(format!("{at} is on level {f}: there's nothing below it to go down to"));
+            return out;
+        }
+        if let Some(why) = self.cells().into_iter().find_map(|(x, z)| no_cell(&floors(x, z), f, x, z)) {
+            out.push(format!("{at}: {why}"));
+            return out;
+        }
+        out.extend(self.past_foot().into_iter().find_map(|(x, z)| no_foot(&floors(x, z), f - 1, x, z)).map(|why| format!("{at}: {why}")));
+        out
+    }
+
+    /// Why a ramp on its cells' top can't be there for the hollows dug under it: one whose
+    /// ceiling is a slab under the top, which the ramp's ground (down a level at its foot)
+    /// would cut through.
+    fn thin_roof(&self, floors: &dyn Fn(i32, i32) -> Floors) -> Option<String> {
+        self.cells().into_iter().find_map(|(x, z)| {
+            let fl = floors(x, z)?;
+            let top = top_of(&fl)?;
+            fl.iter()
+                .any(|&(from, room)| room.is_some_and(|r| from as i32 + r as i32 + 1 >= top as i32))
+                .then(|| format!("a hollow is dug a slab under the top at {x}, {z}: the ramp's ground would cut through its roof"))
+        })
+    }
 }
 
 /// How a prop lies along ramps (`Prop::ramp`): stairs, a mud slide. Its model is made one
@@ -329,6 +483,46 @@ mod tests {
         assert!(Ramp::rising([2, 2], [1, 1], (0.0, 1.0), &flat, 0).unwrap_err().contains("nothing below level 0"));
         assert!(Ramp { at: [7, 3], size: [2, 1], ..Default::default() }.problems(&signed, 0)[0].contains("off the map"));
         assert!(Ramp { up: "up".into(), ..Default::default() }.problems(&signed, 0)[0].contains("n, e, s or w"));
+    }
+
+    #[test]
+    fn a_ramp_on_the_top_saves_as_it_did_and_a_dug_one_says_its_floor() {
+        let top = Ramp { at: [2, 3], size: [2, 1], up: "n".into(), rough: 0.5, seed: 7, floor: None };
+        let text = serde_json::to_string(&top).unwrap();
+        assert_eq!(text, r#"{"at":[2,3],"size":[2,1],"up":"n","rough":0.5,"seed":7}"#);
+        assert_eq!(serde_json::from_str::<Ramp>(&text).unwrap(), top);
+        let dug = Ramp { floor: Some(-1), ..top };
+        let text = serde_json::to_string(&dug).unwrap();
+        assert!(text.ends_with(r#""seed":7,"floor":-1}"#), "{text}");
+        assert_eq!(serde_json::from_str::<Ramp>(&text).unwrap(), dug);
+    }
+
+    #[test]
+    fn a_dug_ramp_goes_down_a_level_to_a_floor_dug_or_the_ground() {
+        // a row of cells (x 0 to 5, z 0): a tunnel on -1 (room 2) at x 1 and 2, one on -2 at
+        // x 3 (room 3), ground on -3 at x 4 (outside), the top on 4 elsewhere
+        let floors = |x: i32, z: i32| -> Floors {
+            if !(0..6).contains(&x) || z != 0 {
+                return None;
+            }
+            Some(match x {
+                1 | 2 => vec![(-1, Some(2)), (4, None)],
+                3 => vec![(-2, Some(3)), (4, None)],
+                4 => vec![(-3, None)],
+                _ => vec![(4, None)],
+            })
+        };
+        let r = Ramp { at: [2, 0], up: "w".into(), floor: Some(-1), ..Default::default() };
+        assert!(r.problems_on(&floors, -20).is_empty(), "{:?}", r.problems_on(&floors, -20));
+        assert_eq!(Ramp::rising_on([2, 0], [1, 1], (1.0, 0.0), Some(-1), &floors, -20).as_deref(), Ok("w"));
+        // out of a mouth onto the ground a level down
+        let out = Ramp { at: [3, 0], up: "w".into(), floor: Some(-2), ..Default::default() };
+        assert!(out.problems_on(&floors, -20).is_empty(), "{:?}", out.problems_on(&floors, -20));
+        // the wrong way: rock past its foot; on a floor not dug; below the world's floor
+        assert!(Ramp { up: "e".into(), ..r.clone() }.problems_on(&floors, -20)[0].contains("past its foot is rock at 1, 0"));
+        assert!(Ramp { floor: Some(0), ..r.clone() }.problems_on(&floors, -20)[0].contains("no dug floor on level 0"));
+        assert!(r.problems_on(&floors, -1)[0].contains("nothing below it"));
+        assert!(Ramp::rising_on([1, 0], [1, 1], (1.0, 0.0), Some(-1), &floors, -20).unwrap_err().contains("rock"));
     }
 
     #[test]

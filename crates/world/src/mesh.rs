@@ -962,9 +962,13 @@ fn face(m: &mut Mesh, points: &[(f32, f32, f32, f32)], rows: usize, out: Vec3, f
 /// quarter, and where the cells next to it bend at their rims (so they meet without cracks).
 const RAMP_AT: [f32; 7] = [0.0, CHAMFER, 0.25, 0.5, 0.75, 1.0 - CHAMFER, 1.0];
 
+/// A void's floor's colour, and its ceiling's and walls' (rock).
+const VOID_ROCK: [f32; 4] = [0.72, 0.72, 0.72, 1.0];
+
 /// A ramp cell's top: a grid of quads on its ground (`at`: the height at a point of it), lit
-/// as it slopes there, its alpha the rock showing there (`rock`).
-fn ramp_top(m: &mut Mesh, fx: f32, fz: f32, rock: &dyn Fn(f32, f32) -> f32, at: &dyn Fn(f32, f32) -> f32) {
+/// as it slopes there, its colour `paint` there (on the open ground white, its alpha the rock
+/// showing; dug under ground, rock).
+fn ramp_top(m: &mut Mesh, fx: f32, fz: f32, paint: &dyn Fn(f32, f32) -> [f32; 4], at: &dyn Fn(f32, f32) -> f32) {
     let uv = [fx + 0.5, fz + 0.5];
     let base = m.vertices.len() as u32;
     let e = 0.04;
@@ -972,7 +976,7 @@ fn ramp_top(m: &mut Mesh, fx: f32, fz: f32, rock: &dyn Fn(f32, f32) -> f32, at: 
         for u in RAMP_AT {
             let (px, pz) = (fx + u, fz + v);
             let n = Vec3::new(at(px - e, pz) - at(px + e, pz), 2.0 * e, at(px, pz - e) - at(px, pz + e)).normalize();
-            m.vertices.push(Vertex { pos: [px, at(px, pz), pz], normal: n.to_array(), uv, color: [1.0, 1.0, 1.0, rock(px, pz)], toon: 0.0, wind: [0; 4] });
+            m.vertices.push(Vertex { pos: [px, at(px, pz), pz], normal: n.to_array(), uv, color: paint(px, pz), toon: 0.0, wind: [0; 4] });
         }
     }
     let row = RAMP_AT.len() as u32;
@@ -1012,11 +1016,33 @@ fn gaps(open: impl Iterator<Item = (Level, Level)>, level_height: f32, lo: f32, 
 /// a point has nothing in the gap, nothing (flat at the gap's edge, so the piece's own edge
 /// along it stays straight). Pieces with no height anywhere are left out.
 fn pieces(points: &[(f32, f32, f32, f32)], gaps: &[(f32, f32)]) -> Vec<Vec<(f32, f32, f32, f32)>> {
-    gaps.iter()
-        .filter_map(|&(lo, hi)| {
+    pieces_at(points, &vec![gaps.to_vec(); points.len()])
+}
+
+/// `gaps` at a point of a run: the open spans there in heights (from, to: a void's, its floor
+/// down a ramp dug on it), each left in, empty or not, so every point of the run has as many.
+fn gaps_at(open: &[(f32, f32)], lo: f32, hi: f32) -> Vec<(f32, f32)> {
+    let mut out = vec![];
+    let mut from = lo;
+    for &(a, b) in open {
+        out.push((from, a.min(hi)));
+        from = from.max(b);
+    }
+    out.push((from, hi));
+    out
+}
+
+/// `pieces`, each point with its own gaps (`gaps_at`: as many at every point, the k-th
+/// piece in each point's k-th gap).
+fn pieces_at(points: &[(f32, f32, f32, f32)], gaps: &[Vec<(f32, f32)>]) -> Vec<Vec<(f32, f32, f32, f32)>> {
+    let n = gaps.iter().map(Vec::len).min().unwrap_or(0);
+    (0..n)
+        .filter_map(|k| {
             let piece: Vec<(f32, f32, f32, f32)> = points
                 .iter()
-                .map(|&(px, pz, top, foot)| {
+                .zip(gaps)
+                .map(|(&(px, pz, top, foot), g)| {
+                    let (lo, hi) = g[k];
                     let t = top.min(hi).max(lo);
                     (px, pz, t, foot.max(lo).min(t))
                 })
@@ -1031,7 +1057,7 @@ fn void_lid(m: &mut Mesh, fx: f32, fz: f32, y: f32, up: bool, uv: [f32; 2]) {
     let i = m.vertices.len() as u32;
     let n = if up { Vec3::Y } else { Vec3::NEG_Y };
     for (u, v) in [(0.0, 0.0), (0.0, 1.0), (1.0, 1.0), (1.0, 0.0)] {
-        m.vertices.push(Vertex { pos: [fx + u, y, fz + v], normal: n.to_array(), uv, color: [0.72, 0.72, 0.72, 1.0], toon: 0.0, wind: [0; 4] });
+        m.vertices.push(Vertex { pos: [fx + u, y, fz + v], normal: n.to_array(), uv, color: VOID_ROCK, toon: 0.0, wind: [0; 4] });
     }
     m.indices.extend_from_slice(&if up { [i, i + 1, i + 2, i, i + 2, i + 3] } else { [i, i + 2, i + 1, i, i + 3, i + 2] });
 }
@@ -1455,13 +1481,25 @@ pub fn ground_region_all(map: &WorldMap, content: &Content, level_height: f32, r
         Some(id) => content.terrains.get(id).map(|t| t.walk == "water").unwrap_or(false),
         None => beyond.terrain(x, z).and_then(|t| water.get(t as usize).copied()).unwrap_or(false),
     };
-    // the ramps here and round about (the cells next to them see them)
-    let near: Vec<&content::Ramp> = map
-        .ramps
-        .iter()
-        .filter(|r| r.at[0] - 3 < region[2] && r.at[1] - 3 < region[3] && r.at[0] + r.size[0] as i32 + 3 > region[0] && r.at[1] + r.size[1] as i32 + 3 > region[1])
-        .collect();
+    // the ramps here and round about (the cells next to them see them): on the tops, and dug
+    // on a void's floor under them
+    let about = |r: &&content::Ramp| r.at[0] - 3 < region[2] && r.at[1] - 3 < region[3] && r.at[0] + r.size[0] as i32 + 3 > region[0] && r.at[1] + r.size[1] as i32 + 3 > region[1];
+    let near: Vec<&content::Ramp> = map.ramps.iter().filter(|r| r.floor.is_none()).filter(about).collect();
+    let under: Vec<&content::Ramp> = map.ramps.iter().filter(|r| r.floor.is_some()).filter(about).collect();
     let ramp = |x: i32, z: i32| near.iter().copied().find(|r| r.has(x, z) && map.inside(x, z));
+    let dug = |x: i32, z: i32, floor: Level| under.iter().copied().find(|r| r.floor == Some(floor) && r.has(x, z) && map.inside(x, z));
+    let dug_any = |x: i32, z: i32| under.iter().any(|r| r.has(x, z));
+    // a cell's voids as open spans of heights at a point (from, to), a void's floor down the
+    // ramp dug on it there
+    let open_at = |x: i32, z: i32, px: f32, pz: f32| -> Vec<(f32, f32)> {
+        map.voids_at(x, z)
+            .iter()
+            .map(|v| {
+                let lo = v.from as f32 * level_height;
+                (dug(x, z, v.from).map_or(lo, |r| ramps::height(r, lo, level_height, px, pz)), v.to as f32 * level_height)
+            })
+            .collect()
+    };
     // those something lies along (stairs, a mud slide): their ground straight under it
     let covered: Vec<bool> = near.iter().map(|r| map.ramp_cover(r, content).is_some()).collect();
     let even = |r: &content::Ramp| near.iter().zip(&covered).any(|(o, &c)| c && std::ptr::eq(*o, r));
@@ -1530,7 +1568,7 @@ pub fn ground_region_all(map: &WorldMap, content: &Content, level_height: f32, r
             // (under what lies along it, its walls down a hair in from its ends: behind that
             // thing's own ends, not through them)
             let tuck = if even(r) { ramps::TUCK } else { 0.0 };
-            ramp_top(&mut tops, fx, fz, &|px, pz| ramps::rock(r.along(px as f64, pz as f64).0 as f32), &at);
+            ramp_top(&mut tops, fx, fz, &|px, pz| [1.0, 1.0, 1.0, ramps::rock(r.along(px as f64, pz as f64).0 as f32)], &at);
             for (k, ([(ax, az), (bx, bz)], _)) in sides.into_iter().enumerate() {
                 let (dx, dz) = SIDES[k];
                 let (nx, nz) = (x + dx, z + dz);
@@ -1619,8 +1657,9 @@ pub fn ground_region_all(map: &WorldMap, content: &Content, level_height: f32, r
                 !onto_ramp && level(cx, cz) == level(x, z) && level(cx + dx, cz + dz) == across && ramp(cx, cz).is_none() && ramp(cx + dx, cz + dz).is_none() && voids.is_empty() && map.voids_at(cx, cz).is_empty()
             };
             let free = [goes_on(x - ex, z - ez), goes_on(x + ex, z + ez)];
-            // down onto a ramp, its foot follows the ramp's ground point for point
-            let mut cols = if onto_ramp { RAMP_AT.to_vec() } else { vec![0.0, c, 0.5, 1.0 - c, 1.0] };
+            // down onto a ramp, its foot follows the ramp's ground point for point (and open
+            // down a ramp dug in the cell, its gap does)
+            let mut cols = if onto_ramp || dug_any(x, z) { RAMP_AT.to_vec() } else { vec![0.0, c, 0.5, 1.0 - c, 1.0] };
             if e.round[ends[0]] {
                 cols.remove(0);
             }
@@ -1637,23 +1676,50 @@ pub fn ground_region_all(map: &WorldMap, content: &Content, level_height: f32, r
             let out = Vec3::new(dx as f32, 0.0, dz as f32);
             if voids.is_empty() {
                 face(&mut cliffs, &points, rows, out, free, uv);
-            } else {
+            } else if !dug_any(x, z) {
                 // in pieces, open where a void comes out of the cliff (a tunnel's mouth)
                 for piece in pieces(&points, &gaps(voids.iter().map(|v| (v.from, v.to)), level_height, f32::MIN, f32::MAX)) {
+                    wall(&mut cliffs, &piece, out, uv);
+                }
+            } else {
+                // (open down to a ramp dug in the mouth, point by point)
+                let at: Vec<Vec<(f32, f32)>> = points.iter().map(|&(px, pz, ..)| gaps_at(&open_at(x, z, px, pz), f32::MIN, f32::MAX)).collect();
+                for piece in pieces_at(&points, &at) {
                     wall(&mut cliffs, &piece, out, uv);
                 }
             }
         }
         // what's dug under the top: each void's floor and ceiling, and its walls where the
         // ground beside it is solid (under that cell's surface, outside its own voids): none
-        // where it opens onto another void or out of a cliff
+        // where it opens onto another void or out of a cliff. A ramp dug on a void's floor
+        // takes its place, sloping down a level to its foot (into the slab under it), the
+        // walls round it down to its ground and open onto whatever is open beside it.
         for v in voids {
             let (lo, hi) = (v.from as f32 * level_height, v.to as f32 * level_height);
-            void_lid(&mut cliffs, fx, fz, lo, true, uv);
+            let slope = dug(x, z, v.from);
+            match slope {
+                Some(r) => ramp_top(&mut cliffs, fx, fz, &|_, _| VOID_ROCK, &|px, pz| ramps::height(r, lo, level_height, px, pz)),
+                None => void_lid(&mut cliffs, fx, fz, lo, true, uv),
+            }
             void_lid(&mut cliffs, fx, fz, hi, false, uv);
             for (k, ([(ax, az), (bx, bz)], _)) in sides.into_iter().enumerate() {
                 let (dx, dz) = SIDES[k];
                 let (nx, nz) = (x + dx, z + dz);
+                let inward = Vec3::new(-dx as f32, 0.0, -dz as f32);
+                if slope.is_some() || dug_any(nx, nz) {
+                    // by the ramp's ground point for point (theirs or this one's)
+                    let (mut points, mut at) = (vec![], vec![]);
+                    for &t in RAMP_AT.iter().rev() {
+                        let (px, pz) = (ax + (bx - ax) * t, az + (bz - az) * t);
+                        points.push((px, pz, surface(nx, nz, px, pz), f32::MIN));
+                        let floor = slope.map_or(lo, |r| ramps::height(r, lo, level_height, px, pz));
+                        at.push(gaps_at(&open_at(nx, nz, px, pz), floor, hi));
+                    }
+                    for piece in pieces_at(&points, &at) {
+                        wall(&mut cliffs, &piece, inward, uv);
+                    }
+                    continue;
+                }
                 let theirs = map.voids_at(nx, nz).iter().filter(|o| o.to > v.from && o.from < v.to).map(|o| (o.from, o.to));
                 // (facing into the void: the run the other way round)
                 let points: Vec<(f32, f32, f32, f32)> = [1.0, 1.0 - c, 0.5, c, 0.0]
@@ -1664,7 +1730,7 @@ pub fn ground_region_all(map: &WorldMap, content: &Content, level_height: f32, r
                     })
                     .collect();
                 for piece in pieces(&points, &gaps(theirs, level_height, lo, hi)) {
-                    wall(&mut cliffs, &piece, Vec3::new(-dx as f32, 0.0, -dz as f32), uv);
+                    wall(&mut cliffs, &piece, inward, uv);
                 }
             }
         }
@@ -2679,7 +2745,7 @@ mod jump_tests {
                 map.level[z * 7 + x] = (c - b'0') as Level;
             }
         }
-        map.ramps.push(content::Ramp { at: [2, 3], size: [2, 1], up: "n".into(), rough: 0.5, seed: 3 });
+        map.ramps.push(content::Ramp { at: [2, 3], size: [2, 1], up: "n".into(), rough: 0.5, seed: 3, floor: None });
         let mut low = map.clone();
         for l in &mut low.level {
             *l -= 1;
