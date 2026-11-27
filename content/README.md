@@ -56,7 +56,10 @@ unchanged.
 The Abyss is a hole with no floor, reserved for quests and zones to come: nobody can walk
 onto it, nothing is drawn there, and the content check refuses anything placed on it (props,
 actors, buildings, floorings, ramps, jump ends, link treelines, the start of new games). Zones,
-tree areas and events may cover it. Paint it with the Ground tool's "Paint the Abyss".
+tree areas and events may cover it. Paint it with the Ground tool's "Paint the Abyss" (or the red Abyss choice in the editor's level
+row). The ocean floor is painted like any ground: choose a level from -1 to -20 (PageUp/PageDown
+or +/-), tick "Set the level" and paint; the editor never refuses it and adds no water, it only
+says in the bottom bar when no water lies beside what you painted.
 `content chunk MAP` converts a map, `unchunk MAP` converts it back. Worlds (`data/worlds/`)
 place maps as pieces on one grid of cells; pieces may touch (a seam, walked across where the
 levels match) but never overlap.

@@ -572,7 +572,7 @@ impl MapEditor {
         let inside = match upstairs {
             // on an upper floor; on the roof, outside again
             Some((b, f)) => (f < self.map.buildings.get(b).map(|x| x.floors.len()).unwrap_or(0)).then_some((b, f)),
-            None => self.map.buildings.iter().position(|b| b.covers(cell)).map(|i| (i, level.saturating_sub(self.map.buildings[i].level) as usize)),
+            None => self.map.buildings.iter().position(|b| b.covers(cell)).map(|i| (i, (level as i32 - self.map.buildings[i].level as i32).max(0) as usize)),
         };
         // the walls facing the camera: cut down while inside (they'd hide the room)
         let front = world::buildings::facing(self.cam.yaw, self.front);
@@ -967,5 +967,21 @@ mod tests {
         frame(&mut ed, &ctx, &[], &mut down, now + 100.0);
         assert!(!ed.walker.as_ref().unwrap().free_moving && (at(&ed, now + 200.0) - q).length() < 1e-4);
         assert_eq!(crate::platform::hook("freemove").as_deref(), Some("free"));
+    }
+
+    /// Standing in a building whose ground lies below the building's level (the ocean floor,
+    /// say): inside, on its ground floor, not on a floor far up the levels.
+    #[test]
+    fn ground_below_a_building_is_its_ground_floor() {
+        let mut ed = editor();
+        let ctx = egui::Context::default();
+        let mut down = vec![];
+        for (ground, floor) in [(1, 0), (-3, 0), (0, 0)] {
+            ed.map.level[8 * 12 + 2] = ground;
+            ed.walk_to(2, 8);
+            frame(&mut ed, &ctx, &[], &mut down, 1000.0);
+            assert_eq!(ed.walker.as_ref().unwrap().inside, Some((0, floor)), "the hut's cell at level {ground}");
+            ed.stop_walk();
+        }
     }
 }

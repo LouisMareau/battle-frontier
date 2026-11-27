@@ -630,7 +630,8 @@ the next row when one doesn't fit. Its
 **Menu** goes back to the main menu, to the **Content** (every
 record, both spaces) and to the **Test battles** (every encounter by region, to try it, with
 the party at its level or the AI on your side; a battle goes back to them), and shows the
-welcome again ("About the editor"). The tools and the level (-20 to 9, PageUp/PageDown) are
+welcome again ("About the editor"). The tools and the level (-20 to 9, PageUp/PageDown or +/-; 0 is sea level, levels below it
+are blue, and a red **Abyss** choice ends the row) are
 at the top of the **Toolbox** (on the left), the tool's settings under them; the **Inspector**
 (on the right) shows what's selected (a prop, a building), or the map itself (name, size,
 what's on it), its rows as wide as it is; the bar at the bottom shows the cell under the
@@ -652,7 +653,15 @@ or `build/save/` on the desktop).
 **Ground** paints terrain and, with "set the level", raises or lowers cells to it: the cells
 under the pointer as they stand, whatever the level picked, outlined where they'll go (a
 stroke goes by the ground as it was when it began, not as it has raised or sunk it);
-right-click picks a cell's terrain and level. On its **Ramps** tab, a drag along the top of
+right-click picks a cell's terrain and level. **The ocean floor** is painted the same way:
+pick a terrain, tick "set the level", choose a level from -1 to -20 and paint; the floor's
+terrain follows the usual painting and borders, and undo and redo work as anywhere. Painting
+below 0 is never refused and adds no water; when no water terrain lies at that level or higher beside the
+painted cells, the bottom bar says so in one line, and the cells are painted all the same. The
+**Abyss** (the red choice at the end of the level row, or the brush's "Paint the Abyss") paints
+a hole with no floor, reserved for quests and zones to come: it is never a level the tools work
+on, it refuses cells that hold a building, a prop, an actor or a flooring, and while you paint
+its cells are marked dark red at the map's lowest ground. On its **Ramps** tab, a drag along the top of
 a step (the cells a level up, where the ground steps down one level) makes them a ramp down to
 the ground below, one cell deep (a click, one of a cell; at a corner it goes down the side the
 camera is on; a drag that runs on past the step's end is cut back to it), and says why not when

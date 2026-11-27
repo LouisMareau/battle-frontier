@@ -701,6 +701,29 @@ fn hint(ui: &mut egui::Ui, text: &str) {
     ui.label(RichText::new(text).size(11.0).italics().color(Color32::from_gray(150)));
 }
 
+/// Levels below 0 (the ocean floor, under water), in blue; the Abyss, in red, wherever
+/// they're shown.
+const BELOW_0: Color32 = Color32::from_rgb(110, 160, 220);
+const ABYSS_RED: Color32 = Color32::from_rgb(220, 120, 110);
+/// The Abyss's cells in the grid, while painting: dark red, at the lowest ground.
+const ABYSS_TINT: [f32; 4] = [0.55, 0.08, 0.08, 0.55];
+const ABYSS_ABOUT: &str = "Reserved: the Abyss is a hole with no floor, kept for quests and zones to come. Nothing stands on it and no one walks onto it.";
+
+/// A level as the editor names it, and its colour (None: the usual text's).
+fn level_text(l: content::Level) -> (String, Option<Color32>) {
+    match l {
+        content::ABYSS => ("the Abyss".to_string(), Some(ABYSS_RED)),
+        l if l < 0 => (format!("level {l}"), Some(BELOW_0)),
+        l => (format!("level {l}"), None),
+    }
+}
+
+/// A map's lowest ground (0 at most), where the Abyss, which has no floor, is picked and
+/// marked.
+fn lowest_floor(map: &WorldMap) -> content::Level {
+    map.level.iter().copied().filter(|&l| l != content::ABYSS).min().unwrap_or(0).min(0)
+}
+
 /// Something that needs attention (as a hint, in orange).
 fn warn(ui: &mut egui::Ui, text: &str) {
     ui.label(RichText::new(text).size(11.0).italics().color(Color32::from_rgb(255, 170, 90)));
@@ -1419,7 +1442,7 @@ impl MapEditor {
         let floors = || map.level.iter().copied().filter(|&l| l != content::ABYSS);
         let top = floors().max().unwrap_or(0) as f32 * lh;
         // the lowest ground (0 at most); the Abyss, which has no floor, is picked there
-        let low = floors().min().unwrap_or(0).min(0) as f32 * lh;
+        let low = lowest_floor(map) as f32 * lh;
         // start where the ray comes down to the highest ground
         let mut t = if origin.y > top && dir.y < 0.0 { (origin.y - top) / -dir.y } else { 0.0 };
         for _ in 0..6000 {
@@ -1522,6 +1545,7 @@ impl MapEditor {
         let fresh = !self.map.terrains.contains(&self.terrain);
         let t = self.map.terrain_index(&self.terrain);
         let tall = |ed: &MapEditor, i: u16| ed.content.terrains.get(&ed.map.terrains[i as usize]).map(|t| t.pattern == "tall").unwrap_or(false);
+        let (said, mut sunk) = (self.status.clone(), false);
         for (x, z) in self.brush_cells(centre) {
             let i = self.map.index(x, z).unwrap();
             let old = self.map.terrain[i];
@@ -1548,6 +1572,7 @@ impl MapEditor {
                     }
                 }
                 self.map.level[i] = level;
+                sunk |= level < 0 && level != content::ABYSS;
                 self.need_ground = true;
                 // what stood on the old ground keeps standing on it
                 self.need_trees = true;
@@ -1564,6 +1589,21 @@ impl MapEditor {
         if fresh {
             self.need_ground = true;
         }
+        // the ocean floor is ground below 0, painted as any other and never refused: with no
+        // water beside it, a word (and no water added)
+        if sunk && self.status == said && !self.water_near(centre, self.level) {
+            self.status = format!("Level {} under no water: nothing shows the sea over it yet; paint water around it (it's painted all the same)", self.level);
+        }
+    }
+
+    /// Whether a water terrain lies on the brush's cells or the ring around them, at `level` or
+    /// above (a sea over a floor sunk there).
+    fn water_near(&self, centre: (i32, i32), level: content::Level) -> bool {
+        let r = self.brush + 1;
+        (-r..=r).flat_map(|dz| (-r..=r).map(move |dx| (centre.0 + dx, centre.1 + dz))).any(|(x, z)| {
+            let up = self.map.level_at(x, z).is_some_and(|l| l != content::ABYSS && l >= level);
+            up && self.map.terrain_at(x, z).and_then(|t| self.content.terrains.get(t)).is_some_and(|t| t.walk == "water")
+        })
     }
 
     /// What stands on a cell, that the Abyss can't have under it (a jump's ends are said apart).
@@ -1926,12 +1966,10 @@ impl MapEditor {
                 ui.label(RichText::new(format!("{} · {}×{}", self.map.id, self.map.width, self.map.height)).size(12.0));
                 if let Some((x, z)) = self.ground_hit {
                     let t = self.map.terrain_at(x, z).unwrap_or("?");
-                    let l = match self.map.level_at(x, z).unwrap_or(0) {
-                        content::ABYSS => "the Abyss".to_string(),
-                        l => format!("level {l}"),
-                    };
+                    let (l, color) = level_text(self.map.level_at(x, z).unwrap_or(0));
                     ui.separator();
-                    ui.label(RichText::new(format!("{x}, {z} · {t} · {l}")).size(12.0).color(Color32::from_gray(150)));
+                    ui.label(RichText::new(format!("{x}, {z} · {t} ·")).size(12.0).color(Color32::from_gray(150)));
+                    ui.label(RichText::new(l).size(12.0).color(color.unwrap_or(Color32::from_gray(150))));
                 } else if let Some(id) = self.plane_hit.and_then(|p| self.around_at(p)) {
                     let name = self.around.maps.get(id).map(|n| n.map.name.clone()).unwrap_or_default();
                     ui.separator();
@@ -2295,14 +2333,32 @@ impl MapEditor {
             ui.spacing_mut().item_spacing.x = 3.0;
             ui.spacing_mut().button_padding = egui::vec2(5.0, 1.0);
             let about = format!(
-                "The level the tools work on: {:.1} cells up. A level is {:.1} cells, the character's height and some room. PageUp / PageDown",
+                "The level the tools work on: {:.1} cells up. A level is {:.1} cells, the character's height and some room. 0 is sea level; below it (blue, down to {}), the ocean floor under the water around it. PageUp / PageDown",
                 self.level as f32 * self.level_height,
-                self.level_height
+                self.level_height,
+                self.min_level
             );
             ui.label(RichText::new("Level").size(11.5).color(Color32::from_gray(150))).on_hover_text(&about);
             for l in self.min_level..=self.max_level as content::Level {
-                if ui.selectable_label(self.level == l, RichText::new(l.to_string()).size(11.5)).on_hover_text(&about).clicked() {
-                    self.level = l;
+                let mut text = RichText::new(l.to_string()).size(11.5);
+                if let (_, Some(c)) = level_text(l) {
+                    text = text.color(c);
+                }
+                if l == 0 {
+                    text = text.strong().underline();
+                }
+                if ui.selectable_label(self.level == l && !self.abyss, text).on_hover_text(&about).clicked() {
+                    (self.level, self.abyss) = (l, false);
+                }
+            }
+            // the Abyss: not a level the tools stand on, but what the Ground brush paints
+            ui.separator();
+            let r = ui.selectable_label(self.abyss, RichText::new("Abyss").size(11.5).color(ABYSS_RED)).on_hover_text(format!("{ABYSS_ABOUT} Paints with the Ground brush; the tools keep working on level {}.", self.level));
+            mark("uiAbyssLevel", &r);
+            if r.clicked() {
+                self.abyss = !self.abyss;
+                if self.abyss {
+                    self.tool = Tool::Ground;
                 }
             }
         });
@@ -2441,9 +2497,14 @@ impl MapEditor {
                 mark("uiBrush", &r);
                 ui.end_row();
             });
-            ui.add_enabled(!self.abyss, egui::Checkbox::new(&mut self.set_level, format!("Set the level to {}", self.level))).on_hover_text("Painted cells rise or sink to the chosen level; off: only the terrain changes");
-            const ABYSS_ABOUT: &str = "Reserved: the Abyss is a hole with no floor, kept for quests and zones to come. Nothing stands on it and no one walks onto it.";
-            let r = ui.checkbox(&mut self.abyss, RichText::new("Paint the Abyss (reserved)").color(Color32::from_rgb(220, 120, 110))).on_hover_text(ABYSS_ABOUT);
+            let to = if self.abyss { content::ABYSS } else { self.level };
+            let (name, color) = level_text(to);
+            let mut label = RichText::new(format!("Set the level to {}", name.trim_start_matches("level ")));
+            if let Some(c) = color {
+                label = label.color(c);
+            }
+            ui.add_enabled(!self.abyss, egui::Checkbox::new(&mut self.set_level, label)).on_hover_text("Painted cells rise or sink to the chosen level (below 0: the ocean floor); off: only the terrain changes");
+            let r = ui.checkbox(&mut self.abyss, RichText::new("Paint the Abyss (reserved)").color(ABYSS_RED)).on_hover_text(ABYSS_ABOUT);
             mark("uiAbyss", &r);
             if self.abyss {
                 hint(ui, ABYSS_ABOUT);
@@ -3246,7 +3307,7 @@ impl MapEditor {
                 // on the cell under the pointer, on its own ground
                 if let Some((x, z)) = self.ground_hit {
                     let size = (self.brush * 2 + 1) as f32;
-                    let l = self.map.ground_at(x, z).unwrap_or(0);
+                    let l = self.map.ground_at(x, z).unwrap_or_else(|| lowest_floor(&self.map));
                     let abyss = self.tool == Tool::Ground && self.abyss && !self.ramp.on && !self.floorer.on;
                     let color = if (self.tool == Tool::Trees && self.remove_cells) || abyss { [1.0, 0.35, 0.3, 0.4] } else { [1.0, 1.0, 1.0, 0.35] };
                     shapes.push(rect_at(x as f32 + 0.5, l as f32 * lh + 0.04, z as f32 + 0.5, size, size, color));
@@ -3295,8 +3356,14 @@ impl MapEditor {
                 shapes.push(rect_at(x as f32 + 0.5, y, z as f32 + 0.5, 1.0, 1.0, [1.0, 0.85, 0.2, 0.3]));
             }
         }
+        if self.painting() {
+            for (x, y, z) in self.abyss_marks() {
+                shapes.push(rect_at(x, y, z, 1.0, 1.0, ABYSS_TINT));
+            }
+        }
         if self.tool == Tool::Trees {
             let [x0, z0, x1, z1] = self.near_box();
+            let low = lowest_floor(&self.map);
             for z in z0..z1 {
                 for x in x0..x1 {
                     let i = self.map.index(x, z).unwrap();
@@ -3306,7 +3373,8 @@ impl MapEditor {
                         if Some(a as usize - 1) == self.area {
                             c[3] = 0.5;
                         }
-                        shapes.push(rect_at(x as f32 + 0.5, self.map.level[i] as f32 * lh + 0.05, z as f32 + 0.5, 1.0, 1.0, c));
+                        let l = self.map.ground_at(x, z).unwrap_or(low);
+                        shapes.push(rect_at(x as f32 + 0.5, l as f32 * lh + 0.05, z as f32 + 0.5, 1.0, 1.0, c));
                     }
                 }
             }
@@ -3367,6 +3435,14 @@ impl MapEditor {
         [(cx - reach).max(0), (cz - reach).max(0), (cx + reach).min(self.map.width as i32), (cz + reach).min(self.map.height as i32)]
     }
 
+    /// Where the Abyss's cells round the camera are marked while painting (cell centres, at
+    /// the map's lowest ground, never at the Abyss's own value far below it).
+    fn abyss_marks(&self) -> Vec<(f32, f32, f32)> {
+        let [x0, z0, x1, z1] = self.near_box();
+        let y = lowest_floor(&self.map) as f32 * self.level_height + 0.05;
+        (z0..z1).flat_map(|z| (x0..x1).map(move |x| (x, z))).filter(|&(x, z)| self.map.level_at(x, z) == Some(content::ABYSS)).map(|(x, z)| (x as f32 + 0.5, y, z as f32 + 0.5)).collect()
+    }
+
     /// What the trees and props in front of it are seen through for: the walker (at their
     /// chest), while there's one (on foot in the editor, and the overworld).
     fn see_through(&self, now: f64) -> Option<(Vec3, f32)> {
@@ -3412,5 +3488,167 @@ mod tests {
         ed.map.level[4 * 12 + 8] = -12;
         let down = |x: f32, z: f32| MapEditor::ground(&ed.map, 1.0, Vec3::new(x, 20.0, z), Vec3::NEG_Y);
         assert_eq!((down(8.5, 4.5), down(9.5, 4.5), down(10.5, 4.5)), (Some((8, 4)), Some((9, 4)), Some((10, 4))));
+    }
+
+    /// The ocean floor is ground below 0 painted as any other: the brush's terrain and level
+    /// on every cell, undone and redone whole, never refused; a word when no water is beside it,
+    /// none beside the pond, none when only the terrain changes.
+    #[test]
+    fn the_ground_brush_paints_the_ocean_floor() {
+        let mut ed = jumps::tests::editor();
+        let cell = |ed: &MapEditor, x: i32, z: i32| (ed.map.terrain_at(x, z).unwrap().to_string(), ed.map.level_at(x, z).unwrap());
+        // beside the pond (8, 2): a 3x3 of dirt at -5, no word
+        (ed.set_level, ed.level, ed.brush, ed.terrain) = (true, -5, 1, "dirt".into());
+        ed.checkpoint();
+        ed.paint_ground((8, 4));
+        assert!(ed.status.is_empty(), "{}", ed.status);
+        for (x, z) in [(7, 3), (8, 4), (9, 5)] {
+            assert_eq!(cell(&ed, x, z), ("dirt".to_string(), -5));
+        }
+        assert_eq!(cell(&ed, 8, 2), ("pond".to_string(), 1), "the water beside it is left alone");
+        // undone, the ground and its level come back; redone, the floor again
+        ed.undo();
+        assert_eq!(cell(&ed, 8, 4), ("grass".to_string(), 1));
+        ed.redo();
+        assert_eq!(cell(&ed, 8, 4), ("dirt".to_string(), -5));
+        // far from water, down to -20: painted all the same, with a word
+        ed.level = -20;
+        ed.paint_ground((2, 4));
+        assert_eq!(cell(&ed, 2, 4), ("dirt".to_string(), -20));
+        assert!(ed.status.starts_with("Level -20 under no water"), "{}", ed.status);
+        // water painted below 0 itself (a sunken lake): no word
+        ed.status.clear();
+        ed.terrain = "pond".into();
+        ed.paint_ground((2, 1));
+        assert_eq!(cell(&ed, 2, 1), ("pond".to_string(), -20));
+        assert!(ed.status.is_empty(), "{}", ed.status);
+        // "set the level" off: only the terrain changes, the floor keeps its level
+        (ed.set_level, ed.terrain) = (false, "grass".into());
+        ed.paint_ground((8, 4));
+        assert_eq!(cell(&ed, 8, 4), ("grass".to_string(), -5));
+        assert!(ed.status.is_empty(), "{}", ed.status);
+        // saved as the row characters of -5 and -20, and back
+        let (saved, _) = ed.map.records();
+        assert_eq!(&saved.levels[4][1..4], "[[[", "{:?}", saved.levels[4]);
+        assert_eq!(&saved.levels[4][7..10], "&&&", "{:?}", saved.levels[4]);
+    }
+
+    /// The Abyss reads apart from the levels: named and red, levels below 0 blue, 0 and up
+    /// plain; its cells are marked at the lowest ground, not at its value far below.
+    #[test]
+    fn the_abyss_is_shown_apart_at_the_lowest_ground() {
+        assert_eq!(level_text(content::ABYSS), ("the Abyss".to_string(), Some(ABYSS_RED)));
+        assert_eq!(level_text(-20), ("level -20".to_string(), Some(BELOW_0)));
+        assert_eq!(level_text(0), ("level 0".to_string(), None));
+        assert_eq!(level_text(9).1, None);
+        let mut ed = jumps::tests::editor();
+        ed.level_height = 1.0;
+        assert_eq!(lowest_floor(&ed.map), 0, "a map with no ground below 0: the lowest is 0");
+        assert!(ed.abyss_marks().is_empty());
+        ed.map.level[4 * 12 + 9] = content::ABYSS;
+        assert_eq!(lowest_floor(&ed.map), 0, "the Abyss isn't ground");
+        ed.map.level[4 * 12 + 8] = -7;
+        assert_eq!(lowest_floor(&ed.map), -7);
+        assert_eq!(ed.abyss_marks(), [(9.5, -7.0 + 0.05, 4.5)]);
+    }
+
+    /// A folder of its own under build/tests, for files written as the editor writes them.
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../build/tests").join(format!("mapedit-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        root
+    }
+
+    /// A map the editor wrote, opened again in the editor from its files.
+    fn reopen(ed: &mut MapEditor, root: &std::path::Path, id: &str) {
+        let loaded = content::disk::load(root);
+        let mut c = (*ed.content).clone();
+        c.maps.put(loaded.maps.get(id).unwrap().clone(), Space::Content);
+        ed.content = Arc::new(c);
+        // (changed: opened from its record, not stepped into from a neighbour)
+        ed.dirty = true;
+        ed.open(id);
+    }
+
+    /// Undo and redo take back and give again one dab at a time: a level below 0, then the
+    /// Abyss on top of it; the level picked stays a level all along.
+    #[test]
+    fn undo_and_redo_take_back_the_ocean_floor_and_the_abyss() {
+        let mut ed = jumps::tests::editor();
+        (ed.set_level, ed.level, ed.brush) = (true, -1, 0);
+        ed.checkpoint();
+        ed.paint_ground((8, 4));
+        ed.checkpoint();
+        ed.abyss = true;
+        ed.paint_ground((8, 4));
+        ed.paint_ground((9, 4));
+        let at = |ed: &MapEditor| (ed.map.level_at(8, 4).unwrap(), ed.map.level_at(9, 4).unwrap());
+        assert_eq!(at(&ed), (content::ABYSS, content::ABYSS));
+        ed.undo();
+        assert_eq!(at(&ed), (-1, 1), "the Abyss taken back: the floor under it again");
+        ed.undo();
+        assert_eq!(at(&ed), (1, 1), "the floor taken back: the ground as it was");
+        ed.redo();
+        assert_eq!(at(&ed), (-1, 1));
+        ed.redo();
+        assert_eq!(at(&ed), (content::ABYSS, content::ABYSS));
+        assert_eq!(ed.level, -1);
+    }
+
+    /// Saved to its file and opened again: -1, -20 and the Abyss come back where they were,
+    /// and saved once more, the file is word for word the same.
+    #[test]
+    fn the_ocean_floor_and_the_abyss_come_back_from_their_file() {
+        let mut ed = jumps::tests::editor();
+        (ed.set_level, ed.brush) = (true, 0);
+        for (cell, level, abyss) in [((8, 4), -1, false), ((9, 4), -20, false), ((10, 4), -20, true)] {
+            (ed.level, ed.abyss) = (level, abyss);
+            ed.paint_ground(cell);
+        }
+        let root = scratch("ocean-floor");
+        let (record, chunks) = ed.map.records();
+        assert!(!record.chunked() && chunks.is_empty());
+        let path = content::disk::save(&root, Space::Content, &record).unwrap();
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert!(written.contains("\"11111011![~1\""), "the row of -1, -20 and the Abyss: {written}");
+        reopen(&mut ed, &root, "field");
+        let level = |x| ed.map.level_at(x, 4).unwrap();
+        assert_eq!((level(8), level(9), level(10), level(7)), (-1, -20, content::ABYSS, 1));
+        assert_eq!(ed.map.level_at(8, 2), Some(1), "the pond's cell as it was");
+        assert!(!ed.dirty);
+        assert_eq!(content::to_text(&ed.map.records().0), written, "saved again: the same file");
+        let (saved, _) = ed.map.records();
+        assert_eq!(&saved.levels[4][7..11], "1![~", "{:?}", saved.levels[4]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A map of the game's with no ground below 0, opened in the editor, a level painted and
+    /// undone (and a level below 0 painted and undone), saved: its file word for word as it was.
+    #[test]
+    fn an_old_map_goes_through_the_editor_unchanged() {
+        let game = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let was = std::fs::read_to_string(game.join("content/data/maps/test_meadow.json")).unwrap().replace("\r\n", "\n");
+        let record: content::Map = serde_json::from_str(&was).unwrap();
+        assert!(!record.chunked(), "a map of rows");
+        let mut ed = jumps::tests::editor();
+        let mut c = (*ed.content).clone();
+        c.maps.put(record, Space::Content);
+        ed.content = Arc::new(c);
+        ed.dirty = true;
+        ed.open("test_meadow");
+        assert_eq!(ed.map.id, "test_meadow");
+        assert!(ed.map.level.iter().all(|&l| l >= 0), "an old map: nothing below 0");
+        (ed.set_level, ed.brush, ed.terrain) = (true, 1, ed.map.terrains[0].clone());
+        for level in [3, -1] {
+            ed.level = level;
+            ed.checkpoint();
+            ed.paint_ground((4, 4));
+            assert_eq!(ed.map.level_at(4, 4), Some(level));
+            ed.undo();
+        }
+        let root = scratch("old-map");
+        let path = content::disk::save(&root, Space::Content, &ed.map.records().0).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), was);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
