@@ -303,6 +303,7 @@ impl MapEditor {
         self.content = Arc::new(c);
         self.assets.dirty.insert(id.to_string());
         self.blocked = None;
+        self.swimmable = None;
     }
 
     /// Changes a creature where it is (its space), to save later.
@@ -527,6 +528,7 @@ impl MapEditor {
         self.need_buildings = true;
         self.extra_changed = true;
         self.blocked = None;
+        self.swimmable = None;
         // the files: the old record gone, the model moved, whatever else names it written
         let mut said = vec![format!("{old} is {new} now")];
         let mut written = 0;
@@ -733,6 +735,7 @@ impl MapEditor {
         self.need_buildings = true;
         self.extra_changed = true;
         self.blocked = None;
+        self.swimmable = None;
         // the files: the record gone, its model when asked, whatever else named it written
         let mut said = vec![format!("{} deleted", d.prop.name)];
         let mut written = 0;
@@ -1859,6 +1862,7 @@ impl MapEditor {
         self.need_buildings = true;
         self.extra_changed = true;
         self.blocked = None;
+        self.swimmable = None;
         let names: Vec<String> = changed.iter().filter_map(|p| p.file_name().map(|n| n.to_string_lossy().to_string())).collect();
         self.status = format!("Changed on disk, shown: {}", names.join(", "));
     }

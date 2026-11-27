@@ -731,6 +731,51 @@ pub struct Encounter {
     /// wild: who's around, by time of day ("morning", "day", "night"): (creature, level)
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub pools: BTreeMap<String, Vec<(String, u8)>>,
+    /// where the player must be for it (none: anywhere)
+    #[serde(skip_serializing_if = "is_default")]
+    pub condition: Condition,
+}
+
+/// Where a pool or an encounter applies, by where the player is: any field left out matches
+/// everywhere, so a record without one is as it always was.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Condition {
+    /// true: only below the surface (diving); false: only on the surface or on land; none: both
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub underwater: Option<bool>,
+    /// the player's level (its depth underwater, its cell's level on land): [least, most],
+    /// both included
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub elevation: Option<[Level; 2]>,
+}
+
+impl Condition {
+    /// Whether a player there matches: `underwater` while diving (depth below 0), at `level`
+    /// (the depth then, the cell's level otherwise).
+    pub fn matches(&self, underwater: bool, level: Level) -> bool {
+        self.underwater.is_none_or(|u| u == underwater) && self.elevation.is_none_or(|[lo, hi]| (lo..=hi).contains(&level))
+    }
+
+    /// What's wrong with it in a world whose levels go from `min_level` to `max_level`.
+    pub fn problems(&self, min_level: Level, max_level: u8) -> Vec<String> {
+        let mut out = vec![];
+        if let Some([lo, hi]) = self.elevation {
+            if lo == ABYSS || hi == ABYSS {
+                out.push("elevation: nobody stands on the Abyss".to_string());
+            } else if [lo, hi].iter().any(|&l| l < min_level || l as i32 > max_level as i32) {
+                out.push(format!("elevation {lo} to {hi}: levels are {min_level} to {max_level}"));
+            }
+            if lo > hi {
+                out.push(format!("elevation {lo} to {hi}: the least first"));
+            }
+            // underwater is a depth below 0
+            if self.underwater == Some(true) && lo >= 0 {
+                out.push(format!("elevation {lo} to {hi}: underwater is below level 0, never reached"));
+            }
+        }
+        out
+    }
 }
 
 /// A ready-made team (the player's starting party, test teams...).
@@ -2496,6 +2541,83 @@ impl World {
 mod tests {
     use super::*;
 
+    /// An encounter and a spawns record made before conditions read as matching everywhere,
+    /// and write back with no word more; one with conditions reads and writes as it is.
+    #[test]
+    fn records_without_a_condition_stay_as_they_were() {
+        let old = r#"{"id": "shore", "name": "Shore", "region": "west", "order": 1, "kind": "wild", "size": 1, "level": 5, "move_level": 1, "pools": {"day": [["finny", 5]]}}"#;
+        let e: Encounter = serde_json::from_str(old).unwrap();
+        assert_eq!(e.condition, Condition::default());
+        assert_eq!(serde_json::to_value(&e).unwrap(), serde_json::from_str::<serde_json::Value>(old).unwrap(), "nothing added");
+        let old = r#"{"id": "shore", "zones": {"a": {"day": [["finny", 5]]}}}"#;
+        let s: Spawns = serde_json::from_str(old).unwrap();
+        assert!(s.underwater.is_empty());
+        assert_eq!(serde_json::to_value(&s).unwrap(), serde_json::from_str::<serde_json::Value>(old).unwrap(), "nothing added");
+        let new = r#"{"id": "shore", "zones": {}, "underwater": [{"condition": {"underwater": true, "elevation": [-3, -1]}, "pools": {"day": [["finny", 6]]}}, {"pools": {"night": [["eel", 9]]}}]}"#;
+        let s: Spawns = serde_json::from_str(new).unwrap();
+        assert_eq!(s.underwater[0].condition, Condition { underwater: Some(true), elevation: Some([-3, -1]) });
+        assert_eq!(s.underwater[1].condition, Condition::default(), "no condition: anywhere");
+        assert_eq!(serde_json::to_value(&s).unwrap(), serde_json::from_str::<serde_json::Value>(new).unwrap());
+        assert_eq!(serde_json::from_str::<Spawns>(&crate::to_text(&s)).unwrap(), s, "through the file layout");
+    }
+
+    /// A condition's fields each narrow where it matches, both ends of the elevation included;
+    /// left out, they match everywhere.
+    #[test]
+    fn a_condition_matches_where_the_player_is() {
+        let any = Condition::default();
+        for (under, level) in [(true, -5), (false, 0), (false, 3), (false, -2)] {
+            assert!(any.matches(under, level), "{under} {level}");
+        }
+        let below = Condition { underwater: Some(true), elevation: None };
+        assert!(below.matches(true, -1) && below.matches(true, -20));
+        assert!(!below.matches(false, 0) && !below.matches(false, -2), "on the surface or on land");
+        let above = Condition { underwater: Some(false), elevation: None };
+        assert!(above.matches(false, 0) && above.matches(false, 4) && !above.matches(true, -1));
+        let band = Condition { underwater: None, elevation: Some([-3, -1]) };
+        assert!(band.matches(true, -3) && band.matches(true, -1) && band.matches(false, -2), "both ends");
+        assert!(!band.matches(true, -4) && !band.matches(true, 0) && !band.matches(false, 0));
+        let both = Condition { underwater: Some(true), elevation: Some([-3, -1]) };
+        assert!(both.matches(true, -2) && !both.matches(false, -2) && !both.matches(true, -5));
+    }
+
+    /// Reversed, out of the world's levels, on the Abyss, underwater at 0 or above: each said.
+    #[test]
+    fn a_conditions_problems_are_said() {
+        let at = |underwater, lo, hi| Condition { underwater, elevation: Some([lo, hi]) }.problems(-20, 9);
+        assert!(at(Some(true), -3, -1).is_empty() && at(None, -20, 9).is_empty() && at(Some(false), 0, 2).is_empty());
+        assert!(Condition::default().problems(-20, 9).is_empty());
+        assert_eq!(at(None, -1, -3), ["elevation -1 to -3: the least first"]);
+        assert_eq!(at(None, -21, -1), ["elevation -21 to -1: levels are -20 to 9"]);
+        assert_eq!(at(None, 0, 10), ["elevation 0 to 10: levels are -20 to 9"]);
+        assert_eq!(at(None, ABYSS, -1), ["elevation: nobody stands on the Abyss"]);
+        assert_eq!(at(Some(true), 0, 2), ["elevation 0 to 2: underwater is below level 0, never reached"]);
+        assert!(at(Some(true), -1, 2).is_empty(), "reached from -1");
+    }
+
+    /// Diving at a depth, the open water holds the creatures of every pool matching it, for the
+    /// time of day; none matching, nobody.
+    #[test]
+    fn the_open_water_holds_the_pools_matching_the_depth() {
+        let pool = |c: Condition, period: &str, who: &str| UnderwaterPool { condition: c, pools: [(period.to_string(), vec![(who.to_string(), 5)])].into() };
+        let s = Spawns {
+            id: "m".into(),
+            underwater: vec![
+                pool(Condition { underwater: Some(true), elevation: Some([-3, -1]) }, "day", "finny"),
+                pool(Condition { underwater: None, elevation: Some([-20, -4]) }, "day", "eel"),
+                pool(Condition::default(), "day", "bubble"),
+                pool(Condition::default(), "night", "glow"),
+                pool(Condition { underwater: Some(false), elevation: None }, "day", "gull"),
+            ],
+            ..Default::default()
+        };
+        let who = |period: &str, depth: Level| s.underwater_at(period, depth).into_iter().map(|(c, _)| c).collect::<Vec<_>>();
+        assert_eq!(who("day", -2), ["finny", "bubble"]);
+        assert_eq!(who("day", -5), ["eel", "bubble"], "a depth-5 diver never meets the -3 to -1 pool");
+        assert_eq!(who("night", -2), ["glow"]);
+        assert!(who("morning", -2).is_empty());
+    }
+
     #[test]
     fn rows_and_chunks_hold_the_same_cells() {
         let mut m = Map { id: "m".into(), width: 70, height: 20, ..Default::default() };
@@ -2658,6 +2780,29 @@ pub struct Spawns {
     /// the map's id
     pub id: String,
     pub zones: BTreeMap<String, BTreeMap<String, Vec<(String, u8)>>>,
+    /// who swims around a diving player, wherever they are on the map: every pool whose
+    /// condition matches the player's depth
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub underwater: Vec<UnderwaterPool>,
+}
+
+impl Spawns {
+    /// Who's around a diving player at `depth` (below 0) in `period`: the creatures of every
+    /// underwater pool whose condition matches, one after the other.
+    pub fn underwater_at(&self, period: &str, depth: Level) -> Vec<(String, u8)> {
+        self.underwater.iter().filter(|p| p.condition.matches(true, depth)).filter_map(|p| p.pools.get(period)).flatten().cloned().collect()
+    }
+}
+
+/// Creatures of the open water, by time of day, where its condition says.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UnderwaterPool {
+    #[serde(skip_serializing_if = "is_default")]
+    pub condition: Condition,
+    /// "morning", "day", "night" -> (creature, level)
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub pools: BTreeMap<String, Vec<(String, u8)>>,
 }
 
 /// A cell's level (one step of elevation): 0 up to the world's `max_level`, below 0 down to

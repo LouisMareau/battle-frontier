@@ -542,6 +542,15 @@ map with no `format` 2.
   (`spawns/<map>.json`), kept apart from the map because it names creatures: the editor
   saves it in `temporary/` while it names placeholders, in `content/` once it only names
   the game's own creatures (the check refuses a `content/` record naming a placeholder).
+  The Zones panel's **Underwater** section edits the pools of the open water: each has a
+  condition (Underwater: Any, Yes or No; "Only at some depths") and a creature list per
+  time of day. While the player dives, creatures also swim in the open water around them
+  (up to 6, 4 to 12 cells away, each at its own level), drawn by their distance in levels
+  from the diver: full on the diver's level, dimmed 1 away, faint 2 away, hidden 3 or more.
+  Touching a creature, or pressing A facing it, starts a wild battle only when it is on
+  the player's level and fully shown (the first wild encounter whose `condition` matches
+  and lists it; none, no battle). Details: `docs/research/underwater-spawns.md`,
+  `content/README.md`.
 - **Actors** are the people, creatures and things on a map with a life of their own
   (`actors`): each looks like a creature, a picture or a prop, stands at a cell, and keeps
   still, wanders an area (a few steps, a rest, a look around) or walks a path round and

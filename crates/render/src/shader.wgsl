@@ -1595,11 +1595,12 @@ fn vs_sprite_shadow(v: SpriteIn) -> SpriteOut {
 
 // billboards: alpha-tested, tinted (a tint over 1 flashes them white), and lit by the
 // lamps as if they faced them and up (they turn with the camera); a toon one gets the
-// ink lines round it
+// ink lines round it; a tint's alpha under 1 dithers it see-through (a creature dimmed a
+// level or two from a diver)
 @fragment
 fn fs_sprite_cutout(i: SpriteOut) -> Solid {
     let c = textureSample(tex, samp, i.uv);
-    if (c.a < 0.4) {
+    if (c.a < 0.4 || i.color.a < dither(i.clip.xy)) {
         discard;
     }
     let n = normalize(vec3<f32>(0.0, 1.0, 0.0) + normalize(g.camera.xyz - i.world));

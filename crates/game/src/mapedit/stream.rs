@@ -940,6 +940,7 @@ impl MapEditor {
         }
         if self.need_ground || self.need_cells || self.need_props || self.need_trees || self.need_buildings {
             self.blocked = None;
+            self.swimmable = None;
         }
         let mut guard = rs.renderer.write();
         let Some(r) = guard.callback_resources.get_mut::<SceneRenderer>() else { return };

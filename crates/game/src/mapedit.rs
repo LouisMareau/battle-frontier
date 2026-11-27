@@ -339,10 +339,14 @@ pub struct MapEditor {
     wall_fade: Option<walk::WallFade>,
     /// which cells block on foot (until the map changes)
     blocked: Option<Vec<bool>>,
+    /// which cells can be swum in (cleared with `blocked`)
+    swimmable: Option<Vec<bool>>,
     /// the moving things' mesh must be sent again
     extra_changed: bool,
     files: crate::platform::Files,
     zone_sel: Option<usize>,
+    /// the underwater pool picked in the Zones tool
+    water_sel: Option<usize>,
     /// the Zones tool links treelines (else it paints zones)
     linking: bool,
     link_drag: Option<Vec<(i32, i32)>>,
@@ -900,9 +904,11 @@ impl MapEditor {
             front: Default::default(),
             wall_fade: None,
             blocked: None,
+            swimmable: None,
             extra_changed: false,
             files,
             zone_sel: None,
+            water_sel: None,
             linking: false,
             link_drag: None,
             hover_treeline: vec![],
@@ -1168,6 +1174,7 @@ impl MapEditor {
         (self.placed_lights, self.placed_sounds, self.along_hook) = (None, None, None);
         self.load_spawns();
         self.zone_sel = None;
+        self.water_sel = None;
         self.walker = None;
         self.extra_changed = true;
         self.draft = None;
@@ -1204,6 +1211,7 @@ impl MapEditor {
         self.load_spawns();
         self.spawner.reset();
         self.zone_sel = None;
+        self.water_sel = None;
         self.extra_changed = true;
         self.draft = None;
         self.selected_building = None;
@@ -1222,6 +1230,7 @@ impl MapEditor {
         self.evt = Default::default();
         self.rebuild_actors();
         self.blocked = None;
+        self.swimmable = None;
         self.fade = None;
         self.wall_fade = None;
         // what the map before gave off (the new one's squares came with it: `stream` sees
@@ -1262,6 +1271,7 @@ impl MapEditor {
     fn keep_selection(&mut self) {
         self.spawner.reset();
         self.zone_sel = self.zone_sel.filter(|&i| i < self.map.zones.len());
+        self.water_sel = self.water_sel.filter(|&i| i < self.spawns.underwater.len());
         self.selected = self.selected.filter(|&i| i < self.map.props.len());
         self.selected_building = self.selected_building.filter(|&i| i < self.map.buildings.len());
         self.ramp.selected = self.ramp.selected.filter(|&i| i < self.map.ramps.len());

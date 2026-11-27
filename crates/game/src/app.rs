@@ -325,6 +325,8 @@ pub struct GameApp {
     /// the user's own editor, parked while a pull request is reviewed in another
     parked_review: Option<Box<MapEditor>>,
     pending: Option<crate::mapedit::Request>,
+    /// a roaming creature met on the map, at its level: it leads the wild battle coming
+    wild_leader: Option<(String, u8)>,
     /// the overworld asks to leave, and what it last saved (and when)
     leaving: bool,
     last_save: Option<SaveGame>,
@@ -435,7 +437,7 @@ impl GameApp {
         GameApp {
             files, content: None, dex: None, party: vec![], fielded: vec![], player_sprite: None, options, screen: Screen::Boot, input: Input::default(),
             stats: Stats::default(), icons: HashMap::new(), pictures: HashMap::new(), fx_failed: std::collections::HashSet::new(), fx_meshes_shown: false, error: None, cli, started_at: platform::now_ms(), menu_sel: 0, hitches: vec![],
-            draws: DrawStats::default(), perf_panel: false, audio, parked: None, parked_review: None, pending: None, leaving: false, last_save: None, last_save_at: 0.0, bag_in: BTreeMap::new(),
+            draws: DrawStats::default(), perf_panel: false, audio, parked: None, parked_review: None, pending: None, wild_leader: None, leaving: false, last_save: None, last_save_at: 0.0, bag_in: BTreeMap::new(),
             title: Default::default(), pads: crate::pads::Pads::new(), battles_options: false, battles_options_ui: Default::default(), menu_world: None, battles_back: false, editor_map: None, welcomed: false, no_battles: None, saved_at: (f64::NEG_INFINITY, None), last_state: "boot",
             hud: Default::default(), frost: None,
         }
@@ -548,6 +550,7 @@ impl GameApp {
             // none of the team can fight any more (all lost for good): no battle, the story
             // goes on
             Some(_) if ed.playing() && ed.team.battle_order(&crate::team::ids(&self.party)).is_empty() => {
+                self.wild_leader = None;
                 ed.resume_after_battle();
                 self.screen = Self::screen_of(ed);
             }
@@ -561,6 +564,7 @@ impl GameApp {
                 self.start(i);
             }
             _ => {
+                self.wild_leader = None;
                 ed.resume_after_battle();
                 self.screen = Self::screen_of(ed);
             }
@@ -687,6 +691,7 @@ impl GameApp {
         for pool in e.pools.values() {
             keys.extend(pool.iter().map(|(c, _)| c.clone()));
         }
+        keys.extend(self.wild_leader.iter().map(|(c, _)| c.clone()));
         keys.sort();
         keys.dedup();
         let mut textures = vec![];
@@ -780,6 +785,7 @@ impl GameApp {
         platform::set_hook("battleparty", &self.fielded.iter().filter_map(|&i| ids.get(i).map(String::as_str)).collect::<Vec<_>>().join(","));
         self.bag_in = self.bag_for_battle();
         let director = self.make_battle(encounter, period, hours, spot, player_key, foe_key);
+        self.wild_leader = None;
         self.screen = Screen::Battle(Box::new(director), encounter);
         Ok(true)
     }
@@ -824,7 +830,11 @@ impl GameApp {
         let mut wild_pool = vec![];
         let foe_party: Vec<Mon> = if kind == BattleKind::Wild {
             wild_pool = pool(e, period);
-            let (sp, lv) = rng.pick(&wild_pool).clone();
+            // a roaming creature met on the map leads; else whoever the pool gives
+            let (sp, lv) = match self.wild_leader.clone().filter(|(c, _)| dex.try_sp(c).is_some()) {
+                Some(leader) => leader,
+                None => rng.pick(&wild_pool).clone(),
+            };
             vec![create_mon(&dex, &MonSpec::new(&sp, lv), Some(&mut rng), &cfg)]
         } else {
             e.party.iter().map(|m| create_mon(&dex, &spec(m, e.move_level), Some(&mut rng), &cfg)).collect()
@@ -1770,8 +1780,16 @@ impl eframe::App for GameApp {
         if options_changed {
             self.keep_options();
         }
-        if let Some(crate::mapedit::Request::Battle(id)) = self.pending.take() {
-            self.battle_from_map(&id);
+        match self.pending.take() {
+            Some(crate::mapedit::Request::Battle(id)) => {
+                self.wild_leader = None;
+                self.battle_from_map(&id);
+            }
+            Some(crate::mapedit::Request::Wild { encounter, creature, level }) => {
+                self.wild_leader = Some((creature, level));
+                self.battle_from_map(&encounter);
+            }
+            None => {}
         }
         if std::mem::take(&mut self.leaving) {
             self.leave_overworld();

@@ -43,6 +43,36 @@ the cell they swim over. A cell at level 0 with water terrain is a surface with 
 can be swum on but not dived into. The Abyss is never entered, at any depth. A prop that
 blocks on a sea floor blocks that cell at every depth.
 
+**Creatures underwater.** Below the surface, creatures swim in the open water around the
+diver, with no zone needed. Who comes is set in the map's spawns record (`spawns/<map>.json`)
+by `underwater`, a list of pools, each with a `condition` and `pools` by time of day
+(`morning`, `day`, `night`), each a list of `[creature, level]`:
+
+```json
+"underwater": [
+  { "condition": { "underwater": true, "elevation": [-3, -1] },
+    "pools": { "day": [["finny", 6]], "night": [["finny", 6]] } } ]
+```
+
+A `condition` says where a pool applies, and a field left out matches everywhere:
+`underwater` (`true`: only while diving, `false`: only on the surface or on land) and
+`elevation` (`[least, most]`, both included: the diver's depth underwater, the cell's level
+on land). The pools whose condition matches the diver's depth are put together. Open water
+only fills while diving, so a pool with `underwater: false`, or with a lowest level of 0 or
+above, is flagged by the check. An `encounter` takes the same `condition`; the wild battle
+started from a roaming creature uses the first wild encounter whose condition matches and
+whose pools list that creature (with none, the creature is only scenery and starts no
+battle). Records without a `condition` load and save as before.
+
+Up to 6 creatures swim at once, 4 to 12 cells from the diver, each at a level of its own
+within 4 levels of the diver's, never under the floor or above the surface. They leave when the
+diver surfaces, swims off, or is more than 4 levels away. A creature is drawn by how many
+levels it is from the diver: on the diver's level at full strength, 1 away dimmed (55%), 2
+away faint (25%), 3 or more hidden; it fades to a new look in 0.3 s when the diver changes
+level. Only a creature on the diver's level, fully there, can be battled (touch it, or press A
+facing it); dimmed and hidden ones can't, and don't block the way. The same holds on land: a
+creature on another level can't be battled. The reasons are in `docs/research/underwater-spawns.md`.
+
 Big maps are chunk files: `data/maps/<id>.json` says `"chunk": 64` and lists its
 `terrains`, and `data/maps/<id>/<x>_<z>.json` holds each 64 × 64 square's cells as rows of
 numbers (terrain index, level, tree area, zone); a square with no file is blank.

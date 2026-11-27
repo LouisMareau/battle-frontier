@@ -56,6 +56,22 @@ impl WorldMap {
         !self.props.iter().any(|p| content.props.get(&p.prop).is_some_and(|q| q.blocks && self.along_ramp(p, q).is_none()) && self.footprint(p, content).contains(&(x, z)))
     }
 
+    /// Which cells a swimmer may be in (`swim_free` for every cell, the props looked at once).
+    pub fn swimmable(&self, content: &Content) -> Vec<bool> {
+        let water: Vec<bool> = self.terrains.iter().map(|id| content.terrains.get(id).is_some_and(|t| t.walk == "water")).collect();
+        let mut out: Vec<bool> = (0..self.level.len()).map(|i| water.get(self.terrain[i] as usize).copied().unwrap_or(false) && self.level[i] != ABYSS && self.area[i] == 0).collect();
+        for p in &self.props {
+            if content.props.get(&p.prop).is_some_and(|q| q.blocks && self.along_ramp(p, q).is_none()) {
+                for (x, z) in self.footprint(p, content) {
+                    if let Some(i) = self.index(x, z) {
+                        out[i] = false;
+                    }
+                }
+            }
+        }
+        out
+    }
+
     /// One level down from `depth` over `cell`: needs a diver in the party, water there, a floor
     /// below the new depth (never the Abyss) and the world's deepest level not passed.
     pub fn dive(&self, content: &Content, cell: (i32, i32), depth: Level, can_dive: bool, min_level: Level) -> Result<Level, Refusal> {
@@ -135,6 +151,18 @@ mod tests {
         m.level[cliff] = 1;
         m.props.push(content::Placed { prop: "rock".into(), at: [4.5, 1.5], level: -2, ..Default::default() });
         (m, c)
+    }
+
+    #[test]
+    fn the_swimmable_grid_is_swim_free_for_every_cell() {
+        let (m, c) = sea();
+        let grid = m.swimmable(&c);
+        for z in 0..3 {
+            for x in 0..7 {
+                assert_eq!(grid[m.index(x, z).unwrap()], m.swim_free(&c, x, z), "({x}, {z})");
+            }
+        }
+        assert!(grid[m.index(3, 0).unwrap()] && !grid[m.index(4, 1).unwrap()] && !grid[m.index(6, 0).unwrap()] && !grid[m.index(1, 0).unwrap()]);
     }
 
     #[test]

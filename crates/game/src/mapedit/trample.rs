@@ -119,9 +119,10 @@ impl MapEditor {
             }
         }
         for r in &self.spawner.roamers {
-            if r.presence > 0.05 {
+            // one a level or more off a diver swims clear of the grass
+            if r.presence > 0.05 && self.roamer_level_with_player(r) {
                 let kg = self.content.creatures.get(&r.creature).map(|c| c.body.weight_kg).filter(|kg| *kg > 0.0).unwrap_or(CREATURE_KG);
-                who.push((Who::Roamer(r.id), Vec3::new(r.pos.x, self.ground_at(r.pos.x, r.pos.y), r.pos.y), 0.7 * r.presence, kg));
+                who.push((Who::Roamer(r.id), self.roamer_feet(r), 0.7 * r.presence, kg));
             }
         }
         for &(w, at, _, _) in &who {

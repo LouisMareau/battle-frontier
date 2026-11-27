@@ -317,6 +317,7 @@ impl MapEditor {
                         self.need_props = true;
                         self.need_buildings = true;
                         self.blocked = None;
+                        self.swimmable = None;
                         let renamed = if s.renamed.is_empty() { String::new() } else { format!(" ({})", s.renamed.iter().map(|(a, b)| format!("{a} is {b} here")).collect::<Vec<_>>().join(", ")) };
                         self.status = format!("Put down {}: {}{renamed}", t.name, t.summary());
                         crate::platform::set_hook("stamped", &format!("{id}@{},{}", corner[0], corner[1]));

@@ -28,6 +28,9 @@ pub(super) enum EventRef {
 pub enum Request {
     /// a battle; the script goes on after it
     Battle(String),
+    /// a wild battle with a roaming creature met on the map: the encounter, and the creature
+    /// and level that lead it
+    Wild { encounter: String, creature: String, level: u8 },
 }
 
 /// What a click on the map does next, in the Events tool.
@@ -425,6 +428,10 @@ impl MapEditor {
             }
             if self.story.machine.is_none() && a {
                 self.try_interact();
+            }
+            // a roaming creature touched, or faced with A
+            if self.story.machine.is_none() && self.story.request.is_none() {
+                self.meet_roamer(a);
             }
         }
         // the script goes on

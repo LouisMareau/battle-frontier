@@ -207,6 +207,7 @@ impl MapEditor {
         let inside = self.walker.as_ref().and_then(|w| w.inside);
         self.walker = Some(Walker { cell, from: pos, to: pos, t0: 0.0, dur: STEP_MS, hop: 0.0, upstairs: None, facing, inside, route: VecDeque::new(), free_moving: false, depth: 0, eased: false });
         self.blocked = Some(self.map.blocked(&self.content));
+        self.swimmable = None;
         self.story.started = false;
         // standing on cells counts as entering them
         self.story.last_cell = None;
@@ -397,6 +398,7 @@ impl MapEditor {
         }
         if self.blocked.is_none() {
             self.blocked = Some(self.map.blocked(&self.content));
+            self.swimmable = None;
         }
         let typing = ctx.egui_wants_keyboard_input();
         // a script has the floor, or the HUD has the game's buttons: the arrows do nothing
@@ -789,6 +791,10 @@ impl MapEditor {
             // those the camera faces no more rise back; those it faces now go
             faded(walls(w.from.minus(w.to)), k);
             faded(walls(w.to.minus(w.from)), 1.0 - k);
+        }
+        // the roaming creatures dimmed a level or two from a diver
+        for (part, alpha) in self.creature_faded() {
+            faded(part, alpha);
         }
         (moving, out)
     }

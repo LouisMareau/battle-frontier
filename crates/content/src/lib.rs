@@ -644,6 +644,7 @@ impl Content {
                 }
             }
         };
+        let world = self.world();
         for e in self.encounters.iter() {
             let at = format!("encounters/{}", e.id);
             if !self.regions.contains(&e.region) {
@@ -659,6 +660,7 @@ impl Content {
                     }
                 }
             }
+            out.extend(e.condition.problems(world.min_level, world.max_level).into_iter().map(|p| format!("{at}: condition: {p}")));
         }
         for p in self.parties.iter() {
             for m in &p.members {
@@ -830,7 +832,6 @@ impl Content {
                 (None, false) => {}
             }
         }
-        let world = self.world();
         for m in self.maps.iter() {
             out.extend(self.check_map(m, &world));
         }
@@ -848,10 +849,7 @@ impl Content {
                 out.push(format!("{at}: no map \"{}\"", s.id));
                 continue;
             };
-            for (mark, periods) in &s.zones {
-                if !map.zones.iter().any(|z| &z.mark == mark) {
-                    out.push(format!("{at}: zone \"{mark}\", the map has none"));
-                }
+            let periods_of = |at: &str, periods: &BTreeMap<String, Vec<(String, u8)>>, out: &mut Vec<String>| {
                 for (period, pool) in periods {
                     if !matches!(period.as_str(), "morning" | "day" | "night") {
                         out.push(format!("{at}: \"{period}\" isn't morning, day or night"));
@@ -866,6 +864,20 @@ impl Content {
                             _ => {}
                         }
                     }
+                }
+            };
+            for (mark, periods) in &s.zones {
+                if !map.zones.iter().any(|z| &z.mark == mark) {
+                    out.push(format!("{at}: zone \"{mark}\", the map has none"));
+                }
+                periods_of(&at, periods, &mut out);
+            }
+            for (k, pool) in s.underwater.iter().enumerate() {
+                let at = format!("{at}: underwater pool {}", k + 1);
+                periods_of(&at, &pool.pools, &mut out);
+                out.extend(pool.condition.problems(world.min_level, world.max_level).into_iter().map(|p| format!("{at}: condition: {p}")));
+                if pool.condition.underwater == Some(false) {
+                    out.push(format!("{at}: condition: underwater false, but the open water only fills while diving"));
                 }
             }
         }
@@ -2053,5 +2065,63 @@ mod tests {
         assert!(!to_text(&Prop::default()).contains("ramp"));
         // a prop along ramps fits the ramp: it isn't scaled
         assert!(!stairs.scalable() && stairs.folders() == ["Ramps"]);
+    }
+
+    /// The open water of a map, by depth: nothing said of a good one; a reversed, out of range
+    /// or Abyss elevation, underwater at 0 or above, the open water for the surface, a time of
+    /// day that isn't one, a creature that isn't there, each said; an encounter's condition too.
+    #[test]
+    fn underwater_pools_and_encounter_conditions_are_checked() {
+        let example = r#"{ "id": "west_shores",
+          "zones": { },
+          "underwater": [
+            { "condition": { "underwater": true, "elevation": [-3, -1] },
+              "pools": { "day": [["finny", 6], ["bubblet", 8]], "night": [["finny", 6]] } },
+            { "condition": { "underwater": true, "elevation": [-20, -4] },
+              "pools": { "day": [["abyssal", 20]] } } ] }"#;
+        let mut c = Content::default();
+        for id in ["finny", "bubblet", "abyssal"] {
+            c.creatures.put(Creature { id: id.into(), name: id.into(), ..Default::default() }, Space::Content);
+        }
+        c.regions.put(Region { id: "west".into(), name: "West".into(), ..Default::default() }, Space::Content);
+        c.maps.put(Map { id: "west_shores".into(), name: "West shores".into(), width: 1, height: 1, ..Default::default() }, Space::Content);
+        let said = |c: &Content, what: &str| c.validate().into_iter().filter(|p| p.starts_with(what)).collect::<Vec<_>>();
+        let example: Spawns = serde_json::from_str(example).unwrap();
+        assert_eq!(example.underwater_at("day", -2).len(), 2);
+        c.spawns.put(example.clone(), Space::Content);
+        assert!(said(&c, "spawns/").is_empty(), "{:?}", said(&c, "spawns/"));
+        let mut bad = example.clone();
+        bad.underwater[0].condition.elevation = Some([-1, -3]);
+        bad.underwater[1].condition.elevation = Some([-21, -4]);
+        bad.underwater.push(UnderwaterPool { condition: Condition { underwater: Some(true), elevation: Some([0, 2]) }, pools: [("dusk".to_string(), vec![("ghost".to_string(), 5)])].into() });
+        bad.underwater.push(UnderwaterPool { condition: Condition { underwater: Some(false), elevation: Some([ABYSS, 0]) }, ..Default::default() });
+        c.spawns.put(bad, Space::Content);
+        assert_eq!(
+            said(&c, "spawns/"),
+            [
+                "spawns/west_shores: underwater pool 1: condition: elevation -1 to -3: the least first",
+                "spawns/west_shores: underwater pool 2: condition: elevation -21 to -4: levels are -20 to 9",
+                "spawns/west_shores: underwater pool 3: \"dusk\" isn't morning, day or night",
+                "spawns/west_shores: underwater pool 3: creature \"ghost\", no such creature",
+                "spawns/west_shores: underwater pool 3: condition: elevation 0 to 2: underwater is below level 0, never reached",
+                "spawns/west_shores: underwater pool 4: condition: elevation: nobody stands on the Abyss",
+                "spawns/west_shores: underwater pool 4: condition: underwater false, but the open water only fills while diving",
+            ]
+        );
+        // the open water of a game's record names the game's own creatures only
+        c.spawns.put(example, Space::Content);
+        let mut only_temp = c.clone();
+        only_temp.creatures = Default::default();
+        for id in ["finny", "bubblet"] {
+            only_temp.creatures.put(Creature { id: id.into(), name: id.into(), ..Default::default() }, Space::Content);
+        }
+        only_temp.creatures.put(Creature { id: "abyssal".into(), name: "abyssal".into(), ..Default::default() }, Space::Temporary);
+        assert_eq!(said(&only_temp, "spawns/"), ["spawns/west_shores: underwater pool 2: in content/ but names the placeholder \"abyssal\": save it in temporary/"]);
+        // an encounter: no condition, nothing said; a bad one said
+        let shore = Encounter { id: "shore".into(), name: "Shore".into(), region: "west".into(), kind: "wild".into(), ..Default::default() };
+        c.encounters.put(shore.clone(), Space::Content);
+        assert!(said(&c, "encounters/").is_empty(), "{:?}", said(&c, "encounters/"));
+        c.encounters.put(Encounter { condition: Condition { underwater: Some(true), elevation: Some([1, 3]) }, ..shore }, Space::Content);
+        assert_eq!(said(&c, "encounters/"), ["encounters/shore: condition: elevation 1 to 3: underwater is below level 0, never reached"]);
     }
 }
