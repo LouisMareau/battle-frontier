@@ -712,11 +712,9 @@ fn hint(ui: &mut egui::Ui, text: &str) {
 }
 
 /// Levels below 0 (the ocean floor, under water), in blue; the Abyss, in red, wherever
-/// they're shown.
+/// they're named (its cells on the map show only as the shader's dark water).
 const BELOW_0: Color32 = Color32::from_rgb(110, 160, 220);
 const ABYSS_RED: Color32 = Color32::from_rgb(220, 120, 110);
-/// The Abyss's cells in the grid, while painting: dark red, at the lowest ground.
-const ABYSS_TINT: [f32; 4] = [0.55, 0.08, 0.08, 0.55];
 const ABYSS_ABOUT: &str = "Reserved: the Abyss is a hole with no floor, kept for quests and zones to come. Nothing stands on it and no one walks onto it.";
 
 /// A level as the editor names it, and its colour (None: the usual text's).
@@ -3398,11 +3396,6 @@ impl MapEditor {
                 shapes.push(rect_at(x as f32 + 0.5, y, z as f32 + 0.5, 1.0, 1.0, [1.0, 0.85, 0.2, 0.3]));
             }
         }
-        if self.painting() {
-            for (x, y, z) in self.abyss_marks() {
-                shapes.push(rect_at(x, y, z, 1.0, 1.0, ABYSS_TINT));
-            }
-        }
         if self.tool == Tool::Trees {
             let [x0, z0, x1, z1] = self.near_box();
             let low = lowest_floor(&self.map);
@@ -3476,14 +3469,6 @@ impl MapEditor {
         let reach = (self.cam.distance * self.cam.zoom * 2.0 + 24.0) as i32;
         let (cx, cz) = (self.cam.target.x as i32, self.cam.target.z as i32);
         [(cx - reach).max(0), (cz - reach).max(0), (cx + reach).min(self.map.width as i32), (cz + reach).min(self.map.height as i32)]
-    }
-
-    /// Where the Abyss's cells round the camera are marked while painting (cell centres, at
-    /// the map's lowest ground, never at the Abyss's own value far below it).
-    fn abyss_marks(&self) -> Vec<(f32, f32, f32)> {
-        let [x0, z0, x1, z1] = self.near_box();
-        let y = lowest_floor(&self.map) as f32 * self.level_height + 0.05;
-        (z0..z1).flat_map(|z| (x0..x1).map(move |x| (x, z))).filter(|&(x, z)| self.map.level_at(x, z) == Some(content::ABYSS)).map(|(x, z)| (x as f32 + 0.5, y, z as f32 + 0.5)).collect()
     }
 
     /// What the trees and props in front of it are seen through for: the walker (at their
@@ -3577,22 +3562,32 @@ mod tests {
     }
 
     /// The Abyss reads apart from the levels: named and red, levels below 0 blue, 0 and up
-    /// plain; its cells are marked at the lowest ground, not at its value far below.
+    /// plain; the lowest ground leaves the Abyss out.
     #[test]
-    fn the_abyss_is_shown_apart_at_the_lowest_ground() {
+    fn the_abyss_is_named_apart_from_the_levels() {
         assert_eq!(level_text(content::ABYSS), ("the Abyss".to_string(), Some(ABYSS_RED)));
         assert_eq!(level_text(-20), ("level -20".to_string(), Some(BELOW_0)));
         assert_eq!(level_text(0), ("level 0".to_string(), None));
         assert_eq!(level_text(9).1, None);
         let mut ed = jumps::tests::editor();
-        ed.level_height = 1.0;
         assert_eq!(lowest_floor(&ed.map), 0, "a map with no ground below 0: the lowest is 0");
-        assert!(ed.abyss_marks().is_empty());
         ed.map.level[4 * 12 + 9] = content::ABYSS;
         assert_eq!(lowest_floor(&ed.map), 0, "the Abyss isn't ground");
         ed.map.level[4 * 12 + 8] = -7;
         assert_eq!(lowest_floor(&ed.map), -7);
-        assert_eq!(ed.abyss_marks(), [(9.5, -7.0 + 0.05, 4.5)]);
+    }
+
+    /// Painting puts no mark over the Abyss's cells: they show as the shader's dark water
+    /// alone, with as many shapes over the map as without the Abyss.
+    #[test]
+    fn painting_leaves_no_mark_over_the_abyss() {
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let mut ed = jumps::tests::editor();
+        ed.tool = Tool::Ground;
+        assert!(ed.painting());
+        let before = ed.frame(0.0, rect).shapes.len();
+        ed.map.level[4 * 12 + 9] = content::ABYSS;
+        assert_eq!(ed.frame(0.0, rect).shapes.len(), before);
     }
 
     /// A folder of its own under build/tests, for files written as the editor writes them.

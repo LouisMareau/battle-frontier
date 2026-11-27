@@ -795,7 +795,7 @@ painted cells, the bottom bar says so in one line, and the cells are painted all
 **Abyss** (the red choice at the end of the level row, or the brush's "Paint the Abyss") paints
 a hole with no floor, reserved for quests and zones to come: it is never a level the tools work
 on, it refuses cells that hold a building, a prop, an actor or a flooring, and while you paint
-its cells are marked dark red at the map's lowest ground. On its **Ramps** tab, a drag along the top of
+its cells show as the dark, bottomless water, with no red mark over them. On its **Ramps** tab, a drag along the top of
 a step (the cells a level up, where the ground steps down one level) makes them a ramp down to
 the ground below, one cell deep (a click, one of a cell; at a corner it goes down the side the
 camera is on; a drag that runs on past the step's end is cut back to it), and says why not when
