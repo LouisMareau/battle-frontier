@@ -1,0 +1,93 @@
+# Development
+
+How to build, run and check the game, the desktop flags and browser hooks the checks use, and how the site is checked and deployed. Moved from the README, text unchanged.
+
+## Running it
+
+Needs Rust (stable, with the `wasm32-unknown-unknown` target), [Trunk](https://trunkrs.dev)
+for the web build, Node 22+ and a Chrome for the checks. Build output goes to `build/` (set in `.cargo/config.toml`, with 8 parallel jobs).
+
+```bash
+cargo run -p engine-content --bin content -- check   # what's in content/ and temporary/, every broken reference
+cargo test -p engine-core              # the battle rules on their own fixtures: 15 tests, incl. 60 simulated battles and every mechanic
+cargo test -p engine-world             # maps: records round-trip, tree areas
+cargo run -p engine-game --release     # the desktop game (run from this folder, or set GAME_ROOT)
+cargo run -p engine-game --release -- --explore [ID]   # straight into the overworld (the saved map, or ID)
+trunk build --release                  # the site in build/dist/ (content/ only, never temporary/)
+node tools/serve.mjs                   # serves the site at http://localhost:8080, with temporary/ next to it
+node tools/check.mjs [seconds=60]      # plays battles in a headless Chrome (needs creatures and encounters), frame times -> screenshots/
+node tools/frames.mjs [encounter]      # frame times of one encounter, second by second
+node tools/perf.mjs [tile=4] [size=3840x2160]   # how fast it draws, uncapped: menu, map views, editing (a prop, strokes of each kind, an undo), walking, a battle
+node tools/mapcheck.mjs [map=ID]       # drives the map editor (paint, levels, props, trees, undo, download)
+node tools/buildcheck.mjs              # drives the Build tool (footprint, doors, floors, confirm, walk in, turn, move)
+node tools/tilecheck.mjs               # cell by cell: flooring, wall styles, a hole upstairs (walked up to)
+node tools/floorcheck.mjs              # floors laid with a set of tiles: a house's floor painted all over with the flagstones, every two cells side by side agreeing (each long slab whole), laid again another way, a slab put by hand staying as put, a long half put mirrored across the house's middle with the set laid round both; the grass out of doors laid so too (the Ground tool's Floors tab), a cell taken away, halves put with quarter turns round a corner picked on the map and with both mirrors, taken away all round and undone in one step; the tiles, turns, mirrored and hand-put ones in the download
+node tools/rampcheck.mjs               # ramps: one dragged along a step's top, refused two levels down, two rows deep or where nothing's a level down, walked up, down and along (not off its sides, nor up the cliff beside), picked, smoothed, removed and back, saved; stone stairs from the asset browser refused off a ramp and laid along one (every tread stone, flush at its foot and top), a mud slide on one rising west, both saved; gone when a cell of it is painted to another level, the stairs with it
+node tools/undercheck.mjs              # dug ground: on a made-up mountain, in up a mouth's dug ramp, along a tunnel, up a dug ramp into a cavern and out again, the walker's floor and height a level up at each ramp, never through a wall nor onto the top; the ground over it cut away (no sky through the hill) and back outside; saved with each ramp's floor, opened again the same
+node tools/grasscheck.mjs              # grown grass as copies: a field of a made-up 16,000-vertex grass, culled on the GPU, its vertices within what the picture shows near, mid and far (the finest levels up close, none far off), the frame rate, no error
+node tools/bladecheck.mjs [--webgl]    # a meadow made on the GPU: a field of grass, daisies and poppies, culled on the GPU, the finest templates up close and the simplest far off, only a few of a cell's blades from the farthest, its vertices within what the picture shows, the frame rate, no error; the blades swaying in the wind up close (the picture changing moment to moment), still when the wind is calm and when the plants are rigid, giving way round the walker's feet (the picture there differs with the trampling on and off, not further off); --webgl: on WebGL 2 (WebGPU hidden), culled on the CPU patch by patch
+node tools/jumpcheck.mjs               # jumps: two clicks two cells apart over a ditch, refused onto another level and into a pond (saying why), jumped over and back on foot in an arc, a ledge jumped down with Shift (not without, never back up), one way (there, never back) and turned round, an end's level kept under the brush, removed with Delete and back with an undo, saved
+node tools/divecheck.mjs               # diving: the water stops a walker with no diver; with one, out onto the sea, down a level at a time to the floor (sinking softly, the camera following, the depth beside the map's name), no deeper than the floor, not ashore under water, walled by a shallower floor, never into the Abyss, up to the surface and no higher, ashore
+node tools/levelcheck.mjs              # painting levels: the brush on the cell under the pointer, on its own ground, whatever the level picked (raised from the lowland, sunk from a hill's top), a stroke held still painting its own cells and no more, ground raised to meet a hill's top joining it with no seam, a pit sunk below 0 and the Abyss painted in it (both found by the pointer), saved
+node tools/zonecheck.mjs               # creatures roaming, the debug view, a zone painted and linked to a treeline
+node tools/menucheck.mjs               # the main menu: Continue, New game (and its question), the Options kept, the Editor's welcome and Menu, where new games start ("Start new games here", picked on the map: clicked, dragged to face a way, turned, marked, in the World view), Publish in the browser against a stand-in GitHub (its sign-in starting with a token, signed in by a code instead, the start saved sent as a pull request from a fork, signed out; a code GitHub keeps turning away given up on, a token pasted), and what the editor saves kept in the browser (nothing downloaded: a cell painted saved by itself, all of it there when the page opens again, listed in "Saved in this browser", one zip of it, then forgotten)
+node tools/padcheck.mjs                # controllers (stand-ins for the Gamepad API): taking over and handing back, the menu, the Options, the overworld
+node tools/hudcheck.mjs                # the overworld's HUD: its groups, Esc, the Team's list, always a main, the last battles, View all's board of cards (its order, sorts, a type, a card's pin, a creature's details and moves, one lost for good), a controller; the pixelation (as dense as asked, with the camera's zoom: hook `pixelzoom`) and LCD, an Options category closed and opened
+node tools/watercheck.mjs              # the wind and the water: inland foam on the shore the wind blows to, the sea rougher onshore than offshore, the tall grass and trees swaying (still when calm), a leaf made two-sided fluttering as one (its back never through its top), the clouds' shadows drifting the wind's way, changing shape, unbroken across a cliff, the Post-processing window's Wind
+node tools/layoutcheck.mjs             # the editor's panels: as they first come, floated and docked again, dragged onto a side and out into a window, closed and opened, pinged, the toggles' names folded, all kept after a reload; what's selected (props, the buildings, the map) fitting the Inspector
+node tools/assetcheck.mjs              # the asset browser: folders, a row dragged, a .glb dropped in, unstackable, saves; the Requests button greyed out with no Claude sign-in
+node tools/terraincheck.mjs            # terrains of their own: Tall grass duplicated (its group of two), the Terrain window, a new kind from the Volcanic rock preset painted (a right-click on it picks it), the brush pinned at the Toolbox's foot; a map in bands of looks of their own at noon and at night, what glows (cracks, veins, lava) shining at night where the grass is dark
+node tools/reviewcheck.mjs             # a pull request reviewed in the editor against a stand-in GitHub (the collaborator signed in beforehand): the open pull requests listed, one fetched whole (its files at its head, its records at its base) and opened read-only in an editor of its own, the panels' buttons dotted, the terrain changed marked and the one added listed, the Assets panel's "Changed in the PR" folder, every change listed with the code's diffs, Review by Claude (Anthropic at a stand-in behind the relay's path) in its window, the review left and the editor back as it was
+node tools/relaycheck.mjs              # the site's relay to Anthropic (functions/claude/), as Cloudflare runs it: only the requests' calls go on, only from the site's pages, only the API's headers (the user's key, no cookie), the answer streamed back as it is (CI runs it)
+node tools/requestcheck.mjs            # a model request in the browser against a stand-in for Anthropic: the Claude sign-in's key (a wrong one turned away, the right one kept), a picture dropped, Start in the cloud (the agent and its sandbox made once, the files mounted, the commands sent, the events followed into the bar and the console), its outputs back as a prop, kept after a reload
+python tools/blender/test_run_claude.py # the Requests window's runs against a stand-in for Claude Code: done, failed (each way), cancelled; the lines checked first; made again with the user's comments; split into a request per drawing; made in stages; the user's bones; the user's own sign-in (a subscription before an API key in the environment)
+python tools/blender/test_cloud_run.py  # a run in the cloud's own steps: setup (the files, Blender's wrapper, the cloud's note), run_claude.py --prompt and --settle, the outputs and their manifest
+cargo test -p engine-game -- --ignored shot   # the desktop-only windows drawn on the GPU, no window opened (build/shots/requests-bones.png; SHOT_PICTURE: the picture)
+cargo test -p engine-game -- --ignored real_build   # the Builds panel's build for real: a debug desktop build into build/local/test, then one cancelled as it compiles (the folder as it was)
+node tools/worldcheck.mjs              # the World view: a piece dragged into place, the world saved, a walk across a seam into a chunked map
+cargo run -p engine-content --bin content -- chunk MAP    # a map stored as chunk files (unchunk: rows again)
+cargo run -p engine-world --bin export-glb -- map test_meadow   # a map (or prop ID, props, building MAP ID) as .glb for Blender
+node tools/shot.mjs "map:test_meadow"  # one screenshot of a state, from commands
+```
+
+## Desktop flags and browser hooks
+
+The desktop build takes `--preset ID` (start that encounter), `--auto` (the AI plays your
+side), `--time HH:MM` (or morning, day, night: a fixed time of day, for tests), `--levels 1-5` (every move at that level), `--maps [ID]` (the
+map editor), `--requests` (the map editor with its Requests window open), `--mute` (no sound at all),
+`--exit-after SECONDS`, `--stats` (frames per second, the worst frame
+gap and the time each frame keeps the processor busy, printed every second) and `--no-vsync`
+(draws as fast as it can, not at the screen's rate: with `--stats`, what the machine could
+do). The release build has no console: when it stops on an error, the reason is added to
+`build/crash.log` in the project, timed. The browser build takes the same as
+`<body data-cmd="start:ID;auto:1">` (also `editor`, `maps`, `map:ID`, `battles` (the test
+battles), `explore[:ID]`, `forget`, `back`, `scale:50-100` and `shadows:off|low|medium|high`) and
+writes `data-state`, `data-round`, `data-fps`, `data-maxgap`, `data-cpu`, `data-cpupeak`,
+`data-draws`, `data-tris`, `data-shadowtris`, `data-culled`, `data-pending` (the timing
+read in progress), and in the map editor `data-map`, `data-mapsize`, `data-tool`, `data-level`,
+`data-props`, `data-areas`, `data-dirty`, `data-buildings`, `data-build`, `data-draft`,
+`data-selection`, `data-walker`, `data-zones`, `data-links`, `data-roamers`, `data-roaming`,
+`data-pool`, `data-rooms` (a building's inside and outside while it's designed), `data-status`,
+`data-assets`, `data-folder`, `data-shown`, `data-dropped`, `data-models`, `data-requests`, `data-chunked`,
+`data-loading`, `data-squares` (the ground's squares held / in the map), `data-world`,
+`data-pieces`, on the main menu `data-continue`, `data-options`, `data-confirmnew` and
+`data-keptoptions`, in the editor `data-welcome`, `data-start` and `data-startfacing` (where new games start),
+`data-startmark` (where it's marked on the map open), `data-startpick` and `data-worldstart`,
+and the places of the buttons the checks press (`data-ui-*`) on `<body>`;
+`view:x,z,distance,yaw,pitch` points the editor's camera and `point:x,y,z` reports where a
+world point is on the screen (`data-point`): that's what the checks drive.
+
+## Checks and deployment
+
+Every pull request and push to `main` runs `.github/workflows/checks.yml` on GitHub: the
+tests, clippy with warnings as errors, `content check`, the site built by
+`tools/cloudflare-build.sh`, a check that the site holds nothing from `temporary/`, a scan
+for other games' brand names (`tools/check-names.py`; the names are kept as hashes in
+`tools/forbidden-names.sha256`, so they never appear in the repository),
+and, on pull requests, a `Signed-off-by` line on every commit (`tools/check-signoff.sh`).
+Nothing is deployed there and no secret is used, so pull requests from forks are safe.
+
+Cloudflare Pages deploys the site through its Git integration: framework "None", build
+command `bash tools/cloudflare-build.sh` (it installs Rust and Trunk when missing), output
+directory `build/dist`, production branch `main`; the repository's other branches get
+preview addresses.

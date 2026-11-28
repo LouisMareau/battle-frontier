@@ -1087,7 +1087,7 @@ impl Publisher {
         let client = client_id();
         let s = self.signing.get_or_insert_with(Default::default);
         if client.is_empty() {
-            s.error = Some("Signing in on github.com isn't set up for this project yet (README, \"Publish\"): paste a token instead".into());
+            s.error = Some("Signing in on github.com isn't set up for this project yet (docs/editor.md, \"Publish\"): paste a token instead".into());
             return;
         }
         s.stop.store(true, Ordering::Relaxed);

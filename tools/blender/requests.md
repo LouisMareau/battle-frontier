@@ -1374,7 +1374,7 @@ The result: 6000 triangles, 0.93 x 1.20 x 0.93, a warm point light inside (inten
 
 ## Checking the kit
 
-The add-on's test (`tools/blender/test_addon.py`, see `README.md`) makes a small creature
+The add-on's test (`tools/blender/test_addon.py`, see `tools/blender/README.md`) makes a small creature
 and a pot through the kit in its scratch project: one mesh, its regions and glossy eyes, the
 height asked, a rig whose every vertex is weighted with the eyes on the head, the idle, the
 renders, the prop in `temporary/` (and a design of the user's in `content/`), the request

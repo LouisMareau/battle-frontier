@@ -1,4 +1,4 @@
-// One screenshot of the built site in a state given as commands (see the README):
+// One screenshot of the built site in a state given as commands (see docs/development.md):
 //     node tools/shot.mjs editor [wait=2500] [out=screenshots/editor.png]
 //     node tools/shot.mjs "auto:1;start:ENCOUNTER" [wait=8000]
 import { mkdirSync } from 'node:fs';

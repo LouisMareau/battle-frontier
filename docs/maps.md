@@ -1,0 +1,527 @@
+# Maps
+
+What a map is made of and the rules of its world: cells, levels, ramps, jumps, diving, dug ground, terrains, water, wind, props, buildings, zones, actors and sound. Moved from the README, text unchanged. The editor that makes maps is in [editor.md](editor.md).
+
+## Cells, ramps and jumps
+
+A map is a grid. Each cell has a terrain and the level its ground stands at; a level is one
+cell high: half a building's floor, which is the main character's height plus some room
+(`settings/world.json`: 1.5 + 0.5 cells), so floors of buildings stack on every other step. Cells are stored as rows of characters
+(`terrain` with a `legend`, `levels` as 0-9 then a-z, below 0 and the Abyss as symbols: see
+**Levels below 0 and the Abyss** below, `areas` for tree areas), props as a
+list (`prop`, `at` in cells, `level`, `turn`, `scale`, `offset`), the flooring out of doors as
+`floors` (each cell's `tile` and `turn`, `flip` for one mirrored, `by_hand` for one put by
+hand). A placed prop stays on
+its cells once it's put down (`at` is their centre): it can stand anywhere within them
+(`offset`), as far as its model leaves room; one that fills its cells, and every building,
+stays exactly where it was put. A **ramp** (`ramps`: `at` its north-west cell, `size` along x
+and z, `up` the way it rises, n, e, s or w, `rough` 0 to 1, `seed`) is a row of cells along
+the top of a step in the ground, one cell deep and as long as you like, whose ground goes
+down from their level to the ground past its foot, which must be a level down (one level
+only: 2 down to 1, never 2 down to 0; the content check says so, and refuses one more than a
+cell deep, on water, or over a building or another ramp). Its cells keep their level (the
+upper one) and their terrain; the engine shapes their ground in place of the cliff, a little
+uneven, each ramp its own way (bumps, its slope rounder in places and straighter in others
+along it; none at its foot and top, which meet the ground flush), ragged rock showing down
+its middle, and walls up its sides to the step's top either side; the cliffs and the ground
+beside it meet its ground and its walls with nothing open between them (a higher cell's
+outer corner over a ramp comes down square onto it rather than cut round). A **jump**
+(`jumps`: `from` and `to`, two cells in a line with one cell between them, along x or z,
+`one_way` when it's jumped from `from` only) takes the player from one end to the other over
+the cell between, whatever's there (a ditch, a stream, a fence); its ends are on one level,
+neither on water, on a ramp nor under a building, and each pair once (the content check says
+so). Each end it's jumped from has a little ramp of its own ground poking out of its edge
+towards the other, in the style of the cell's own edges: its top one slope from flush with
+the cell's top up to its lip, a bevel round it at 45 degrees (its corners mitred), straight
+down from there as a cliff goes; its terrain on top (grass on grass, dirt on dirt), rock
+showing down its bevel and its sides as it stands taller above the ground.
+
+## Map size and chunk files
+
+A map is 2048 cells a side at most (a cell is about a metre: two kilometres); past 256 a side,
+it's kept in **chunk files** (the editor switches to them, and the content check says so of a
+record in rows). A big map is stored as **chunk files** instead: the record keeps its lists and says
+`"chunk": 64` with a `terrains` list, and the cells live in `data/maps/<id>/<x>_<z>.json`,
+one file per 64 × 64 square, as rows of numbers (the terrain's index in that list, with no
+limit, and the level as a number: -20 to 9, -128 for the Abyss) with the tree areas and zones
+the same way. A square with
+no file is blank, so a large, mostly empty world costs little; an edit touches few files. The
+editor reads either form and saves the one the map asks for ("Chunk files" in the inspector,
+or in the New map box); `content chunk MAP` and `unchunk MAP` convert; `content check` reads
+every chunk file. On the GPU a map is held square by square whatever its storage: the squares
+within reach of the camera are built (a few per frame, nearest first) and the far ones dropped,
+and an edit rebuilds only the squares it touched and works out again only what it can reach,
+so even a 2000 × 1500 map takes any stroke or undo in under 26 ms a frame (Performance, big
+maps).
+
+## Levels below 0 and the Abyss
+
+**Levels below 0 and the Abyss.** The ground goes from the world's `min_level` (-20, the ocean
+floor) to its `max_level` (9), both in `settings/world.json`; a record that doesn't say
+`min_level` gets -20. A level below 0 stands that many levels down, cliffs and ramps as above
+(a ramp can go from 0 down to -1; none goes down from the lowest level). A cell can also be
+the **Abyss**: a hole with no floor, kept for quests and zones to come. No ground, grass or
+trees are drawn on it: it reads as bottomless dark water (see below); the cliffs round it go straight down to four levels under the
+map's lowest ground (or under 0, if none is lower). Nobody walks onto it or out of it, no creature spawns on it, and the
+content check refuses anything put on it: a prop, an actor, a building, a flooring, a ramp, a
+jump's end, a link's treeline or the start of new games (zones, tree areas and events may
+cover it). In rows, 0-9 and a-z keep their meaning (A-Z reads as a-z) and the new levels
+have characters of their own:
+
+| level | -1 | -2 | -3 | -4 | -5 | -6 | -7 | -8 | -9 | -10 | -11 | -12 | -13 | -14 | -15 | -16 | -17 | -18 | -19 | -20 | Abyss |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| row | `!` | `#` | `$` | `%` | `&` | `(` | `)` | `*` | `+` | `,` | `-` | `/` | `:` | `;` | `<` | `=` | `>` | `?` | `@` | `[` | `~` |
+
+In chunk files a level is its number, and the Abyss is -128. Maps made with levels 0 to 9
+need nothing done to them: they read and save as before, character for character (a test
+reads every map in `content/data/maps` and writes it back to the same text).
+
+## Diving
+
+**Diving.** With an ally whose ability has the `dive` effect (see `content/README.md`), the
+player can walk from the shore onto water at the surface (level 0) and swim. Water stops
+them without such an ally. On water, **R** (`E`, PageDown or the right bumper; the "Next"
+button) dives one level down and **L** (`Q`, PageUp or the left bumper; "Previous") rises one
+level, each press moving exactly one level; they do nothing on land. The rules:
+
+- A water cell's level is its floor and the surface is 0. A dive stops at the floor ("Too
+  shallow: the floor is here"), at the world's `min_level` ("No deeper than this"), and never
+  enters the Abyss ("Nothing below: the Abyss"). At the surface, rising says "Already at the
+  surface"; without a diver, diving says "No ally can dive".
+- Under water a step is allowed onto a cell whose floor is at or below the current depth. A
+  shallower floor is a wall, and so is a prop that blocks on the sea floor.
+- Land can be stepped onto only at the surface, onto ground at level 0. Ledges, jumps, free
+  movement and crossing into the next map are off while swimming.
+- The player sinks and rises smoothly, the camera follows, and the HUD adds "Depth N" (or "At
+  the surface") to the map's name.
+- The depth isn't saved: loading a game stands the player at the surface.
+
+## Dug ground: holes, tunnels and caverns
+
+**Dug ground: holes, tunnels and caverns.** The **Dig** tool (last in the toolbar, key 8) takes
+the tile of ground under the pointer out of a hill. The first click remembers the level of that
+tile's floor (the status line says "Digging at level N"); from then on every cell you click or
+drag across is dug at that level, so a drag is a tunnel. Digging the top tile of a cell just
+lowers the cell a level; digging a tile under the top opens a **void** there and leaves the
+ground above as a roof (a void always keeps at least one level of roof: one that reaches the top
+is a lower top). Voids that touch merge. Alt+click picks the level again; Escape, a right click,
+the panel's "Pick another level", leaving the tool or loading another map forget it; `+` and `-`
+(or Page Up and Page Down) move the level by one while it is picked. Water, ramps, buildings and
+the Abyss aren't dug, and a top with a prop, an actor, a flooring or a jump's end on it isn't
+lowered (a tunnel may still pass under it); the bottom bar says why a cell wasn't dug. A stroke
+is one undo step. What the tool remembers (its level) is not part of the undo.
+
+A column is stored as before, its top level, plus a sparse sorted list of voids (`at`, `from`,
+`to`: the floor and ceiling of the open space, in levels). Everything on the surface (grass,
+trees, props, buildings, ramps, zones, the far view) still reads the top. Each void is drawn
+with a floor, a ceiling and rock walls, and a cliff it opens onto gets a mouth exactly as tall
+as the void. A room of one level is a crawl hole: it can exist, but a character (1.5 cells
+tall) is not meant to walk in it; two levels is the least that can be walked.
+
+## Walking under a hill
+
+**Walking under a hill.** The player stands on one **floor** of a cell: a tunnel's or a cavern's
+floor (the void's `from`), or the cell's top. A step goes from the floor you are on to a floor of
+the next cell that is level with it, and nothing else, so a tunnel under a hill's top is walked
+without climbing the hill: the top is a level or more above the tunnel's floor, which is a ledge,
+not a step. You change floor only where the ground itself changes: a tunnel's **mouth** (the
+tunnel's floor level with the ground outside) or a **ramp**. Free movement follows the same
+rules and slides along a tunnel's wall; the drawn height and the camera follow the floor. A room
+needs two levels of height to be walked in (a crawl hole of one is never entered), and nobody
+walks into the Abyss. Underground, stairs, jumps, ledges, swimming, crossing into the next map
+and going inside a building are off (they are the surface's). Creatures and people stay on the
+surface: one on the hill above doesn't block the tunnel below, nor the other way round, and a
+walker in a tunnel can't talk to someone through the roof. Event areas (`enter`) carry no level, so
+they still fire under a hill. A saved game stores the cell only, and a walker placed on a cell
+with a tunnel stands on its top. The editor's `underfloor` hook gives the floor while
+underground (empty on the surface).
+
+## Ramps underground
+
+**Ramps underground.** A ramp's `floor` says which floor of its cells it lies on. Left out, it is
+the cells' top, as ever (every saved ramp is one, and a map with no underground ramp is saved
+byte for byte as before). `"floor": -1` puts it on the tunnel or cavern floor dug at level -1
+under its cells. Like a ramp on the ground it is a row one cell deep along the top of a step, it
+goes down **one** level, and its foot is on the floor a level below, past its cells: another
+tunnel's or cavern's floor, or the ground outside when a tunnel's mouth is a level above it.
+It has one rule more than a surface ramp, since there is a roof: every cell of it needs two
+levels of room above its floor. The content check and the editor refuse, and say why:
+
+- its cells have no dug floor on that level ("there's no dug floor on level N");
+- the room above a cell is under two levels ("no room to walk above it");
+- past its foot is rock, the Abyss or the map's edge, or a floor with under two levels of room;
+- there is no level below it (the world's `min_level`);
+- another ramp is on the same cell and floor (a surface ramp and an underground one can share a
+  column: they are different floors);
+- a ramp on the ground over a hollow whose roof is one slab thick (the ramp's slope would cut
+  through the roof).
+
+Props and what lies along ramps (stairs, a mud slide) go on surface ramps only: none on a tunnel
+floor. The Dig tool doesn't dig a cell with a ramp of either kind, so the roof over an
+underground ramp can't be lowered.
+
+*Linking a tunnel to the surface.* Two ways, as the ground outside the mouth lies:
+
+1. **Level with the floor.** Dig the tunnel at the level of the ground outside (the Dig tool's
+   level is the tile's floor, so pick the tile whose floor is the outside ground's level, and
+   drag into the hill). The mouth is open ground: nothing to place, you walk in.
+2. **A level under the floor.** Dig the tunnel one level above the ground outside and lay a ramp
+   from its mouth: Ground tool, **Ramps** tab, a drag along the tunnel's last cell with the
+   pointer on its floor. The ramp's foot is the ground outside; the cell past it must be ground a
+   level lower than the tunnel's floor, never two.
+
+*Joining two tunnels (or a cavern).* Dig them a level apart and lay a ramp on the upper one's
+floor, towards the lower one: its foot is the lower floor. Each ramp is one level; for a deeper
+cavern, chain them (tunnel, ramp, a landing, ramp). A cavern reaches a tunnel the same way. A
+cavern with no way in is allowed (sealed), if you want one for a quest.
+
+*Making one in the editor.* Dig first, so the floors exist. With the Ramps tab open, the pointer
+picks the floor under it: a tunnel's floor seen through its mouth, or, over the hill, the Dig
+tool's level where the cell is dug on it. The bottom bar says "A ramp dug on level N, 2 cells
+long, its foot to the east". Picking, "Another look", Remove and Delete work as on the ground,
+one undo step each. Where it can't be, the bar says why (the list above). The ramp tab hints
+the same under ground.
+
+*An older build* ignores `floor` on a ramp and shows it as a flat tunnel (its next save drops
+it): publish a map with an underground ramp only to builds that have it, as with voids.
+
+## The camera under a roof
+
+**The camera under a roof.** When the walker is in a tunnel or a cavern, the camera cuts the
+rock away over its room, so the room is seen as a room: everything above the room's ceiling inside a
+cylinder about 3 cells wide round the line from the camera to the walker, and the near wall of
+the room in front of the walker (a narrower tube), with a soft, dotted edge. Where the cut goes
+through solid rock it shows the rock's section, dark, just under the walker's feet (never the
+sky through the hill). The cut eases in as
+the walker goes under, and out again over about half a second once they're outside; on the
+surface nothing is cut and the ground is drawn as before. Props and people are cut with the
+ground. The `ceilingcut` hook gives the amount (`0.00` to `1.00`). Not cut yet: grass blades on
+a hill's top can show inside the cut, and the editor doesn't use the cut for the Dig and Ramps
+tools, so aim at a cavern through its mouth or by the working level, as above. Shadows and
+indirect light under a cut roof haven't been looked at.
+
+## Underground ramps and the checks
+
+**Underground ramps and the checks.** The rules above are in Rust (`Ramp::problems_on`, the
+content check's `check_ramps`) and have tests there (`cargo test -p engine-content -p
+engine-world -p engine-game`), among them: both links walked there and back, the ramp's height,
+no open seam and no sky through its mesh from eight views, the saved form, and the walker's
+floors. `WorldMap::unreached_floors` lists the walkable dug floors nobody can reach on foot (a
+sealed cavern, a tunnel with no mouth or ramp), and a test runs it over every map in
+`content/data/maps` (none may have one). `node tools/undercheck.mjs` is the browser check: on a
+made-up dug map it walks in through a mouth's ramp, along a tunnel, up a dug ramp into a cavern
+and back out, checks the walker's floor and height, the walls and the top it can't go through,
+the camera's cut (and no sky through the hill), and the saved ramps' `floor`.
+`node tools/rampcheck.mjs` still covers ramps on the ground; the other map checks (`levelcheck`,
+`mapcheck`, `worldcheck`) hold no ramp or void logic and only need to pass. The design is in
+`docs/research/underground-ramps.md`.
+
+## Saved form of dug maps
+
+**Saved form.** In rows, a map with voids has `"voids": [{ "at": [12, 7], "from": 3, "to": 5 }]`;
+in chunk files each chunk has `"voids": [[4, 7, 3, 5]]` (x and z within the chunk, from, to), so
+a dig touches only the chunks it is in. A map with voids is written with `"format": 2`; one
+without has neither, so every map made before digging existed loads and re-saves to the same
+text, and a map whose last void is filled goes back to the old form. A file with a `format`
+above 2 is refused ("made by a newer editor") rather than opened with parts missing. *An older
+build of the game reads a dug map without its voids, and its next save would drop them: publish
+dug maps only to builds with the Dig tool.* The content check reports a void with its floor
+not under its ceiling, outside `min_level` to `max_level`, in the Abyss, reaching the top,
+touching or overlapping another, off the map, out of order or outside its chunk, and voids in a
+map with no `format` 2.
+
+## Water over the floor
+
+**Water over the floor.** The sea's surface is at level 0, and every cell below 0 is under it. The water shows that floor (its terrain, its colour) through itself: clear in the first level of depth, fading smoothly, and gone from about 5 levels down, where only the water's own deep colour is left. A floor deeper than 5 is hidden, so painting it is for the map's logic, not for the eye. The Abyss shows no floor at all: it reads as bottomless dark water, which blends into the floor around it with no seam. Waves and foam are drawn on all of it. The water is the map's own: the most common oceanic water terrain among its terrains (else its most common water), so give the map one. Floor terrains should not be water terrains. Water painted at level 0 and up looks as it always did, and so does a map that only uses levels 0 to 9.
+
+## Terrains, meadows, water, wind and the rest of a map's data
+
+- **Terrains** are painted per cell; the border between two is drawn by the ground shader
+  (the four nearest cells vote with noise and priority), so edges come out organic and
+  corners round without border tiles. Patterns (grass, meadow, tall grass, dirt, sand,
+  cobbles, rock, water) are procedural; a terrain can also have a look of its own (`pattern`
+  "custom", `look`): its two colours in blotches (`scale`, `sharpness`, `balance`, `grain`),
+  how glossy (`shine`), what of it glows of itself (`glow`, lit by nothing: at night as by
+  day), pulsing (`pulse`) and drifting (`flow` along `angle`), and up to four `layers` over
+  it, each `patches`, `stones`, `cracks`, `dots`, `streaks`, `veins` or `ripples` of its
+  `color`, its `scale`, `amount` and `softness`, its own glow, pulse and drift, and its
+  `relief` (sunken or raised: the light falls on it so). The palette carries a terrain's look
+  (`world::mesh::palette`, 19 rows) and the ground shader draws it (`own_look`), the glow
+  after the light, the relief tilting it. The Ground tool lists the terrains by kind
+  (`category`, else the pattern's name; a look of its own, its name), a group folding where
+  two or more share one (in its first one's colour, its variants under it), each terrain a
+  row as wide as the panel with two icons at its right end: **Duplicate** makes a variant of
+  it (the same ground growing something else) and **Edit** (or a double-click) opens the
+  Terrain window: its name, group and how it's walked, its colours, cliffs, reach and how
+  it's drawn, each a box with its title set in its edge, and its look (its base, its glow,
+  and its layers, each a card that folds), showing on the map as it changes; under what
+  scrolls, Close, and Delete for one no map uses. The **+** by the Terrain section's title
+  makes a new kind, a terrain of its own look from a preset (volcanic rock, a lava lake,
+  arcane moss with its glowing meadow, a crystal field, snow, ice, a swamp, autumn leaves,
+  dunes, ash, mossy flagstones, glowing moss). The panel's sections fold (Terrain folded
+  still shows the one picked, under its group's name); under **Terrain details**, the
+  terrain's Rigidity (how stiff what grows on it is, to the wind and to feet alike: see the
+  meadows below) and Grows
+  here's plants are cards whose headers line up (colour and name, how often and ✕), their
+  settings in boxes; the Paint tab's brush is pinned at the Toolbox's foot. Its **Paint the
+  Abyss (reserved)**, in red, makes holes with no floor of what it paints, whatever the level
+  picked (never under a building, a prop, an actor, a flooring or a jump's end: the bottom bar
+  says what's there); a right-click on the Abyss picks it. Raised cells get
+  cliff faces of rock (layered
+  slabs, cracks, lumps; in the terrain's side colour), every edge bevelled: the top edge
+  goes down, the ground at the foot comes up into it (not water), and an outer corner
+  standing on one level all round is cut off down its height. Tall grass is tufts of the
+  engine's own blades, or grass props grown through it: a tall terrain's `growth` lists props
+  of category `grass`, each with its `weight` (how often it's picked against the others), and
+  says how they grow: `density` (how many to a cell on average, up to 32), `scale` (the
+  smallest and the biggest, against the prop as made), `patchy` (how much it thins out in
+  patches a few cells across: 1, bare in places) and `turn` (each turned its own way). They
+  stand on the cells' ground (down their bevels, not on a corner cut away), the same each
+  time, moving in the wind as their props do. Or `tiled` (grass made to fill its cells, as a
+  grass request makes it): each whole over its footprint's cells, lined up with them, so
+  copies side by side join; the cells go in blocks (the largest footprint's, up to 8 cells a
+  side, so never split between two squares), each block one footprint picked by its props'
+  weights and laid with copies of them, a cell-sized one where a bigger one doesn't fit (another
+  terrain, level or a ramp in the way; else the blades), turned by quarter turns (half turns
+  when longer than wide), standing on the lowest of their cells' tops (down a rim's bevel, never
+  over it in the air); a ramp's cells keep the blades. Grown grass is drawn as **copies** of
+  its model (`render::grass`): the model is on the GPU once, in levels (`world::grass::thin`:
+  each about half the pieces of the one before, a piece being what's joined together, a blade
+  or a leaf, those kept a little wider across, about the line down their middle, never longer,
+  taller or leaning further, so the grass never swells as the eye draws away; one as wide as
+  its cells, a mat, on every level, and one resting on another, a seed head on its stalk, with
+  it), and each copy a small record. Each frame a compute pass culls the copies to the eye's sight and
+  draws each at the finest level that costs no more than it looks big (about 1.5 vertices to
+  a pixel of the ground it covers and of a quarter of it standing up), those just outside the
+  sight, casting their shadows in, at their thinnest, the draws indirect; the sun's shadow
+  draws them two levels thinner. A field then costs about what the picture it fills does,
+  however finely its grass is made; on WebGL 2 (no compute shaders) the CPU culls the same way.
+  A grass prop grows when at its thinnest it costs at most 1,000 vertices a cell
+  (`world::mesh::GROWN_MOST`; scattered, its vertices times how many to a cell; tiled, shared
+  by its cells: a model of one piece can't be thinned) and as made at most 60,000
+  (`GROWN_HEAVIEST`); else the blades grow in its place. The Ground tool's **Grows here**, with a tall
+  terrain picked to paint, sets it (tiled when the first prop ticked fills its cells; says about
+  how many vertices a cell it costs up close and far off, and which are too heavy to grow, with
+  their weights); a
+  grass prop's inspector has **Grows in**, the tall terrains it grows through. A grass prop is
+  still placed by itself like any other.
+- **Meadows** are blades of grass and flowers the engine grows itself, through any terrain
+  but water (`growth.meadow`; on tall ground in place of the engine's own tufts, with grass
+  props or alone), made on the GPU as they're drawn, Ghost of Tsushima's way
+  (`render::blades`). A meadow has `plants`, each a `blade`, a `flower` (a stem with a head of
+  `petals` round its heart) or a `model` (a grass prop's: one blade or a few, a flower), with
+  its `weight`, its `height` (or a model's `scale`), `width`, `lean`, `bend`, its
+  colours at its foot and tip (its terrain's where it has none), a flower's `petal`, `heart`
+  and `bloom`, `clusters` (how much it keeps to clusters of its own a few cells across),
+  `glow` (how much it glows of itself: a flower its petals and heart, a blade its tip) and
+  `rigidity` (its own stiffness, 0 to 1, in place of its terrain's: soft grass and stiff reeds
+  in one meadow, flowers that barely nod);
+  and how it grows: `density` (how many to a cell, up to 128), `patchy`, `clump` and
+  `clumping` (clumps of a Voronoi pattern whose blades are alike: as tall, leaning out from
+  their middle), `toon` (lit in the toon look's steps, else as the ground). Each blade is
+  placed on the CPU (`world::meadow`: on the cells' ground, never under a building or a
+  floor, the same every time) as a small record, and made in the vertex shader from nothing
+  but which point of its template it is: a curve from its foot to its tip (leaning its own
+  way, curving over, narrowing to its point; its normals rounded across it and turned half
+  way up, lit as the ground is), bent by the wind from its rooted foot, its tip going furthest
+  (as a blade painted for the wind would: no weight at its root, the most at its tip), as far
+  as the wind's strength and its gusts say (`wind_give`: a breeze shows, a fifth of the
+  height at 0.1 and a third at 0.2, a gale lays it nearly flat; what's painted for the wind
+  goes by the same), less by its terrain's Rigidity: no plant has a sway setting of its own,
+  how much anything sways being the wind's and the rigidity's to say;
+  and whoever walks through it pushes it aside (`trampled`: the frame's `pushers`, the walker,
+  the actors where they stand or step and the creatures roaming as much as they're there, the
+  nearest the camera first, up to `MAX_PUSHERS` with the ghosts of where each has just been;
+  each pushes what's within its reach away from its feet, the more the nearer, blades by up to
+  their height and a bit, flowers nodding away; what's painted for the wind gives way too, by
+  its sway weight, so grass props and bushes part round a walker while a tree's crown over
+  their head never moves: the push only takes what's about their feet; behind them the grass
+  springs back over a time that goes by their weight (`trample.rs`: a small creature's trail
+  gone in a moment, a person's in about a second, the heaviest creatures' in nearly two):
+  ghosts of where each was follow it along its trail, each bending the grass as much as is
+  left, and a point gives to whichever bends it most). The checks turn it off with
+  `trample:off`. A terrain's **Rigidity** (0 to 1, in its window) stiffens what grows on it
+  from the ground up: a meadow's blade or a grass model's sway weight loses that much, so it
+  stays still that far up its spine and its tip gives that much less, to the wind and to
+  whoever tramples it alike. How fine each is drawn goes by how many
+  pixels a cell spans where it stands: from 40 every blade, under it fewer (the share drawn
+  going with the pixels a cell covers, so the picture holds about as many blades whatever the
+  distance), each kept one wider across and growing in as it comes, under 10 shorter, none
+  under 3 (the ground's colour carries the meadow there); a blade drawn 28 pixels tall in
+  seven rows, 9 in three, else one triangle, a flower in full, simpler or as a dot. A compute
+  pass culls them each frame into lists by shape and template, the draws indirect (on WebGL 2
+  each patch of 8 x 8 cells is drawn whole, as many of its blades as its nearest point needs,
+  and the vertex shader leaves out the rest); the sun's shadow draws them a template simpler.
+  A meadow's models are copies of their props (`render::grass`), thinned and shortened
+  further off the same way. Their looks change as they're drawn; what grows where once the
+  squares are built again. The Ground tool's **Grows here** sets it for the terrain picked:
+  plants added from presets (meadow grass, tall grass, a short lawn, reeds, dry grass;
+  daisies, poppies, bluebells, buttercups, lavender, clover) or from the grass props, each a
+  card; a grass prop's inspector has **In meadows**. The game's own Tall grass grows tall
+  blades with shorter ones and the odd buttercup among them; its Meadow short grass with
+  daisies, buttercups, bluebells and poppies (the last two in clusters). A record leaves out
+  what's as a plant, a meadow or a growth has it by default (a blade writes no petals).
+- **Water** is a terrain's `water`: `inland` (lakes, ponds, rivers; what's drawn as water is
+  inland unless it says otherwise) or `oceanic` (the Sea terrain). Inland water ripples the
+  way the wind blows (barely when it's calm; from a cell or so out, clear of the shore's own
+  waves) and lands small waves, their foam, on the shore the wind blows to; the sea's waves are rough by default and always roll in to the land,
+  shorter and steeper as it shoals, breaking in foam near the shore, rougher when the wind
+  blows to the land and calmer when it blows out to sea. Both are lighter in the shallows,
+  and the sun glints on them. Where water meets a `beach` (sand is one) it washes up and back:
+  up quickly, back slowly, each stretch of the beach in its own time, as far as the sea's
+  waves or the wind pushing inland water onto that shore say, the sand it reached wet and
+  darker (fading up the beach, no edge to it), foam along its edge. The renderer keeps a field of how far each cell is from the
+  shore, which way the land is from there (smoothed), and which water a beach is near on its
+  own level (`crates/render/src/shore.rs`), made again when terrain is painted; the water's
+  edge runs along it, wavering.
+- **The wind** is the world's (`settings/world.json`'s `wind`: the way it blows to, in
+  degrees clockwise from north up the map, its strength from calm to a gale, how much of it
+  comes in gusts; the editor's Post-processing window), and moves only what's painted for it:
+  a model's "wind" colour layer (see Blender: R sway, G flutter, B phase), a
+  stand-in's `wind` (its `sway` and `flutter`, rising with height: the asset inspector's
+  Wind sliders; the trees, bushes and flowers that come with it have one), the tall grass.
+  It leans downwind, sways about that and flutters (up and down and across the wind, never
+  by the way a point faces: the faces meeting at a mesh's edges, as round a leaf made thick,
+  move as one), the taller the further, in gusts that go by in broad patches (a wood moves as
+  one, a wave going through it), shadows included, on the GPU (`swayed` in the vertex
+  shaders). The water ripples and rolls with it, and the
+  clouds' shadows drift its way. How far each of these has gone is added up frame by frame,
+  so a change of wind (its way, its strength) turns them smoothly, nothing jumping.
+- **Abilities** (`moves`) hold what an ability does in battle, its level-ups, what it
+  becomes and its timeline; **FX** records hold hand-drawn flipbooks on simple meshes
+  (sheets under `assets/fx/`), made in the editor's FX editor.
+- **Props** are the asset database: footprint in cells, height, whether they block, whether
+  they are `unstackable` (nothing overlaps them and they overlap nothing: stairs, beds,
+  shelves, wells...), the asset browser's `folders` they're in, a `light` they give off (a
+  spot: colour, intensity, range, cone, where it sits and points from the prop's origin,
+  at night only or always; lamp posts and wall lamps have one), and a stand-in model made of
+  simple shapes (`parts`) until a real model (glTF, `model`) comes. Trees and flora can't be
+  scaled; the rest can be scaled down. A prop (a character is one) or a creature can be
+  `toon`: drawn with the toon look, which `settings/world.json`'s `toon` describes (the
+  editor's Post-processing window). A prop of category `railing` is a piece of a railing
+  style (`railing`: its `style`, a `span` along one cell edge, modelled from x -0.5 to 0.5,
+  or a `post` on a point where spans meet or end; a span's two `ends` say what each needs of
+  the point there, a post `takes` some of those words and stands `at` some kinds of point:
+  `end`, `wall`, `line`, `corner`, `tee`, `cross`; a `weight` for how often). A railing is
+  put together from its style's pieces by wave function collapse (`world::railings`): each
+  span and point starts with every piece that fits it, the one with the fewest left is
+  decided by weight from a seed (the same railing every time), and what no longer agrees
+  with its neighbours goes. The styles that come with it: wood (balusters, now and then a
+  panel between posts), iron (bars, now and then a ring) and stone (a balustrade with piers);
+  a style is new as soon as one span says it, and the asset browser edits a piece's
+  `railing` in its inspector. A prop of category `floor` (a cell's flooring, modelled a cell
+  wide) may be a tile of a set of them (`floor`: its `set`, its four `edges`' words going
+  round from the north, -z, then east, south and west, as modelled; a `weight`; `turns`: it
+  may be laid a quarter, a half or three quarters turned): a set is laid by wave function
+  collapse (`world::floors`), every two cells side by side agreeing on the edge between them
+  (the same word on both), so a pattern runs on across cells (a long slab over two, a border
+  round a medallion, planks running on). Past the cells laid only what may end there faces
+  out: with an edge called `rim` in the set, rims (and they face nothing else: a border all
+  round, round a hole too); else the words a tile has on all four edges (the joints between
+  plain stones: never half a slab); else anything. The flagstones come with it (small
+  stones, a slab, a long slab whose two halves meet along `long`). A prop of category `ramp` lies along ramps (stairs, a mud
+  slide): its `ramp` says how (`along`: `stretch`, one stretched along the ramp, or `repeat`,
+  copies side by side, one per its width; `rise`: how high its model rises, a level when it
+  was made, 1 cell; `ends`: how much of either end keeps its size when stretched, a
+  parapet, a post). Its model is made one cell deep, as wide as its footprint, rising along
+  -z from its foot (z 0.5, on the ground) to its top (z -0.5); on a ramp it's turned up the
+  ramp's way, made a level high, its foot on the ground at the ramp's foot and its top on the
+  ground at its top, and laid from one end of the ramp to the other. One goes on a ramp; the
+  ramp's ground under it goes straight from foot to top (a hair under that line), and it's
+  walked on, never in the way. The samples: `stone_stairs` (stretched, its low walls kept)
+  and `mud_slide` (a `wedge`: a box whose top slopes down from its back to its front).
+- **Tree areas** are cells the player can't cross. The engine fills them with trees from
+  the area's settings (which trees, spacing, size range, density, trees all along the edge,
+  seed): the same trees every time, and painting a few cells changes only the trees near
+  them (each spot tried has its own dice). Each tree keeps the room its crown takes: two
+  trunks stand at least 0.6 of their crowns' radii together apart (0.45 along the edge, so it
+  reads as a wall), and the area's spacing at least, so real-size trees make a canopy and
+  bushes fill in between. The sample trees are real size (a cell is about a metre): a pine
+  13 cells tall with a crown 4.6 across, a round tree 10 tall and 6.4 across; an area's size
+  range scales them (0.85 to 1.2: 8 to 16 cells).
+- **Buildings** have a footprint of cells (any shape, in one piece), floors two levels each
+  (each with its flooring, never empty: a floor of a set's tile is laid with the set, afresh
+  from a seed of the building's and the floor's, round what was laid by hand; any cell may
+  have a flooring of its own, a set's tile with its `turn`, and above
+  the ground floor a cell may be a hole, open down to the floor below, with a railing of a
+  style along its edge or none: an inner balcony), walls along the outline in a style
+  (plaster, planks, bricks, stone, logs; any segment of a floor's walls may have a style of
+  its own, outside and inside apart: an inside face is as its outside unless it has its own
+  or the building has one for all its insides, `inner_wall`, and its own is kept whatever its
+  outside becomes; `tiles`, `holes`, `walls`, `inner` on a floor), doors and windows in them (an opening is as wide, in cells,
+  as its asset: a 2-cell span only offers 2-cell doors), what stands inside each floor,
+  pillars on points of the outline, a roof (gabled on a rectangle unless `flat_roof` asks
+  for a flat one; flat with a parapet on any other shape), things hung on its walls
+  (`anchors`, outside or `inside`) and what stands outside next to it (`outside`). Stairs
+  on a floor open the floor above over them (nothing stands there) or, on the top floor, a
+  flat roof; under a gabled roof they're refused. Walls block and doors let the player
+  through; a building flattens the ground under it and clears trees.
+
+- **Worlds** stitch maps together: a world record (`worlds/<id>.json`) places maps as
+  pieces on one grid of cells (`"pieces": [{ "map": ..., "at": [x, z] }]`). Where two pieces
+  touch they share a seam; walking off a map's edge goes on in the piece there, where the
+  levels match on both sides (the content check notes seams whose levels differ; it refuses
+  pieces that overlap). Interiors are walked into in place (the floors above fade away, and
+  the walls facing the camera go down to their foot).
+- **Templates** (`templates/<id>.json`) are things on a map kept to be put down again
+  anywhere as they are: props (on their cells and within them), buildings with what's
+  inside and outside them, actors with their events, events with their scripts, from the
+  template's north-west corner and its lowest ground. Select's "Capture an area" takes
+  everything wholly inside the cells dragged; "Make a template" on a selected prop,
+  building or actor takes that one. Drag one from Select's list onto the map (any map) and a
+  copy goes down there: on the ground there, ids made unique on that map (Bo comes back as
+  `bo_2`, his events too), the scripts' cells moved along and their actors renamed; it's
+  refused off the map or onto another building. Ctrl+S saves the templates changed (kept
+  in the browser); a template naming placeholders is kept in `temporary/`.
+  Dragging a prop from the asset browser onto the map puts it down too.
+- **Stairs** take the walker up: standing in front of a flight's bottom step and walking
+  the way it rises, it climbs to the floor above (or out onto a flat roof), the building
+  cut away above it; walking back down past the top step takes it down. Upper floors are
+  walked within the building, around the stairwells and what blocks there.
+- **Zones** are areas creatures roam (`zone_cells` rows, `zones`), and **links** send
+  creatures out of a treeline (edge cells of a tree area) to a zone: they walk out of the
+  trees, roam the zone for a while, then walk back in. Creatures move freely, not cell by
+  cell, around whatever blocks, and stay inside their zone while roaming (`crates/world/src/spawn.rs`).
+  Who lives in each zone, by time of day, is the map's **spawns** record
+  (`spawns/<map>.json`), kept apart from the map because it names creatures: the editor
+  saves it in `temporary/` while it names placeholders, in `content/` once it only names
+  the game's own creatures (the check refuses a `content/` record naming a placeholder).
+  The Zones panel's **Underwater** section edits the pools of the open water: each has a
+  condition (Underwater: Any, Yes or No; "Only at some depths") and a creature list per
+  time of day. While the player dives, creatures also swim in the open water around them
+  (up to 6, 4 to 12 cells away, each at its own level), drawn by their distance in levels
+  from the diver: full on the diver's level, dimmed 1 away, faint 2 away, hidden 3 or more.
+  Touching a creature, or pressing A facing it, starts a wild battle only when it is on
+  the player's level and fully shown (the first wild encounter whose `condition` matches
+  and lists it; none, no battle). Details: `docs/research/underwater-spawns.md`,
+  `content/README.md`.
+- **Actors** are the people, creatures and things on a map with a life of their own
+  (`actors`): each looks like a creature, a picture or a prop, stands at a cell, and keeps
+  still, wanders an area (a few steps, a rest, a look around) or walks a path round and
+  round, a cell at a time on the ground the player walks, never through anyone. **Events**
+  (`events`, and an actor's own) are what happens: spoken to (facing it, A), stepped on, or
+  when the map starts; once only if asked, and only with a flag set or unset. Each has a
+  **script**, one action a line, that reads like stage directions: `say Bo: Hello.`, `ask
+  Yes -> yes | No -> no` with `label` and `goto`, `if`/`unless flag goto`, `set`/`add`/`clear
+  flag`, `move bo 12,8 12,11` (the way found on the ground; `move player` too), `face bo
+  player`, `wait 1`, `show`/`hide`, `sound sounds/chime.wav`, `camera 12,6` and `camera
+  player`, `warp map x,z`, `battle encounter`, `end` (`crates/content/src/script.rs`; the
+  content check reads every script and names what's wrong). A dialog box types the lines
+  out (A: all of it, then on), choices pick with up and down; the walker and the actors'
+  own ways wait while a script runs, so a script is a cinematic: people walking about, the
+  camera gliding, lines said. Flags are what the story remembers (`world::events::Machine`
+  runs scripts; the editor is their host, the game will be next). The test meadow has Bo
+  (a talk with a choice and the camera going to the well), Pip wandering, a signpost to
+  read and the well's cells to step into.
+- **Sound**: a prop's `sound` loops where it stands (the stone well hums), a creature's
+  loops as it roams and its `cry` plays when a battle starts, and a map's `ambience` is
+  the sounds of the place (wind always, crickets by night), everywhere or within an area
+  with a fade past its edge; scripts play one-shots. Everything is heard from the walker
+  (or the view), fading with distance (`crates/game/src/audio.rs`: Web Audio in the
+  browser, which plays nothing before the first click or key, rodio on the desktop). The
+  sample sounds are made from scratch by `tools/make_sounds.py`.
+- **Animation**: a prop whose model has a rig plays its "idle" animation (else its first)
+  where it stands, skinned on the GPU with shadows (`crates/world/src/anim.rs` samples the
+  pose, the renderer's skinned pipelines draw it, its joints read from a storage buffer on
+  WebGPU and from a uniform buffer on WebGL 2, a model's first 256 there; the flag pole's
+  flag waves).

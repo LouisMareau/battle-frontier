@@ -1,5 +1,5 @@
 //! The Builds panel (the top bar's "Builds"): the game built into a folder from the editor, no
-//! terminal needed, as the README's commands build it: the desktop program (`cargo build -p
+//! terminal needed, as docs/development.md builds it: the desktop program (`cargo build -p
 //! engine-game`: the program, content/ beside it, temporary/ too when asked) or the site
 //! (`trunk build`: its files). Its settings are kept. A build shows how far cargo is and what
 //! its programs say, and can be cancelled at any time: all its programs stopped (the compilers
