@@ -507,6 +507,8 @@ pub struct Ground {
     pub cliffs: Mesh,
     /// tall grass (vertex colours)
     pub grass: Mesh,
+    /// the water's surface (`ground_region_surfaced`)
+    pub water: Mesh,
     /// see `cells_texture`
     pub cells: Vec<u8>,
     /// see `palette`
@@ -696,9 +698,9 @@ pub fn water_code(t: &content::Terrain) -> u8 {
 }
 
 pub fn ground(map: &WorldMap, content: &Content, level_height: f32) -> Ground {
-    let (tops, cliffs, grass) = ground_region(map, content, level_height, whole(map), &Alone);
+    let g = ground_region_all(map, content, level_height, whole(map), &Alone, &|_| 0);
     let (palette, palette_width) = palette(content);
-    Ground { tops, cliffs, grass, cells: cells_texture(map, content, &Alone), palette, palette_width }
+    Ground { tops: g.tops, cliffs: g.cliffs, grass: g.grass, water: g.water, cells: cells_texture(map, content, &Alone), palette, palette_width }
 }
 
 /// A region holding the whole map: x0, z0 (in) to x1, z1 (out).
@@ -1446,13 +1448,35 @@ pub struct Grown {
     pub grass: Mesh,
     pub tufts: Vec<Tuft>,
     pub blades: Vec<crate::meadow::Blade>,
+    /// the water's surface (`ground_region_surfaced`)
+    pub water: Mesh,
+}
+
+/// `ground_region_surfaced`, the map's water surfaces worked out for it.
+pub fn ground_region_all(map: &WorldMap, content: &Content, level_height: f32, region: [i32; 4], beyond: &dyn Beyond, weigh: &dyn Fn(&Prop) -> usize) -> Grown {
+    ground_region_surfaced(map, content, level_height, region, beyond, weigh, &map.water_surfaces(content))
+}
+
+/// A flat piece of water's surface over a cell, at `y` (uv: the cell's centre).
+fn water_quad(m: &mut Mesh, fx: f32, fz: f32, y: f32) {
+    let p = |u: f32, v: f32| (Vec3::new(fx + u, y, fz + v), 0.0);
+    top_piece(m, &[p(0.0, 0.0), p(0.0, 1.0), p(1.0, 1.0), p(1.0, 0.0)], [fx + 0.5, fz + 0.5]);
 }
 
 /// `ground_region_grown`, with the meadows its terrains grow (`content::Meadow`: on any ground
 /// but water, never under a building or a floor laid out of doors, on a ramp's slope unless
 /// something lies along it): their blades, and their models with the tufts. On tall ground a
 /// meadow grows in place of the engine's own tufts, with its props or alone.
-pub fn ground_region_all(map: &WorldMap, content: &Content, level_height: f32, region: [i32; 4], beyond: &dyn Beyond, weigh: &dyn Fn(&Prop) -> usize) -> Grown {
+///
+/// And the water's surface, from each cell's (`surfaces`: as
+/// `WorldMap::water_surfaces` has them, the whole map's): a piece of its own, drawn by the
+/// renderer's water (never into the sun's shadow map), over every cell under it (the sea's
+/// floor, the Abyss, a body's floor and its cells at its surface), at the surface's height. A
+/// water cell at its body's surface has no top of its own (the surface in its place, its rim
+/// bevelled the same down to lower ground); a cell on its level by the water bevelled down to
+/// it (the sea's shore) has the surface on its bevel too, so no ground under the water shows
+/// between them. Its outline follows the cells: nothing spans a gap.
+pub fn ground_region_surfaced(map: &WorldMap, content: &Content, level_height: f32, region: [i32; 4], beyond: &dyn Beyond, weigh: &dyn Fn(&Prop) -> usize, surfaces: &[Option<Level>]) -> Grown {
     // what each tall terrain grows, as it can
     let growing: HashMap<&str, Growing> = content.terrains.iter().filter(|t| t.pattern == "tall" && t.growth.grows_props()).map(|t| (t.id.as_str(), Growing::of(&t.growth, t.rigidity as f32, content, weigh))).collect();
     // the meadows' plants, and the cells nothing grows on (a building's, a floor's)
@@ -1472,7 +1496,12 @@ pub fn ground_region_all(map: &WorldMap, content: &Content, level_height: f32, r
     let mut tops = Mesh::default();
     let mut cliffs = Mesh::default();
     let mut grass = Mesh::default();
+    // (the water's surface)
+    let mut sheet = Mesh::default();
     let c = CHAMFER;
+    // a cell's water surface, and whether it's under it (none on dry bank above it)
+    let surface_of = |x: i32, z: i32| map.index(x, z).and_then(|i| surfaces.get(i).copied().flatten());
+    let wet = |x: i32, z: i32| map.index(x, z).is_some_and(|i| surface_of(x, z).is_some_and(|s| map.level[i] == content::ABYSS || map.level[i] <= s));
     // the ground's level (none on the Abyss: no ground, as past the edge with no map there)
     let level = |x: i32, z: i32| if map.inside(x, z) { map.ground_at(x, z) } else { beyond.level(x, z).filter(|&l| l != content::ABYSS) };
     let terrain = |x: i32, z: i32| map.terrain_at(x, z).and_then(|id| content.terrains.get(id));
@@ -1553,8 +1582,16 @@ pub fn ground_region_all(map: &WorldMap, content: &Content, level_height: f32, r
                 let y = hole(x, z);
                 top_piece(&mut tops, &[(Vec3::new(fx, y, fz), 0.0), (Vec3::new(fx, y, fz + 1.0), 0.0), (Vec3::new(fx + 1.0, y, fz + 1.0), 0.0), (Vec3::new(fx + 1.0, y, fz), 0.0)], [fx + 0.5, fz + 0.5]);
             }
+            if let Some(s) = surface_of(x, z).filter(|_| wet(x, z)) {
+                water_quad(&mut sheet, fx, fz, s as f32 * level_height);
+            }
             continue;
         };
+        // the water over it, deeper than its floor (a ramp's too: flat over it)
+        let over = surface_of(x, z).filter(|_| wet(x, z));
+        if let Some(s) = over.filter(|&s| own != Some(s) || ramp(x, z).is_some()) {
+            water_quad(&mut sheet, fx, fz, s as f32 * level_height);
+        }
         let uv = [fx + 0.5, fz + 0.5];
         // each side's run along the cell's edge, seen from outside, and its corners
         let sides = [
@@ -1632,7 +1669,46 @@ pub fn ground_region_all(map: &WorldMap, content: &Content, level_height: f32, r
         if !voids.is_empty() {
             e.round = [false; 4];
         }
-        cell_top(&mut tops, fx, fz, y, &e);
+        if over.is_some_and(|s| own == Some(s)) {
+            // at its water's surface: the surface in its top's place, flat over the water
+            // round it and on past the map's edge, bevelled as the top would be down to lower
+            // ground (so it meets the faces there), rounded only where the top would be
+            let wl = |nx: i32, nz: i32| if !map.inside(nx, nz) { own } else if wet(nx, nz) { surface_of(nx, nz) } else { seen(own)(nx, nz) };
+            let mut we = Edges::of(&wl, &|_, _| true, x, z);
+            for k in 0..4 {
+                we.round[k] &= e.round[k];
+            }
+            cell_top(&mut sheet, fx, fz, y, &we);
+        } else {
+            cell_top(&mut tops, fx, fz, y, &e);
+            // on the water's level, bevelled down to it (the sea's shore): the surface over the
+            // bevel too, as far as it's under it
+            let shore = |dx: i32, dz: i32| wet(x + dx, z + dz) && surface_of(x + dx, z + dz) == own;
+            for (k, &(dx, dz)) in SIDES.iter().enumerate() {
+                if !e.low[k] || !shore(dx, dz) {
+                    continue;
+                }
+                let (u0, u1, v0, v1) = match k {
+                    0 => (0.0, 1.0, 0.0, c),
+                    1 => (0.0, 1.0, 1.0 - c, 1.0),
+                    2 => (0.0, c, 0.0, 1.0),
+                    _ => (1.0 - c, 1.0, 0.0, 1.0),
+                };
+                let p = |u: f32, v: f32| (Vec3::new(fx + u, y, fz + v), 0.0);
+                top_piece(&mut sheet, &[p(u0, v0), p(u0, v1), p(u1, v1), p(u1, v0)], [fx + dx as f32 + 0.5, fz + dz as f32 + 0.5]);
+            }
+            for (k, &(_, _, cu, cv, (dx, dz))) in CORNERS.iter().enumerate() {
+                if !e.cuts[k] || !shore(dx, dz) {
+                    continue;
+                }
+                let (su, sv) = (if cu == 0.0 { c } else { -c }, if cv == 0.0 { c } else { -c });
+                let p = |u: f32, v: f32| (Vec3::new(fx + u, y, fz + v), 0.0);
+                // (wound as the quads are)
+                let (a, b) = (p(cu + su, cv), p(cu, cv + sv));
+                let tri = if su * sv > 0.0 { [p(cu, cv), b, a] } else { [p(cu, cv), a, b] };
+                top_piece(&mut sheet, &tri, [fx + dx as f32 + 0.5, fz + dz as f32 + 0.5]);
+            }
+        }
         // a jump jumped from here: its little ramp at the edge towards the other end, of the
         // top's own ground
         for j in map.jumps.iter().filter(|j| j.from_cell([x, z]).is_some()) {
@@ -1778,7 +1854,7 @@ pub fn ground_region_all(map: &WorldMap, content: &Content, level_height: f32, r
             }
         }
     }
-    Grown { tops, cliffs, grass, tufts, blades }
+    Grown { tops, cliffs, grass, tufts, blades, water: sheet }
 }
 
 /// The props placed on the map.
@@ -1898,6 +1974,19 @@ pub fn far_region(map: &WorldMap, content: &Content, level_height: f32, region: 
         crate::buildings::aabb(&mut plain, Vec3::new(b.at[0] as f32, y0, b.at[1] as f32), Vec3::new((b.at[0] + bw) as f32, y1, (b.at[1] + bh) as f32), wall);
     }
     (tops, plain)
+}
+
+/// A region's water seen from afar (with `far_region`): a flat quad at its surface over each
+/// cell under it (`surfaces`: `WorldMap::water_surfaces`), no bevels.
+pub fn far_water(map: &WorldMap, level_height: f32, region: [i32; 4], surfaces: &[Option<Level>]) -> Mesh {
+    let mut water = Mesh::default();
+    for (x, z) in region_cells(map, region) {
+        let Some(i) = map.index(x, z) else { continue };
+        if let Some(s) = surfaces.get(i).copied().flatten().filter(|&s| map.level[i] == content::ABYSS || map.level[i] <= s) {
+            water_quad(&mut water, x as f32, z as f32, s as f32 * level_height);
+        }
+    }
+    water
 }
 
 /// Props and trees together.
@@ -2822,5 +2911,179 @@ mod void_tests {
         // facing east into its own, from 3 to 4 (over (1, 1)'s ceiling); nothing from 2 to 3
         assert_eq!(ys(-1.0), (1.0, 2.0));
         assert_eq!(ys(1.0), (3.0, 4.0));
+    }
+}
+
+#[cfg(test)]
+mod water_tests {
+    use content::{Content, Space, Terrain};
+
+    use super::*;
+
+    const LH: f32 = 2.0;
+
+    fn content() -> Content {
+        let mut c = Content::default();
+        c.terrains.put(Terrain { id: "grass".into(), pattern: "grass".into(), walk: "walk".into(), ..Default::default() }, Space::Content);
+        c.terrains.put(Terrain { id: "pond".into(), pattern: "water".into(), walk: "water".into(), ..Default::default() }, Space::Content);
+        c
+    }
+
+    /// Paints cells as pond water on `level`.
+    fn paint(map: &mut WorldMap, cells: impl IntoIterator<Item = (i32, i32)>, level: Level) {
+        let t = map.terrain_index("pond");
+        for (x, z) in cells {
+            let i = map.index(x, z).unwrap();
+            map.terrain[i] = t;
+            map.level[i] = level;
+        }
+    }
+
+    fn grown(map: &WorldMap, c: &Content) -> Grown {
+        ground_region_all(map, c, LH, whole(map), &Alone, &|_| 0)
+    }
+
+    /// The height of a mesh's triangles over a point (the highest), if any lies over it.
+    fn over(m: &Mesh, px: f32, pz: f32) -> Option<f32> {
+        let mut best: Option<f32> = None;
+        for t in m.indices.chunks(3) {
+            let [a, b, c] = [t[0], t[1], t[2]].map(|i| Vec3::from(m.vertices[i as usize].pos));
+            let d = (b.z - c.z) * (a.x - c.x) + (c.x - b.x) * (a.z - c.z);
+            if d.abs() < 1e-9 {
+                continue;
+            }
+            let l1 = ((b.z - c.z) * (px - c.x) + (c.x - b.x) * (pz - c.z)) / d;
+            let l2 = ((c.z - a.z) * (px - c.x) + (a.x - c.x) * (pz - c.z)) / d;
+            let l3 = 1.0 - l1 - l2;
+            if l1 >= -1e-5 && l2 >= -1e-5 && l3 >= -1e-5 {
+                let y = l1 * a.y + l2 * b.y + l3 * c.y;
+                best = Some(best.map_or(y, |o: f32| o.max(y)));
+            }
+        }
+        best
+    }
+
+    /// A field at 0 with the sea to the west (-2, the Abyss in it), a pond at 0 with a deeper
+    /// cell at -1, and a hill at 2 to the east with a pond on it.
+    fn coast() -> (WorldMap, Content) {
+        let c = content();
+        let mut map = WorldMap::new("coast", "Coast", 12, 6, "grass");
+        for z in 0..6 {
+            map.set_level(0, z, -2);
+            map.set_level(1, z, -2);
+        }
+        map.set_level(0, 2, content::ABYSS);
+        paint(&mut map, [(4, 1), (5, 1), (4, 2)], 0);
+        paint(&mut map, [(5, 2)], -1);
+        for z in 0..6 {
+            for x in 8..12 {
+                map.set_level(x, z, 2);
+            }
+        }
+        paint(&mut map, [(9, 2), (10, 2)], 2);
+        (map, c)
+    }
+
+    #[test]
+    fn the_water_lies_over_the_sea_and_the_water_cells_and_never_over_dry_land() {
+        let (map, c) = coast();
+        let g = grown(&map, &c);
+        let s = map.water_surfaces(&c);
+        for z in 0..6 {
+            for x in 0..12 {
+                let want = s[map.index(x, z).unwrap()].map(|l| l as f32 * LH);
+                assert_eq!(over(&g.water, x as f32 + 0.5, z as f32 + 0.5), want, "the water over {x}, {z}");
+            }
+        }
+        assert_eq!(over(&g.water, 0.5, 2.5), Some(0.0), "over the Abyss too");
+        assert_eq!(over(&g.water, 9.5, 2.5), Some(2.0 * LH), "the hill's pond on its own level");
+        assert_eq!(over(&g.water, 3.5, 3.5), None, "the field");
+        // all of it flat, facing up
+        assert!(g.water.vertices.iter().all(|v| v.normal == [0.0, 1.0, 0.0]));
+        // a map with no water has none
+        let dry = WorldMap::new("dry", "Dry", 4, 4, "grass");
+        assert!(grown(&dry, &c).water.indices.is_empty());
+    }
+
+    #[test]
+    fn a_water_cell_at_its_surface_has_no_top_of_its_own_and_a_deeper_one_keeps_its_floor() {
+        let (map, c) = coast();
+        let g = grown(&map, &c);
+        let own = |x: i32, z: i32| g.tops.vertices.iter().any(|v| v.uv == [x as f32 + 0.5, z as f32 + 0.5]);
+        assert!(!own(4, 1) && !own(5, 1) && !own(9, 2), "the surface in their tops' place");
+        assert!(own(5, 2) && own(1, 1) && own(3, 3), "a floor under the water, the land");
+        assert_eq!(over(&g.tops, 5.5, 2.5), Some(-LH), "its floor a level down");
+    }
+
+    #[test]
+    fn the_water_meets_the_shore_with_no_ground_under_it_showing() {
+        let (map, c) = coast();
+        let g = grown(&map, &c);
+        // wherever the ground is under the water's level, the water is over it (the sea's
+        // shore's bevel too, the pond's deeper cell); not the land's bevel down at the map's
+        // edge, dry
+        let mut checked = 0;
+        for i in 0..160 {
+            for k in 0..120 {
+                let (px, pz) = (0.013 + i as f32 * 0.05, 0.017 + k as f32 * 0.05);
+                if (pz < CHAMFER || pz > 6.0 - CHAMFER) && px > 2.0 {
+                    continue;
+                }
+                if let Some(top) = over(&g.tops, px, pz).filter(|&t| t < -1e-4) {
+                    checked += 1;
+                    assert_eq!(over(&g.water, px, pz), Some(0.0), "ground at {top} under the sea at {px}, {pz}");
+                }
+            }
+        }
+        assert!(checked > 1000, "{checked}");
+        // the hill's pond, reaching the map's edge: flat to it (the next map's water goes on)
+        let mut hill = map.clone();
+        paint(&mut hill, [(11, 2)], 2);
+        let g = grown(&hill, &c);
+        let edge: Vec<f32> = g.water.vertices.iter().filter(|v| (v.pos[0] - 12.0).abs() < 1e-4).map(|v| v.pos[1]).collect();
+        assert!(!edge.is_empty() && edge.iter().all(|&y| y == 2.0 * LH), "{edge:?}");
+    }
+
+    #[test]
+    fn a_lake_dug_on_a_plateau_fills_to_its_rim_and_its_bevel_meets_the_cliff_down() {
+        let c = content();
+        let mut map = WorldMap::new("lake", "Lake", 9, 7, "grass");
+        map.level.iter_mut().for_each(|l| *l = 3);
+        paint(&mut map, (1..6).flat_map(|z| (1..6).map(move |x| (x, z))), 3);
+        for z in 2..5 {
+            for x in 2..5 {
+                map.set_level(x, z, 1);
+            }
+        }
+        // a cliff down to 0 east of its rim
+        for z in 0..7 {
+            for x in 6..9 {
+                map.set_level(x, z, 0);
+            }
+        }
+        let g = grown(&map, &c);
+        for z in 1..6 {
+            for x in 1..6 {
+                assert_eq!(over(&g.water, x as f32 + 0.5, z as f32 + 0.5), Some(3.0 * LH), "{x}, {z}");
+            }
+        }
+        assert_eq!(over(&g.tops, 3.5, 3.5), Some(LH), "the dug floor under it");
+        // its east rim bevels down as the plateau would, to the cliff's top: no gap between
+        let at_edge: Vec<f32> = g.water.vertices.iter().filter(|v| (v.pos[0] - 6.0).abs() < 1e-4).map(|v| v.pos[1]).collect();
+        assert!(!at_edge.is_empty() && at_edge.iter().all(|&y| (y - (3.0 * LH - CHAMFER)).abs() < 1e-4), "{at_edge:?}");
+        let cliff = g.cliffs.vertices.iter().filter(|v| (v.pos[0] - 6.0).abs() < 1e-4 && v.pos[2] > 1.5 && v.pos[2] < 5.5).map(|v| v.pos[1]).fold(f32::MIN, f32::max);
+        assert!((cliff - (3.0 * LH - CHAMFER)).abs() < 1e-4, "{cliff}");
+    }
+
+    #[test]
+    fn the_far_water_lies_over_the_same_cells() {
+        let (map, c) = coast();
+        let s = map.water_surfaces(&c);
+        let far = far_water(&map, LH, whole(&map), &s);
+        for z in 0..6 {
+            for x in 0..12 {
+                assert_eq!(over(&far, x as f32 + 0.5, z as f32 + 0.5), s[map.index(x, z).unwrap()].map(|l| l as f32 * LH));
+            }
+        }
     }
 }

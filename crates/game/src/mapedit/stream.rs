@@ -19,7 +19,7 @@ use content::{Building, Content, Placed, Prop, CHUNK};
 use glam::{Mat4, Vec3};
 use render::blades::{BladeInstance, BladeKind};
 use render::grass::{GrassCopy, GrassModel};
-use render::scene::{Place, SceneRenderer, WorldGround, CLIFFS, WHITE};
+use render::scene::{Place, SceneRenderer, WorldGround, CLIFFS, WATER, WHITE};
 use world::buildings::{building, Cut, Sides};
 use world::mesh::{self, placement, prop_scene, Beyond, Models, Scene};
 use world::trees::{Tree, Woods};
@@ -51,6 +51,9 @@ pub(super) struct GpuState {
     seen_level: Vec<content::Level>,
     /// the hollows dug in the ground as last looked at (`cells_changed`)
     seen_voids: Vec<content::Void>,
+    /// each cell's water surface as last worked out (`WorldMap::water_surfaces`, by
+    /// `cells_changed`): what the ground's squares build their water with
+    seen_surface: Vec<Option<content::Level>>,
     texels_due: Vec<(i32, i32)>,
     ground_due: BTreeSet<(i32, i32)>,
     /// the cells' texture as sent, and the focus marked on it
@@ -420,16 +423,20 @@ impl Feed<'_> {
 
     /// Looks over the cells for those whose terrain or level changed since: they're due to
     /// the texture (`texels_due`) and to the ground digests of the squares that read them
-    /// (`ground_due`). Another map, or another size: every square.
+    /// (`ground_due`). Another map, or another size: every square. The water's surfaces worked
+    /// out again when a cell changed: a body's surface can move with a cell far from the rest
+    /// of it, so the squares of every cell whose surface moved are due too.
     fn cells_changed(&mut self) {
         let (m, gpu) = (self.map, &mut *self.gpu);
         if gpu.seen_terrain.len() != m.terrain.len() || gpu.seen_level.len() != m.level.len() {
             gpu.seen_terrain = m.terrain.clone();
             gpu.seen_level = m.level.clone();
             gpu.seen_voids = m.voids.clone();
+            gpu.seen_surface = m.water_surfaces(self.content);
             gpu.ground_due.extend(squares_of(m));
             return;
         }
+        let texels = gpu.texels_due.len();
         // a hollow dug or filled: the squares that read its cell (its level may be the same)
         if gpu.seen_voids != m.voids {
             let cells: BTreeSet<[i32; 2]> = gpu.seen_voids.iter().chain(&m.voids).map(|v| v.at).collect();
@@ -463,6 +470,19 @@ impl Feed<'_> {
             gpu.seen_terrain[row.clone()].copy_from_slice(&m.terrain[row.clone()]);
             gpu.seen_level[row.clone()].copy_from_slice(&m.level[row]);
         }
+        if gpu.texels_due.len() > texels || gpu.seen_surface.len() != m.level.len() {
+            let surfaces = m.water_surfaces(self.content);
+            let was = std::mem::take(&mut gpu.seen_surface);
+            for i in (0..surfaces.len()).filter(|&i| was.get(i) != Some(&surfaces[i])) {
+                let (x, z) = ((i % m.width) as i32, (i / m.width) as i32);
+                for sz in square(x, z - 2).1..=square(x, z + 2).1 {
+                    for sx in square(x - 2, z).0..=square(x + 2, z).0 {
+                        gpu.ground_due.insert((sx, sz));
+                    }
+                }
+            }
+            gpu.seen_surface = surfaces;
+        }
     }
 
     /// The ground: each square's levels and terrains, and two cells around it (the cliff
@@ -488,7 +508,7 @@ impl Feed<'_> {
                 for x in r[0] - 2..(r[2] + 2).min(m.width as i32 + 2) {
                     match m.index(x, z) {
                         Some(i) => {
-                            (m.level[i], m.terrain[i]).hash(&mut h);
+                            (m.level[i], m.terrain[i], gpu.seen_surface.get(i)).hash(&mut h);
                             if !m.voids.is_empty() {
                                 m.voids_at(x, z).hash(&mut h);
                             }
@@ -654,15 +674,27 @@ impl Feed<'_> {
         (by.into_iter().map(|(s, h)| (s, h.finish())).collect(), changed)
     }
 
+    /// The cells' water surfaces as last worked out (`cells_changed`); worked out now if they
+    /// weren't for this map.
+    fn surfaces(&self) -> std::borrow::Cow<'_, [Option<content::Level>]> {
+        if self.gpu.seen_surface.len() == self.map.level.len() {
+            std::borrow::Cow::Borrowed(&self.gpu.seen_surface)
+        } else {
+            std::borrow::Cow::Owned(self.map.water_surfaces(self.content))
+        }
+    }
+
     /// Builds one square of one layer and sends it.
     fn build_square(&mut self, r: &mut SceneRenderer, device: &eframe::wgpu::Device, layer: &str, s: (i32, i32)) {
         let (reg, lh, id) = (region(s), self.level_height, self.id);
         match layer {
             "ground" => {
                 let weigh = |p: &Prop| grass_weight(self.grass, p, self.models, self.model_versions);
-                let mesh::Grown { tops, cliffs, grass, tufts, blades } = mesh::ground_region_all(self.map, self.content, lh, reg, self.beyond, &weigh);
+                let surfaces = self.surfaces();
+                let mesh::Grown { tops, cliffs, grass, tufts, blades, water } = mesh::ground_region_surfaced(self.map, self.content, lh, reg, self.beyond, &weigh, &surfaces);
                 r.set_chunk(device, id, "tops", s, &[(WHITE.to_string(), gpu(&tops.vertices), tops.indices)]);
                 r.set_chunk(device, id, CLIFFS, s, &[(WHITE.to_string(), gpu(&cliffs.vertices), cliffs.indices)]);
+                r.set_chunk(device, id, WATER, s, &[(WHITE.to_string(), gpu(&water.vertices), water.indices)]);
                 // the engine's blades; the grass props grown through tall ground as copies of
                 // their models, each model sent in levels when it's new or changed
                 r.set_chunk(device, id, "grass", s, &models::batches(&Scene::from(grass)));
@@ -705,7 +737,9 @@ impl Feed<'_> {
             }
             "far" => {
                 let (tops, plain) = mesh::far_region(self.map, self.content, lh, reg);
+                let water = mesh::far_water(self.map, lh, reg, &self.surfaces());
                 r.set_chunk(device, id, "tops", s, &[(WHITE.to_string(), gpu(&tops.vertices), tops.indices)]);
+                r.set_chunk(device, id, WATER, s, &[(WHITE.to_string(), gpu(&water.vertices), water.indices)]);
                 r.set_chunk(device, id, FAR, s, &models::batches(&Scene::from(plain)));
             }
             _ => {
@@ -756,6 +790,10 @@ pub(super) fn stream(r: &mut SceneRenderer, rs: &eframe::egui_wgpu::RenderState,
     let redrawn = std::mem::replace(&mut f.gpu.lit_terrains, terrains) != terrains;
     if grew || redrawn {
         f.gpu.ground_due.extend(squares_of(f.map));
+    }
+    if redrawn {
+        // (a terrain made water or not: the surfaces worked out again)
+        f.gpu.seen_surface.clear();
     }
     // the ground's squares again (props too can change the ground: what lies along a ramp
     // makes it straight); what changed in the cells looked for once, for them and the texture
@@ -1056,5 +1094,37 @@ mod tests {
         assert_eq!(before[&square(90, 3)], dug[&square(90, 3)], "not a square far from it");
         map.voids.clear();
         assert_eq!(digests(&map)[&square(3, 3)], before[&square(3, 3)]);
+    }
+
+    /// A cell of a body of water lowered moves the whole body's surface: every square it lies
+    /// in is built again, far from the cell too, and none away from it.
+    #[test]
+    fn a_body_s_surface_moved_builds_all_its_squares_again() {
+        let mut content = Content::default();
+        content.terrains.put(content::Terrain { id: "grass".into(), walk: "walk".into(), ..Default::default() }, Space::Content);
+        content.terrains.put(content::Terrain { id: "pond".into(), walk: "water".into(), ..Default::default() }, Space::Content);
+        let mut map = WorldMap::new("river", "River", 200, 140, "grass");
+        map.level.iter_mut().for_each(|l| *l = 2);
+        // a river along row 5, a level down, from one end of the map to the other
+        let pond = map.terrain_index("pond");
+        for x in 0..200 {
+            let i = map.index(x, 5).unwrap();
+            (map.terrain[i], map.level[i]) = (pond, 1);
+        }
+        let (models, versions, grass, flags) = (mesh::Models::new(), HashMap::new(), RefCell::new(Default::default()), BTreeMap::new());
+        let mut gpu = GpuState::default();
+        let mut digests = |map: &WorldMap| {
+            let mut f = Feed { id: "river", map, gpu: &mut gpu, content: &content, models: &models, model_versions: &versions, grass: &grass, level_height: 1.0, flags: &flags, beyond: &mesh::Alone, target: Vec3::ZERO, distance: 10.0, cuts: &[], editing: None, draft: None, actors: false, focus: None, around_version: 0 };
+            f.cells_changed();
+            let surface = f.surfaces()[map.index(190, 5).unwrap()];
+            (f.ground_digests(false), surface)
+        };
+        let (before, at) = digests(&map);
+        assert_eq!(at, Some(1));
+        map.set_level(3, 5, 0);
+        let (after, at) = digests(&map);
+        assert_eq!(at, Some(0), "the surface far down the river moved");
+        assert_ne!(before[&square(190, 5)], after[&square(190, 5)], "its square, far from the cell");
+        assert_eq!(before[&square(190, 130)], after[&square(190, 130)], "not a square away from the river");
     }
 }

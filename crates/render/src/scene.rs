@@ -746,6 +746,8 @@ type Squares = BTreeMap<(i32, i32), Square>;
 struct WorldGpu {
     /// the cell tops (the terrain shader), by square
     tops: Squares,
+    /// the water's surface (`WATER`), by square: never in the sun's shadow map
+    water_surface: Squares,
     /// everything else by layer ("cliffs", "props", "trees", "buildings"...) and square:
     /// by texture (WHITE for the vertex-coloured ones), a texture's pieces one after the
     /// other
@@ -916,6 +918,9 @@ pub struct SceneRenderer {
     ground_pipeline: wgpu::RenderPipeline,
     /// the same with what's over a walker under the ground cut away (`Frame::ceiling`)
     ground_cut_pipeline: wgpu::RenderPipeline,
+    /// the water's surface (`WATER`), and the same with the cut: never in the sun's shadow map
+    water_pipeline: wgpu::RenderPipeline,
+    water_cut_pipeline: wgpu::RenderPipeline,
     /// something is cut this frame (`Frame::ceiling`): the ground's drawn with the cut
     cutting: bool,
     ground_layout: wgpu::BindGroupLayout,
@@ -952,6 +957,9 @@ pub const WHITE: &str = "#white";
 const SHADER: &str = concat!(include_str!("shader.wgsl"), include_str!("blade_lod.wgsl"), include_str!("blades_draw.wgsl"));
 /// The world layer of cliff faces: drawn by the terrain shader (as rock), like the tops.
 pub const CLIFFS: &str = "cliffs";
+/// The world layer of the water's surface (`world::mesh::Grown::water`): its own, held apart
+/// from the others, never drawn into the sun's shadow map.
+pub const WATER: &str = "water";
 pub const GLOW: &str = "#glow";
 
 impl SceneRenderer {
@@ -1356,6 +1364,8 @@ impl SceneRenderer {
         let bloom_up_pipeline = pipeline("bloom up", &frost_pipeline_layout, "vs_blit", "fs_bloom_up", &[], bloomed(Some(add_up)), None);
         let ground_pipeline = pipeline("ground", &ground_pipeline_layout, "vs_map", "fs_ground", &map_buffers, solid(true), Some(depth(true)));
         let ground_cut_pipeline = pipeline("ground cut", &ground_pipeline_layout, "vs_map", "fs_ground_cut", &map_buffers, solid(true), Some(depth(true)));
+        let water_pipeline = pipeline("water", &ground_pipeline_layout, "vs_map", "fs_water", &map_buffers, solid(true), Some(depth(true)));
+        let water_cut_pipeline = pipeline("water cut", &ground_pipeline_layout, "vs_map", "fs_water_cut", &map_buffers, solid(true), Some(depth(true)));
         let gi = compute.then(|| Gi::new(device, &globals_layout, &ground_layout, &empty_layout));
         let (shadow_view, shadow_bind) = Self::make_light(device, &shadow_layout, &shadow_sampler, SHADOW_SIZE, gi.as_ref().map_or((&blank_gi.0, &blank_gi.1), Gi::views));
 
@@ -1366,7 +1376,7 @@ impl SceneRenderer {
             map_pipeline, opaque_pipeline, through_pipeline, opaque_through_pipeline, map_shadow_pipeline, height_pipeline, sprite_pipeline, sprite_shadow_pipeline, blend_pipeline, add_pipeline, blit_pipeline,
             bloom_first_pipeline, bloom_down_pipeline, bloom_up_pipeline,
             frost_pipeline, frost_x_pipeline, frost_y_pipeline, frost_layout, frost: None, frost_generation: 0, wind_clock: WindClock::default(),
-            ground_pipeline, ground_cut_pipeline, cutting: false, ground_layout, worlds: BTreeMap::new(), extra: vec![], fade: vec![], grass, blades,
+            ground_pipeline, ground_cut_pipeline, water_pipeline, water_cut_pipeline, cutting: false, ground_layout, worlds: BTreeMap::new(), extra: vec![], fade: vec![], grass, blades,
             textures: HashMap::new(), meshes: vec![], map_name: None, spot: None, target: None, sprite_buffer: None,
             sprite_draws: vec![], blend_draws: vec![], add_draws: vec![], overlay_draws: vec![], overlay_pipeline, sky: [0.1, 0.1, 0.1],
             output_srgb: output.is_srgb(),
@@ -1474,6 +1484,10 @@ impl SceneRenderer {
             pass.draw(0..3, 0..1);
             pass.set_pipeline(&self.ground_cut_pipeline);
             pass.draw(0..3, 0..1);
+            for p in [&self.water_pipeline, &self.water_cut_pipeline] {
+                pass.set_pipeline(p);
+                pass.draw(0..3, 0..1);
+            }
         }
         {
             let mut pass = Self::clear_pass(&mut encoder, &target);
@@ -1765,16 +1779,16 @@ impl SceneRenderer {
         let water = Self::waters(g.palette, g.palette_width);
         let shore = Self::shore_of(g.cells, g.size, &water);
         let (cells, shore, bind) = self.data_bind(device, queue, g, &shore);
-        let (tops, layers, place) = match self.worlds.remove(map) {
-            Some(w) if w.size == g.size => (w.tops, w.layers, w.place),
+        let (tops, water_surface, layers, place) = match self.worlds.remove(map) {
+            Some(w) if w.size == g.size => (w.tops, w.water_surface, w.layers, w.place),
             Some(w) => {
                 self.grass.drop_map(map);
                 self.blades.drop_map(map);
-                (BTreeMap::new(), BTreeMap::new(), w.place)
+                (BTreeMap::new(), BTreeMap::new(), BTreeMap::new(), w.place)
             }
-            None => (BTreeMap::new(), BTreeMap::new(), Place::default()),
+            None => (BTreeMap::new(), BTreeMap::new(), BTreeMap::new(), Place::default()),
         };
-        self.worlds.insert(map.to_string(), WorldGpu { tops, layers, cells, shore, water, shore_cells: g.cells.to_vec(), size: g.size, bind, level_height: g.level_height, place });
+        self.worlds.insert(map.to_string(), WorldGpu { tops, water_surface, layers, cells, shore, water, shore_cells: g.cells.to_vec(), size: g.size, bind, level_height: g.level_height, place });
     }
 
     /// Repaints a world map's cells only (the same size): what painting terrain changes; the
@@ -1867,13 +1881,17 @@ impl SceneRenderer {
 
     /// One square of one layer of a world map (after `set_world_ground`), replacing what
     /// that square held: "tops" is the ground's cell tops and CLIFFS its cliff faces (the
-    /// terrain shader); any other name ("grass", "props", "trees", "buildings") draws like
+    /// terrain shader), WATER the water's surface over them; any other name ("grass", "props", "trees", "buildings") draws like
     /// props. No batches: the square goes. Batches by texture key (`WHITE` for vertex
     /// colours alone); a texture that isn't loaded draws white.
     pub fn set_chunk(&mut self, device: &wgpu::Device, map: &str, layer: &str, square: (i32, i32), batches: &[(String, Vec<MapVertex>, Vec<u32>)]) {
         let Some(w) = self.worlds.get_mut(map) else { return };
         let meshes: Vec<(String, GpuMesh)> = batches.iter().flat_map(|(k, v, i)| GpuMesh::chunked(device, v, i).into_iter().map(|m| (k.clone(), m))).collect();
-        let squares = if layer == "tops" { &mut w.tops } else { w.layers.entry(layer.to_string()).or_default() };
+        let squares = match layer {
+            "tops" => &mut w.tops,
+            WATER => &mut w.water_surface,
+            _ => w.layers.entry(layer.to_string()).or_default(),
+        };
         if meshes.is_empty() {
             squares.remove(&square);
         } else {
@@ -1887,6 +1905,7 @@ impl SceneRenderer {
         self.blades.keep(map, keep);
         let Some(w) = self.worlds.get_mut(map) else { return };
         w.tops.retain(|s, _| keep(*s));
+        w.water_surface.retain(|s, _| keep(*s));
         for squares in w.layers.values_mut() {
             squares.retain(|s, _| keep(*s));
         }
@@ -2468,6 +2487,29 @@ impl SceneRenderer {
             pass.set_bind_group(0, &self.globals_bind, &[0]);
             self.grass.draw(&mut pass, false, &|k| &self.textures.get(k).unwrap_or(&self.textures[WHITE]).bind, &mut stats);
             self.blades.draw(&mut pass, false, &mut stats);
+            // the water's surface, before the ground: what's under it (its floor) is hidden
+            // and goes unshaded
+            pass.set_pipeline(if self.cutting { &self.water_cut_pipeline } else { &self.water_pipeline });
+            for (k, w) in self.worlds.values().enumerate() {
+                pass.set_bind_group(0, &self.globals_bind, &[slot(k)]);
+                pass.set_bind_group(1, &w.bind, &[]);
+                let off = w.place.offset;
+                for sq in w.water_surface.values() {
+                    if !eye.sees(sq.lo + off, sq.hi + off) {
+                        stats.culled += sq.pieces.len() as u32;
+                        continue;
+                    }
+                    for (_, m) in &sq.pieces {
+                        if !eye.sees(m.lo + off, m.hi + off) {
+                            stats.culled += 1;
+                            continue;
+                        }
+                        m.draw(&mut pass);
+                        stats.draws += 1;
+                        stats.triangles += m.count / 3;
+                    }
+                }
+            }
             // the ground last, its cliffs too: what stands on it hides most of it, and its
             // shader is the costliest (cut over a walker under it only when there is one)
             pass.set_pipeline(if self.cutting { &self.ground_cut_pipeline } else { &self.ground_pipeline });
@@ -2852,6 +2894,20 @@ mod tests {
             ceiling: None,
             pushers: vec![],
             radiance: Radiance::default(),
+        }
+    }
+
+    /// The scene's shader holds with no GPU (the tests that build a renderer need one), the
+    /// water's surface with its own entry points, its depth's constants the same as `shore`'s.
+    #[test]
+    fn the_scene_shader_holds_and_draws_the_water() {
+        let module = naga::front::wgsl::parse_str(SHADER).unwrap_or_else(|e| panic!("{}", e.emit_to_string(SHADER)));
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty()).validate(&module).unwrap_or_else(|e| panic!("{}", e.emit_to_string(SHADER)));
+        for name in ["fs_ground", "fs_ground_cut", "fs_water", "fs_water_cut"] {
+            assert!(module.entry_points.iter().any(|e| e.name == name), "{name}");
+        }
+        for (name, value) in [("FLOOR_FULL", crate::shore::FLOOR_FULL), ("FLOOR_GONE", crate::shore::FLOOR_GONE), ("DEEP_FULL", crate::shore::DEEP_FULL)] {
+            assert!(SHADER.contains(&format!("const {name}: f32 = {value:?};")), "{name} = {value:?} in the shader too");
         }
     }
 

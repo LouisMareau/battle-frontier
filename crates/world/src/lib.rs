@@ -21,6 +21,7 @@ pub mod sounds;
 pub mod spawn;
 pub mod templates;
 pub mod trees;
+pub mod water;
 
 use std::collections::{BTreeMap, HashMap};
 use std::hash::{BuildHasherDefault, Hasher};

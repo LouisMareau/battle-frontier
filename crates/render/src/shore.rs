@@ -53,6 +53,17 @@ pub fn floor_visibility(depth: f32) -> f32 {
     1.0 - t * t * (3.0 - 2.0 * t)
 }
 
+/// How deep (levels) the water's floor is for the water over it to be as dark as it gets:
+/// the shader's `DEEP_FULL`.
+pub const DEEP_FULL: f32 = 8.0;
+
+/// How much darker the water is `depth` levels over its floor: none at its surface's level,
+/// all of it at `DEEP_FULL` and deeper (the shader's `depth_shade`, its smoothstep).
+pub fn depth_shade(depth: f32) -> f32 {
+    let t = (depth / DEEP_FULL).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
 /// A level byte as the cells' texture has it (two's complement: -1 is 255, the Abyss 128),
 /// signed.
 fn signed(level: u8) -> i8 {
@@ -426,6 +437,17 @@ mod tests {
         assert!((floor_visibility(3.0) - 0.5).abs() < 1e-6, "halfway down the fade, half of it");
         let steps: Vec<f32> = (0..=60).map(|k| floor_visibility(k as f32 * 0.1)).collect();
         assert!(steps.windows(2).all(|w| w[1] <= w[0] && w[0] - w[1] < 0.05), "less and less, never a jump: {steps:?}");
+    }
+
+    /// The water darkens with its depth: not at all at its surface's level, all the way from
+    /// eight levels down, smoothly between, and on past where the floor has gone from sight.
+    #[test]
+    fn the_water_darkens_with_its_depth() {
+        assert_eq!((depth_shade(0.0), depth_shade(DEEP_FULL), depth_shade(20.0)), (0.0, 1.0, 1.0));
+        assert!((depth_shade(DEEP_FULL / 2.0) - 0.5).abs() < 1e-6, "halfway down, half of it");
+        assert!(depth_shade(FLOOR_GONE) < 1.0 && floor_visibility(FLOOR_GONE) == 0.0, "still darkening where no floor shows");
+        let steps: Vec<f32> = (0..=100).map(|k| depth_shade(k as f32 * 0.1)).collect();
+        assert!(steps.windows(2).all(|w| w[1] >= w[0] && w[1] - w[0] < 0.03), "more and more, never a jump: {steps:?}");
     }
 
     /// Levels as the cells' texture has them: signed bytes.

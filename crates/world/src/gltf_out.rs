@@ -416,8 +416,11 @@ pub fn building_glb(b: &Building, content: &Content, level_height: f32, models: 
     glb.finish(&[root, bounds])
 }
 
-/// A whole map: the ground (cell tops in their terrain's colour, cliffs, tall grass), the
-/// props and trees (linked copies of one mesh per prop), the buildings.
+/// The sea's colour in a map's file, over ground that isn't water.
+const SEA: &str = "#2463a8";
+
+/// A whole map: the ground (cell tops in their terrain's colour, cliffs, tall grass, the
+/// water's surface), the props and trees (linked copies of one mesh per prop), the buildings.
 pub fn map_glb(map: &WorldMap, content: &Content, level_height: f32, models: &Models) -> Vec<u8> {
     let mut glb = Glb::new();
     let images = all_images(models);
@@ -436,8 +439,13 @@ pub fn map_glb(map: &WorldMap, content: &Content, level_height: f32, models: &Mo
         let side = side_color(terrain(v));
         v.color = [side[0] * v.color[0], side[1] * v.color[1], side[2] * v.color[2], 1.0];
     }
+    // the water's surface: its cell's water's colour, the sea's over other ground
+    let mut water = g.water.clone();
+    for v in water.vertices.iter_mut() {
+        v.color = color(terrain(v).filter(|t| t.walk == "water").map(|t| t.color.as_str()).unwrap_or(SEA));
+    }
     let white = glb.vertex_material();
-    let ground_mesh = glb.mesh("ground", &[(&tops, white, true, false), (&cliffs, white, true, false), (&g.grass, white, true, false)]);
+    let ground_mesh = glb.mesh("ground", &[(&tops, white, true, false), (&cliffs, white, true, false), (&g.grass, white, true, false), (&water, white, true, false)]);
     let ground_node = glb.node("Ground", ground_mesh, Mat4::IDENTITY, vec![]);
     let mut prop_meshes: HashMap<String, Option<usize>> = HashMap::new();
     let mut mesh_of = |glb: &mut Glb, id: &str| -> Option<usize> {

@@ -1,6 +1,17 @@
 # Water over the ocean floor: where the surface sits and how the floor shows through
 
-Date: 2026-11-27. First version.
+Date: 2026-11-27. First version. Updated 2026-12-08: water became a surface of its own (section below).
+
+## Update: water is now a surface (supersedes the technique below)
+
+The shading-inside-the-ground technique below was replaced. Water is now its own mesh, drawn opaque in the main pass, never in the shadow-map pass (it still receives the sun's shadows). Where the text below disagrees with this section, this section is right. What changed:
+
+- **Bodies and surfaces** (`crates/world/src/water.rs`, `WorldMap::water_surfaces`): a body is a 4-connected group of water cells. Its surface is the lowest level among its edge cells (a cell with a non-water 4-neighbour; the map's edge doesn't count), or its highest level if it has none; a surface below 0 is raised to 0. Dry cells below 0 and the Abyss stay under the sea at 0. A water cell's own level is its floor; depth is surface minus level, and cells above the surface are dry bank. Map files are unchanged.
+- **Mesh** (`crates/world/src/mesh.rs`): one flat quad per cell under the surface, at the surface height, following the cells exactly. A water cell at its surface loses its ground top (the surface takes its place); deeper cells keep their floor as ground. Stream (`crates/game/src/mapedit/stream.rs`) redraws every square of a body whose surface moved.
+- **Render** (`scene.rs`, `shader.wgsl`, `shore.rs`): `water_pipeline` and `water_cut_pipeline` draw the surface just before the ground. `floor_through` walks the view ray down from the surface (10 steps, at most `FLOOR_GONE` levels) to the first top or face: a dry top shows as terrain, a face as rock, a water cell's floor and the Abyss show nothing. How much shows is `floor_seen(depth)` with `FLOOR_FULL` 1, `FLOOR_GONE` 5 and `FLOOR_CLEAR` 0.8. New depth tint: `depth_shade` = smoothstep(0, `DEEP_FULL` = 8, depth) moves the colour toward `DEEP_DARK` (0.6) of its deep colour; depth is blended over the four nearest cells so cell edges show no step. The Abyss counts as fully deep. Rust twins `DEEP_FULL` and `depth_shade` are in `shore.rs`, tested.
+- **Gone:** `ground_shaded` no longer mixes water over ground below y = 0; the floor is plain ground. The Abyss top at `hole_foot` stays.
+- **Kept:** waves, ripples, foam and swash read the shore field as before; a water cell right at its surface is drawn by `ground_color` as before.
+- **Limits:** no refraction; props and actors under the surface are hidden. A sea running off the map's edge has no closing side. Diving and swimming still assume the surface is at 0 (follow-up). WebGL 2 frame time was not measured.
 
 ## Question
 
