@@ -42,8 +42,8 @@ const NEAR: i64 = 3;
 
 /// How deep (levels under the water's surface) the floor shows through it whole, and from
 /// how deep it's gone: the shader's `FLOOR_FULL` and `FLOOR_GONE`.
-pub const FLOOR_FULL: f32 = 1.0;
-pub const FLOOR_GONE: f32 = 5.0;
+pub const FLOOR_FULL: f32 = 3.0;
+pub const FLOOR_GONE: f32 = 7.0;
 
 /// How much of the floor shows through the water `depth` levels over it: all of it to
 /// `FLOOR_FULL`, fading smoothly to none at `FLOOR_GONE` and deeper (the shader's
@@ -428,14 +428,15 @@ mod tests {
         assert_eq!(shore_window(&old, &new, w, h, &kinds, [40, 120, 47, 124]), Some((r, texels)));
     }
 
-    /// The floor shows through the water whole in the shallows, fading smoothly, and none of
-    /// it from five levels down.
+    /// The floor shows through the water whole to three levels down, half of it at five, a
+    /// trace at six, fading smoothly, and none of it from seven levels down.
     #[test]
-    fn the_floor_fades_out_by_five_levels_down() {
-        assert_eq!((floor_visibility(0.0), floor_visibility(FLOOR_FULL)), (1.0, 1.0));
-        assert_eq!((floor_visibility(FLOOR_GONE), floor_visibility(6.0), floor_visibility(20.0)), (0.0, 0.0, 0.0));
-        assert!((floor_visibility(3.0) - 0.5).abs() < 1e-6, "halfway down the fade, half of it");
-        let steps: Vec<f32> = (0..=60).map(|k| floor_visibility(k as f32 * 0.1)).collect();
+    fn the_floor_fades_out_by_seven_levels_down() {
+        assert_eq!((floor_visibility(0.0), floor_visibility(2.0), floor_visibility(FLOOR_FULL)), (1.0, 1.0, 1.0));
+        assert_eq!((floor_visibility(FLOOR_GONE), floor_visibility(7.0), floor_visibility(20.0)), (0.0, 0.0, 0.0));
+        assert!((floor_visibility(5.0) - 0.5).abs() < 1e-6, "halfway down the fade, half of it");
+        assert!(floor_visibility(4.0) > 0.8 && (0.1..0.2).contains(&floor_visibility(6.0)), "clear at four, faint at six");
+        let steps: Vec<f32> = (0..=80).map(|k| floor_visibility(k as f32 * 0.1)).collect();
         assert!(steps.windows(2).all(|w| w[1] <= w[0] && w[0] - w[1] < 0.05), "less and less, never a jump: {steps:?}");
     }
 

@@ -893,13 +893,16 @@ fn is_beach(t: i32) -> bool {
 // all of it at DEEP_FULL levels down). Which water it is: a water cell's own terrain, else the
 // shore field's fourth (`shore::sea_terrain`), -1 when the map has no water to take it from
 // (then the sea's colours are SEA_DEEP and SEA_SHALLOW, oceanic).
-const FLOOR_FULL: f32 = 1.0;
-const FLOOR_GONE: f32 = 5.0;
+const FLOOR_FULL: f32 = 3.0;
+const FLOOR_GONE: f32 = 7.0;
 const FLOOR_CLEAR: f32 = 0.8;
 const DEEP_FULL: f32 = 8.0;
 const DEEP_DARK: f32 = 0.6;
 const SEA_DEEP: vec3<f32> = vec3<f32>(0.02, 0.1, 0.2);
 const SEA_SHALLOW: vec3<f32> = vec3<f32>(0.1, 0.33, 0.42);
+// the floor of a water cell under its surface, seen through it: sandy silt (sRGB #a89a78),
+// mottled; its faces are its terrain's cliff colour, as a dry cell's are
+const SEABED: vec3<f32> = vec3<f32>(0.659, 0.604, 0.471);
 // The Abyss (`content::ABYSS`): no floor at all. What's drawn there (the faces going down into
 // it and the top closing it far down, `mesh::hole_foot`) is all water, going to ABYSS_DARK of
 // the water's deep colour by where it is on the map alone, so it looks the same from any way,
@@ -1314,8 +1317,8 @@ const FLOOR_STEPS: i32 = 10;
 
 // what's seen of the floor through the water from `w` on its surface: its colour, how much of
 // it shows (`floor_seen` of how deep it is where the view meets it: a top, or a face of a cell
-// higher than the one before it, its rock). None of a water cell's own floor or faces (its
-// water's colour, darker the deeper, is all there is to see of it) or of the Abyss's.
+// higher than the one before it, its rock). A water cell's own floor shows as the seabed
+// (SEABED), its faces as its terrain's cliff colour; nothing of the Abyss's (bottomless).
 struct UnderWater {
     col: vec3<f32>,
     vis: f32,
@@ -1343,11 +1346,10 @@ fn floor_through(w: vec3<f32>) -> UnderWater {
             let t = (w.y - top) / down;
             let on_top = t >= stride * f32(k - 1) || all(at == was);
             let hit = select(w + ray * stride * f32(k - 1), w + ray * t, on_top);
-            if (water_kind(c.x) > 0) {
-                return u;
-            }
             let pg = hit.xz - place.offset.xz + place.grid.xy;
-            if (on_top) {
+            if (on_top && water_kind(c.x) > 0) {
+                u.col = to_linear(SEABED) * (0.85 + 0.3 * fbm(pg * 0.5));
+            } else if (on_top) {
                 u.col = terrain_shade(c.x, pg, 10.0).col;
             } else {
                 u.col = to_linear(pal(c.x, 3).rgb) * 0.8;
@@ -1380,8 +1382,9 @@ fn depth_under(w: vec2<f32>, y: f32) -> f32 {
 // the water's surface (`world::mesh::Grown::water`): a water cell right at its surface (its
 // top left out for it) drawn as its top always was (the water, and the land of the shore
 // reaching into it, its swash); over anything deeper, the water over its floor, darker the
-// deeper the floor is under its cell (the Abyss: bottomless), the floor showing through as
-// far as the view goes down to it. Its uv is the cell it's over.
+// deeper the floor is under its cell (the Abyss: bottomless), the floor (a dry cell's terrain,
+// a water cell's seabed) showing through as far as the view goes down to it, to FLOOR_GONE
+// levels. Its uv is the cell it's over.
 fn water_surface(i: MapOut) -> Solid {
     let p = i.world.xz - place.offset.xz;
     let pg = p + place.grid.xy;

@@ -13,6 +13,37 @@ The shading-inside-the-ground technique below was replaced. Water is now its own
 - **Kept:** waves, ripples, foam and swash read the shore field as before; a water cell right at its surface is drawn by `ground_color` as before.
 - **Limits:** no refraction; props and actors under the surface are hidden. A sea running off the map's edge has no closing side. Diving and swimming still assume the surface is at 0 (follow-up). WebGL 2 frame time was not measured.
 
+## Update 2026-12-08: underwater floors to 5-6 levels (findings and target)
+
+**Built (checked against the code).** `FLOOR_FULL = 3.0` and `FLOOR_GONE = 7.0` in `shader.wgsl` and `shore.rs`; `FLOOR_CLEAR` 0.8, `DEEP_FULL` 8, `DEEP_DARK` 0.6 and `FLOOR_STEPS` 10 unchanged; `floor_through` shows a water cell's top as `SEABED` and its face as rock, at `floor_seen`; the Abyss stays bottomless. This supersedes the "`FLOOR_FULL` 1, `FLOOR_GONE` 5" and "a water cell's floor shows nothing" lines of the first update and of the Technique section below, which describe the earlier design. Tested in the running game (WebGPU): floors clear to 5, faint at 6, gone from 7, no step at cell edges, frame time 3.45 ms against 3.40 ms. WebGL 2 not measured. The "Before" tables below are the state before this change.
+
+Card "Water shader should show underwater tiles up to a certain depth (~5-6)". Measured on a built site (`trunk build --release` at 52127cf, WebGPU in Chrome, noon, no clouds' shadows, toon colour steps off) with a made-up 40 x 30 map: a grass shore at x 0-3 and a grass row at z 14, both at level 0; bands of floor cells along x at depths 1, 2, 3, 4, 5, 6 and 8 (x 4-8, 9-13, 14-18, 19-23, 24-28, 29-33, 34-39); sand floors at z 0-13, ocean-terrain floors at z 15-29. All of it is under the sea at level 0. The camera looked straight down (pitch 89), at 55 and at 35. Screenshots and the script are in the work session's room folder, not in the repository.
+
+**Today (before).** Colour at the middle of each band, straight down (sRGB, averaged over 13 x 13 px; the 55 and 35 pitch views agree):
+
+| depth | sand floor | ocean-terrain floor | `floor_seen` (FLOOR_FULL 1, FLOOR_GONE 5) |
+|---|---|---|---|
+| 1 | 202,195,160 (sand) | 69,145,182 (water) | 1.00 |
+| 2 | 197,185,160 (sand) | 35,100,162 (water) | 0.84 |
+| 3 | 165,163,163 (grey: half sand, half water) | 60,131,174 (water) | 0.50 |
+| 4 | 97,115,150 (blue-grey, a trace of sand) | 46,114,162 (water) | 0.16 |
+| 5 | 58,96,149 (water) | 24,79,137 (water) | 0 |
+| 6 | 48,88,141 (water) | 52,121,159 (water) | 0 |
+| 8 | 37,81,133 (water) | 20,72,127 (water) | 0 |
+
+1. **A dry floor already shows, but only to about 3 levels.** It reads as sand at 1 and 2, turns grey at 3, leaves a trace at 4 and is gone from 5: the `floor_seen` curve exactly. Bands 5, 6 and 8 look the same apart from a slight darkening (`depth_shade`).
+2. **A water-terrain floor never shows.** `floor_through` returns no floor when the view meets a water cell's top or face (`if (water_kind(c.x) > 0) { return u; }`, `shader.wgsl` ~1346). That holds at every depth, from 1 down, so a deep lake or a sea painted with water terrain is plain water colour everywhere. The ocean-terrain half's colour differences come from the wave pattern, not the depth. A raised lake (water cells under a surface above 0) goes through the same branch, so it behaves the same way. It was not shot separately.
+3. **The depth tint does not hide the floor.** In `water()` the colour darkens toward `c1 * DEEP_DARK` by `depth_shade` *before* the floor is mixed in at `vis * FLOOR_CLEAR`. Where the floor shows, how much shows depends on `floor_seen` alone. The tint only darkens the water part (sand band 5 vs 8: 58,96,149 vs 37,81,133).
+4. WebGL 2 was not shot (the run used WebGPU).
+
+**Target (for the constants item and the water-floor item).**
+
+- **Fade:** `FLOOR_FULL = 3.0`, `FLOOR_GONE = 7.0` (were 1 and 5), in `shader.wgsl` and `shore.rs` alike. `floor_seen` then gives 1.0 at depths 1-3, 0.84 at 4, 0.50 at 5, 0.16 at 6 and 0 from 7. The floor is fully seen to 3, still clearly there at 5, faint at 6 and gone at 7: the card's ~5-6. `FLOOR_CLEAR` stays 0.8.
+- **Ray reach:** `floor_through`'s stride already scales with `FLOOR_GONE` (`FLOOR_GONE * lh / down / FLOOR_STEPS`), so the ray reaches 7 levels with no other change. That is 0.7 levels a step instead of 0.5. A top's hit point is exact (it solves for `t`), so keep `FLOOR_STEPS = 10`. Raise it to 14 only if the tester sees a face or ledge missed at 5-6.
+- **Depth tint:** leave `DEEP_FULL = 8` and `DEEP_DARK = 0.6` as they are, and keep the order (tint, then floor), so the tint never hides the floor (finding 3). The falling `floor_seen` is what makes a deeper floor read as deeper.
+- **Water-terrain floor colour:** the terrain's palette row 3 (its `side`: ocean `#4f6f80`, water `#5b7d8f`) is grey-blue, too close to the water itself: at 0.8 it would read as the murky grey of today's band 3. Use a fixed seabed for a water cell's **top** instead: a shader constant `SEABED` = `to_linear(#a89a78)` (sandy silt, a little darker and greyer than the `sand` terrain's `#ecd9a1`), varied by `0.85 + 0.3 * fbm(pg * 0.5)` so it reads as ground rather than a flat fill. Its **face** (a step between two water cells) shows `to_linear(pal(t, 3).rgb) * 0.8`, as a dry face shows its rock. Visibility is the same `floor_seen((w.y - hit.y) / lh)` as a dry floor. The Abyss stays bottomless (its early return is kept). There's no Rust twin: the colour is the shader's alone.
+- **Acceptance (the tester's matrix, same map):** sand bands 1-3 read as sand; band 5 is visibly sand-tinted, about halfway between band 3 and the open water; band 6 has a trace; bands 7+ (8 here) look like open water. The ocean-terrain half follows the same steps with the seabed colour. There's no hard line at the band edges or between surface quads, and nothing changes for a water cell right at its surface (`ground_color` path).
+
 ## Question
 
 Cells can now sit below 0 (down to -20) and there is an Abyss cell with no floor (docs/research/negative-elevation.md, F-175). The sea has to be drawn over that floor so the ground shows through down to about 5 levels and is gone deeper, the Abyss reads as bottomless dark water, and the shore effect (colour by shore distance, waves, foam, swash) keeps working on WebGL 2 without a costly extra pass. Where does the surface sit, how does the shader learn the floor, which technique, and how do we know it works?

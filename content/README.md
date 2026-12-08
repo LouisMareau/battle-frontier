@@ -84,8 +84,8 @@ chunk files a level is its number, and the Abyss is -128. Maps made with 0 to 9 
 unchanged.
 
 Water shows the floor beneath it: the sea is at level 0, so a cell below 0 is seen through the
-water, clearly in the first level, fading, and gone from about 5 levels down (a deeper floor is
-hidden). The Abyss shows no floor: it reads as bottomless dark water. The sea's colours are
+water, in full to 3 levels down, still clearly at 5, faint at 6 and gone from 7 (a deeper floor
+is hidden). A floor of water terrain shows as a sandy seabed. The Abyss shows no floor: it reads as bottomless dark water. The sea's colours are
 the map's most common oceanic water terrain, so give the map one; floor terrains should not be
 water terrains.
 
