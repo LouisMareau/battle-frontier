@@ -3451,6 +3451,8 @@ impl MapEditor {
             focus: self.focus_box(),
             dim: self.focus_dim(now),
             overlays,
+            // the tools' marks on the floor under the water: seen through its surface
+            marks_through_water: true,
             toon: crate::stage::toon_look(&self.toon_settings()),
             // the pixelation's pixels grow and shrink with the camera
             retro: render::scene::Retro { zoom: pixel_zoom, ..self.retro },
@@ -3559,6 +3561,50 @@ mod tests {
         let (saved, _) = ed.map.records();
         assert_eq!(&saved.levels[4][1..4], "[[[", "{:?}", saved.levels[4]);
         assert_eq!(&saved.levels[4][7..10], "&&&", "{:?}", saved.levels[4]);
+    }
+
+    /// The water's surface takes no part in the pointer's pick: a ray coming down at a slant
+    /// over the sea (at -1 and at -4) and over a sunken lake (water at -2 in dry ground) picks
+    /// the floor cell it's aimed at, under the water, not where it crosses the surface at 0;
+    /// the brush then paints that cell (its terrain and level), and the eyedropper's cell is it.
+    #[test]
+    fn the_pointer_picks_the_floor_under_the_water() {
+        let mut ed = jumps::tests::editor();
+        let i = |x: i32, z: i32| z as usize * ed.map.width + x as usize;
+        // the sea along the west: -4 in columns 0 and 1, -1 in 2 and 3; a sunken lake at -2
+        // in the dry ground (5 to 6, 5 to 6), its banks at 1
+        for z in 0..ed.map.height as i32 {
+            for (x, l) in [(0, -4), (1, -4), (2, -1), (3, -1)] {
+                let k = i(x, z);
+                (ed.map.level[k], ed.map.terrain[k]) = (l, ed.map.terrain[i(8, 2)]);
+            }
+        }
+        for (x, z) in [(5, 5), (6, 5), (5, 6), (6, 6)] {
+            let k = i(x, z);
+            (ed.map.level[k], ed.map.terrain[k]) = (-2, ed.map.terrain[i(8, 2)]);
+        }
+        assert_eq!(ed.map.terrain_at(5, 5), Some("pond"));
+        // over the sea from the west, looking down east at 45°: it crosses the surface (0) one
+        // to four cells before the floor it's aimed at; into the lake steeply, from either side
+        let (sea, from_west, from_east) = (Vec3::new(1.0, -1.0, 0.0).normalize(), Vec3::new(0.2, -1.0, 0.0).normalize(), Vec3::new(-0.2, -1.0, 0.0).normalize());
+        let aim = |ed: &MapEditor, x: i32, z: i32, dir: Vec3| {
+            let floor = Vec3::new(x as f32 + 0.5, ed.map.level_at(x, z).unwrap() as f32, z as f32 + 0.5);
+            MapEditor::ground(&ed.map, 1.0, floor - dir * 30.0, dir)
+        };
+        for (x, z, l, dir) in [(0, 4, -4, sea), (1, 7, -4, sea), (2, 4, -1, sea), (3, 3, -1, sea), (5, 5, -2, from_east), (6, 6, -2, from_west)] {
+            assert_eq!(ed.map.level_at(x, z), Some(l));
+            assert_eq!(aim(&ed, x, z, dir), Some((x, z)), "aimed at {x}, {z} (level {l})");
+        }
+        // the brush paints the cell picked: dirt at -3 where the sea was -4, grass at -5 in the lake
+        (ed.set_level, ed.brush) = (true, 0);
+        for (x, z, level, terrain, dir) in [(1, 7, -3, "dirt", sea), (6, 6, -5, "grass", from_west)] {
+            (ed.level, ed.terrain) = (level, terrain.into());
+            let hit = aim(&ed, x, z, dir).unwrap();
+            ed.paint_ground(hit);
+            assert_eq!((ed.map.terrain_at(x, z), ed.map.level_at(x, z)), (Some(terrain), Some(level)));
+            // the cells beside it, under the same water, left alone
+            assert_ne!(ed.map.level_at(x + 1, z), Some(level));
+        }
     }
 
     /// The Abyss reads apart from the levels: named and red, levels below 0 blue, 0 and up

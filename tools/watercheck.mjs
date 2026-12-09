@@ -6,9 +6,13 @@
 // (a leaf with its back a hair under it) flutters as one, its back never coming through on top;
 // the clouds' shadows drift
 // the way the wind blows, morph as they go, and run on across a cliff; the Post-processing
-// window's Wind section sets it (the way, the strength, the gusts), back to the defaults too.
-// Screenshots to screenshots/water-*.png. Exits 1 when something fails.
-//     node tools/watercheck.mjs
+// window's Wind section sets it (the way, the strength, the gusts), back to the defaults too;
+// the Ground tool under the water (deep sea, shallow sea, a sunken lake, the shore): the pointer
+// picks the floor cell it's over, never the water's surface, and the brush's mark shows on that
+// floor through the water. With --webgl, the page without WebGPU (WebGL 2; the menu waited for
+// longer). Screenshots to screenshots/water-*.png (the pick's water-pick-*.png,
+// water-webgl-pick-*.png). Exits 1 when something fails.
+//     node tools/watercheck.mjs [--webgl]
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -19,6 +23,7 @@ const root = fileURLToPath(new URL('..', import.meta.url));
 const shots = join(root, 'screenshots');
 mkdirSync(shots, { recursive: true });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const webgl = process.argv.includes('--webgl');
 let failed = 0;
 const check = (what, ok, detail = '') => {
   console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}${detail ? `: ${detail}` : ''}`);
@@ -66,6 +71,14 @@ const cliffMap = {
   terrain: Array.from({ length: 30 }, () => 'g'.repeat(40)), levels: Array.from({ length: 30 }, () => '0'.repeat(20) + '1'.repeat(20)),
 };
 const flatMap = { ...cliffMap, id: 'cloud_flat', name: 'Cloud flat', levels: Array.from({ length: 30 }, () => '0'.repeat(40)) };
+// for the Ground tool's pick: deep sea (-4, '%') x 0-5, shallow sea (-1, '!') x 6-8, a sandy
+// shore (0) x 9-10, grass beyond, a sunken lake (water at -2, '#') x 16-19 z 6-10
+const pickMap = { id: 'pick_test', name: 'Pick test', width: 30, height: 20, legend: { g: 'grass', n: 'sand', o: 'ocean', w: 'water' }, terrain: [], levels: [] };
+for (let z = 0; z < pickMap.height; z++) {
+  const cells = Array.from({ length: pickMap.width }, (_, x) => (x <= 5 ? 'o%' : x <= 8 ? 'o!' : x <= 10 ? 'n0' : x >= 16 && x <= 19 && z >= 6 && z <= 10 ? 'w#' : 'g0'));
+  pickMap.terrain.push(cells.map((c) => c[0]).join(''));
+  pickMap.levels.push(cells.map((c) => c[1]).join(''));
+}
 // a level's height, as the world says
 let levelHeight = 1;
 const rewrite = (path, body) => {
@@ -74,6 +87,7 @@ const rewrite = (path, body) => {
   bundle.files['maps/water_test.json'] = map;
   bundle.files['maps/cloud_test.json'] = cliffMap;
   bundle.files['maps/cloud_flat.json'] = flatMap;
+  bundle.files['maps/pick_test.json'] = pickMap;
   bundle.files['props/leaf_sheet.json'] = leafSheet;
   const world = bundle.files['settings/world.json'];
   // a level of ground: half a floor (a character and room above it)
@@ -109,7 +123,7 @@ const open = async (w, c = { cloud_shadow: 0 }, id = 'water_test') => {
   wind = w;
   clouds = c;
   await browser.goto(url);
-  await browser.waitFor('document.body.dataset.state === "menu"', { timeout: 90000, what: 'the menu' });
+  await browser.waitFor('document.body.dataset.state === "menu"', { timeout: webgl ? 240000 : 90000, what: 'the menu' });
   await cmd(`map:${id}`);
   await browser.waitFor(`document.body.dataset.map === ${JSON.stringify(id)} && document.body.dataset.loading === "0"`, { timeout: 30000, what: 'the test map' });
   await sleep(1500);
@@ -206,6 +220,7 @@ const foamOver = async (point, r, name) => {
 
 try {
   await browser.viewport(1400, 900);
+  if (webgl) await browser.send('Page.addScriptToEvaluateOnNewDocument', { source: "Object.defineProperty(Navigator.prototype, 'gpu', { get: () => undefined, configurable: true });" });
 
   // 1. inland: the wind blows east; its small waves land on the lake's east shore
   await open({ direction: 90, strength: 0.7, gusts: 0.3 });
@@ -385,7 +400,58 @@ try {
   const spread = lights.reduce((sum, l) => sum + Math.abs(l - mean), 0) / n;
   check('  cast from their own height: a plateau has the shadows its ground would have with no cliff', lights.length > 100 && spread > 6 && apart / n < spread * 0.3, `${(apart / n).toFixed(1)} apart, the shadows' own spread ${spread.toFixed(1)} (${lights.length} points)`);
 
-  // 5. the Post-processing window's Wind: its way, strength and gusts; calm at the strength's
+  // 5. the Ground tool under the water: the pointer on a floor cell's middle (seen through the
+  // water) picks that cell and its level, a right-click picks its terrain and level, and the
+  // brush's mark shows there (the light round it, 8 moments with the pointer on it against 8
+  // with it on a cell far off: the waves come and go; on the deep sea the water's tint leaves
+  // the mark some +20, and the bare sea's light wanders by up to 8 between 4 moments)
+  await open({ direction: 90, strength: 0.7, gusts: 0.3 }, { cloud_shadow: 0 }, 'pick_test');
+  await browser.key('2');
+  check('the Ground tool, painting', (await data('tool')) === 'ground' && (await data('groundmode')) === 'paint', `${await data('tool')} ${await data('groundmode')}`);
+  await cmd('view:13,11,36,0,55');
+  await sleep(1200);
+  const glow = (img, [px, py], r = 5) => {
+    let sum = 0;
+    for (let dy = -r; dy <= r; dy++) {
+      for (let dx = -r; dx <= r; dx++) {
+        const i = ((Math.round(py) + dy) * img.width + Math.round(px) + dx) * 4;
+        sum += img.rgba[i] * 0.3 + img.rgba[i + 1] * 0.59 + img.rgba[i + 2] * 0.11;
+      }
+    }
+    return sum / (2 * r + 1) ** 2;
+  };
+  const glowOver = async (point, name) => {
+    let sum = 0;
+    for (let k = 0; k < 8; k++) {
+      sum += glow(await browser.pixels(k === 0 && name ? join(shots, `water-${webgl ? 'webgl-' : ''}pick-${name}.png`) : undefined), point);
+      await sleep(300);
+    }
+    return sum / 8;
+  };
+  const away = await screen(24.5, 16.5);
+  for (const [name, x, z, level, terrain] of [['deep', 3, 9, -4, 'ocean'], ['shallow', 7, 9, -1, 'ocean'], ['lake', 17, 8, -2, 'water'], ['shore', 9, 9, 0, 'sand']]) {
+    const p = await screen(x + 0.5, z + 0.5, level * levelHeight);
+    await browser.move(...p);
+    await sleep(350);
+    const under = await data('groundcell');
+    check(`${name} (${x}, ${z} at ${level}): the pointer on its floor picks it`, under === `${x},${z},${level}`, under);
+    // (its own level picked: no outline of a level to rise or sink to, over the mark)
+    await browser.click(...p, 'right');
+    await sleep(400);
+    check(`  a right-click picks its terrain and level`, (await data('terrain')) === terrain && (await data('level')) === String(level), `${await data('terrain')} ${await data('level')}`);
+    // (after a right-click the pointer's next moves aren't hovering: a click on the status bar
+    // first, then back on the cell)
+    await browser.click(700, 889);
+    await browser.move(...p);
+    await sleep(400);
+    const on = await glowOver(p, `${name}-mark`);
+    await browser.move(...away);
+    await sleep(400);
+    const off = await glowOver(p, name === 'deep' ? 'no-mark' : undefined);
+    check(`  the brush's mark shows on it${level < 0 ? ', through the water' : ''}`, on - off > 12, `light ${on.toFixed(1)} with the pointer on it, ${off.toFixed(1)} off (+${(on - off).toFixed(1)})`);
+  }
+
+  // 6. the Post-processing window's Wind: its way, strength and gusts; calm at the strength's
   // left end; back to the defaults
   await open({ direction: 90, strength: 0.7, gusts: 0.3 });
   await press('uiPost');

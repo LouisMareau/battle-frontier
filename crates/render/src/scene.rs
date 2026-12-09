@@ -490,6 +490,9 @@ pub struct Frame {
     pub dim: f32,
     /// shapes drawn over everything (an editor's cursors), whatever is in front of them
     pub overlays: Vec<Shape>,
+    /// the shapes (not the additive ones) are an editor's marks: seen through the water's
+    /// surface, on the floor under it, and hidden by the rest as before
+    pub marks_through_water: bool,
     /// how what's toon looks (vertices and billboards say what is)
     pub toon: Toon,
     /// the old handhelds' pixels and colours (the game's screens ask for them, never an
@@ -952,6 +955,9 @@ pub struct SceneRenderer {
     add_draws: Vec<DrawCall>,
     overlay_draws: Vec<DrawCall>,
     overlay_pipeline: wgpu::RenderPipeline,
+    /// an editor's marks (`Frame::marks_through_water`): blended as the other shapes, but
+    /// before the see-through water, so they're seen through it on the floor they mark
+    mark_draws: Vec<DrawCall>,
     sky: [f32; 3],
     output_srgb: bool,
 }
@@ -1398,7 +1404,8 @@ impl SceneRenderer {
             frost_pipeline, frost_x_pipeline, frost_y_pipeline, frost_layout, frost: None, frost_generation: 0, wind_clock: WindClock::default(),
             ground_pipeline, ground_cut_pipeline, water_pipeline, water_cut_pipeline, water_absorb_pipeline, water_add_pipeline, water_absorb_cut_pipeline, water_add_cut_pipeline, cutting: false, ground_layout, worlds: BTreeMap::new(), extra: vec![], fade: vec![], grass, blades,
             textures: HashMap::new(), meshes: vec![], map_name: None, spot: None, target: None, sprite_buffer: None,
-            sprite_draws: vec![], blend_draws: vec![], add_draws: vec![], overlay_draws: vec![], overlay_pipeline, sky: [0.1, 0.1, 0.1],
+            sprite_draws: vec![], blend_draws: vec![], add_draws: vec![], overlay_draws: vec![], overlay_pipeline,
+            mark_draws: vec![], sky: [0.1, 0.1, 0.1],
             output_srgb: output.is_srgb(),
         };
         r.add_texture(device, queue, WHITE, &[255, 255, 255, 255], 1, 1, false);
@@ -2192,6 +2199,7 @@ impl SceneRenderer {
         self.blend_draws.clear();
         self.add_draws.clear();
         self.overlay_draws.clear();
+        self.mark_draws.clear();
         let cam = frame.camera_pos;
         let mut sorted: Vec<&Billboard> = frame.billboards.iter().filter(|b| self.textures.contains_key(&b.texture)).collect();
         sorted.sort_by(|a, b| a.texture.cmp(&b.texture));
@@ -2250,6 +2258,8 @@ impl SceneRenderer {
                 &mut self.overlay_draws
             } else if s.additive {
                 &mut self.add_draws
+            } else if frame.marks_through_water {
+                &mut self.mark_draws
             } else {
                 &mut self.blend_draws
             };
@@ -2558,6 +2568,18 @@ impl SceneRenderer {
         let mut pass = Self::clear_pass(encoder, target);
         pass.set_bind_group(0, &self.globals_bind, &[0]);
         pass.set_bind_group(2, &self.shadow_bind, &[]);
+        // an editor's marks, before the water: hidden by what's solid in front of them (the
+        // water over a deeper floor isn't, yet), then seen through the water as its floor is
+        if !self.mark_draws.is_empty() {
+            pass.set_vertex_buffer(0, sprite_buffer.slice(..));
+            pass.set_pipeline(&self.blend_pipeline);
+            for d in &self.mark_draws {
+                pass.set_bind_group(1, &self.textures[&d.texture].bind, &[]);
+                pass.draw(d.first..d.first + d.count, 0..1);
+                stats.draws += 1;
+                stats.triangles += d.count / 3;
+            }
+        }
         // the water over a floor deeper than its surface, see-through: what it lets through of
         // what's under it (multiplied in), then its own light (added on)
         if !self.worlds.is_empty() {
@@ -2928,6 +2950,7 @@ mod tests {
             focus: None,
             dim: 0.0,
             overlays: vec![],
+            marks_through_water: false,
             toon: Toon::default(),
             retro: Retro::default(),
             frost: false,
@@ -3580,6 +3603,84 @@ mod tests {
             } else {
                 assert!(beside < 2.0 && behind < 2.0, "no indirect light without compute shaders: {beside:.1}, {behind:.1}");
             }
+        }
+    }
+
+    /// An editor's marks on the floor under the water show through its surface: a 12 x 12
+    /// sea, its floor at -2, its surface at 0, a roof at 1 over its south-east corner (x and z
+    /// 7 to 10). A magenta mark on the floor in the open water shows, tinted by the water over
+    /// it as the floor is (it's drawn before the see-through water); one under the roof is
+    /// hidden by it as before; and drawn as any shape (`marks_through_water` off) the water
+    /// hides the open one too, as it did. Where there's no mark, the picture is the same.
+    #[test]
+    fn marks_under_the_water_show_through_it_and_not_through_a_roof() {
+        let _turn = turn();
+        let devices: Vec<_> = [gpu(), webgl_limits(), gl()].into_iter().flatten().collect();
+        if devices.is_empty() {
+            eprintln!("no GPU here: the marks under the water not checked");
+        }
+        for (device, queue) in devices {
+            let mut r = SceneRenderer::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
+            let n = 12i32;
+            // the cells, with the ring round the map: the sea (terrain 0) at -2 everywhere
+            let mut cells = vec![];
+            for _ in -1..=n {
+                for _ in -1..=n {
+                    cells.extend_from_slice(&[0, (-2i8) as u8, 255, 255]);
+                }
+            }
+            // the palette (as `a_glow_lights_the_cell_beside_it...`'s): a sandy floor, water 1
+            let mut palette = vec![0u8; 19 * 4];
+            palette[..16].copy_from_slice(&[180, 160, 120, 255, 170, 150, 110, 255, 1, 128, 1, 0, 90, 80, 60, 255]);
+            r.set_world_ground(&device, &queue, "sea", &WorldGround { cells: &cells, size: [(n + 2) as u32, (n + 2) as u32], palette: &palette, palette_width: 1, level_height: 1.0 });
+            r.set_world_place("sea", Place::default());
+            // the floor's cell tops at -2 and the surface's at 0: a quad a cell, its middle in uv
+            let quads = |y: f32| {
+                let (mut v, mut i) = (vec![], vec![]);
+                for z in 0..n {
+                    for x in 0..n {
+                        let base = v.len() as u32;
+                        for (dx, dz) in [(0, 0), (1, 0), (1, 1), (0, 1)] {
+                            v.push(MapVertex { pos: [(x + dx) as f32, y, (z + dz) as f32], normal: [0.0, 1.0, 0.0], uv: [x as f32 + 0.5, z as f32 + 0.5], color: [1.0, 1.0, 1.0, 0.0], toon: 0.0, wind: [0; 4] });
+                        }
+                        i.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+                    }
+                }
+                (v, i)
+            };
+            let (v, i) = quads(-2.0);
+            r.set_chunk(&device, "sea", "tops", (0, 0), &[(WHITE.to_string(), v, i)]);
+            let (v, i) = quads(0.0);
+            r.set_chunk(&device, "sea", WATER, (0, 0), &[(WHITE.to_string(), v, i)]);
+            let corner = |x: f32, z: f32| MapVertex { pos: [x, 1.0, z], normal: [0.0, 1.0, 0.0], uv: [0.5, 0.5], color: [0.3, 0.3, 0.3, 1.0], toon: 0.0, wind: [0; 4] };
+            r.set_chunk(&device, "sea", "buildings", (0, 0), &[(WHITE.to_string(), vec![corner(7.0, 7.0), corner(10.0, 7.0), corner(10.0, 10.0), corner(7.0, 10.0)], vec![0, 1, 2, 0, 2, 3])]);
+            let mut frame = frame_of(vec![]);
+            let eye = Vec3::new(6.0, 14.0, 6.5);
+            frame.view_proj = Mat4::perspective_rh(1.0, 1.0, 0.1, 100.0) * Mat4::look_at_rh(eye, Vec3::new(6.0, 0.0, 6.0), Vec3::Y);
+            frame.camera_pos = eye;
+            frame.radiance = Radiance { bloom: 0.0, gi: 0.0, ..Radiance::default() };
+            let mark = |x: f32, z: f32| Shape { kind: ShapeKind::Rect { width: 1.0, depth: 1.0 }, center: Vec3::new(x, -2.0 + 0.04, z), color: [1.0, 0.0, 1.0, 1.0], additive: false };
+            let size = 192u32;
+            let bare = pixels_of(&mut r, &device, &queue, &frame, size);
+            frame.shapes = vec![mark(3.5, 4.5), mark(8.5, 8.5)];
+            frame.marks_through_water = true;
+            let marked = pixels_of(&mut r, &device, &queue, &frame, size);
+            frame.marks_through_water = false;
+            let as_before = pixels_of(&mut r, &device, &queue, &frame, size);
+            // the colour at a point of the floor (x, -2, z), and how far two pictures are apart there
+            let at = |rgba: &[u8], x: f32, z: f32| {
+                let c = frame.view_proj * Vec4::new(x, -2.0, z, 1.0);
+                let (px, py) = (((c.x / c.w) * 0.5 + 0.5) * size as f32, (0.5 - (c.y / c.w) * 0.5) * size as f32);
+                let i = (py as usize * size as usize + px as usize) * 4;
+                [rgba[i] as i32, rgba[i + 1] as i32, rgba[i + 2] as i32]
+            };
+            let apart = |a: &[u8], b: &[u8], x: f32, z: f32| at(a, x, z).iter().zip(at(b, x, z)).map(|(p, q)| (p - q).abs()).sum::<i32>();
+            let open = at(&marked, 3.5, 4.5);
+            eprintln!("open water: bare {:?}, marked {open:?}, as before {:?}; under the roof: {:?} / {:?}", at(&bare, 3.5, 4.5), at(&as_before, 3.5, 4.5), at(&bare, 8.5, 8.5), at(&marked, 8.5, 8.5));
+            assert!(open[0] > open[1] + 60 && open[2] > open[1] + 60, "the mark under the water shows, magenta: {open:?}");
+            assert!(apart(&bare, &as_before, 3.5, 4.5) <= 6, "drawn as any shape, the water hides it");
+            assert!(apart(&bare, &marked, 8.5, 8.5) <= 6, "the roof hides the one under it");
+            assert!(apart(&bare, &marked, 5.5, 2.5) <= 6, "the water's left as it was where there's no mark");
         }
     }
 
