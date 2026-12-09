@@ -53,9 +53,29 @@ pub fn floor_visibility(depth: f32) -> f32 {
     1.0 - t * t * (3.0 - 2.0 * t)
 }
 
+/// How much of the floor's light the water drinks, each channel (linear red, green, blue), a
+/// level of it crossed: red first, so a floor goes teal, then dark (the shader's `ABSORB`).
+/// Green is drunk enough that a floor's brightness (mostly its green) falls with depth: the
+/// water's own colour, which takes its place, is a bright cyan in the shallows.
+pub const ABSORB: [f32; 3] = [0.36, 0.21, 0.07];
+
+/// How much of the floor's light, each channel, comes up through the water to the eye: the
+/// floor `depth` levels under the surface, the view going `down` (its ray's -y). Beer-Lambert
+/// over the length of water crossed (at most twice the depth: a grazing view doesn't drown the
+/// floor at once), and none of it from `FLOOR_GONE` down (the shader's `absorb`).
+pub fn absorb(depth: f32, down: f32) -> [f32; 3] {
+    let path = depth / down.max(0.5);
+    let seen = floor_visibility(depth);
+    ABSORB.map(|a| (-a * path).exp() * seen)
+}
+
 /// How deep (levels) the water's floor is for the water over it to be as dark as it gets:
 /// the shader's `DEEP_FULL`.
 pub const DEEP_FULL: f32 = 8.0;
+
+/// How dark the water's own colour gets over the deepest floor, of itself: the shader's
+/// `DEEP_DARK`.
+pub const DEEP_DARK: f32 = 0.55;
 
 /// How much darker the water is `depth` levels over its floor: none at its surface's level,
 /// all of it at `DEEP_FULL` and deeper (the shader's `depth_shade`, its smoothstep).
@@ -447,8 +467,61 @@ mod tests {
         assert_eq!((depth_shade(0.0), depth_shade(DEEP_FULL), depth_shade(20.0)), (0.0, 1.0, 1.0));
         assert!((depth_shade(DEEP_FULL / 2.0) - 0.5).abs() < 1e-6, "halfway down, half of it");
         assert!(depth_shade(FLOOR_GONE) < 1.0 && floor_visibility(FLOOR_GONE) == 0.0, "still darkening where no floor shows");
-        let steps: Vec<f32> = (0..=100).map(|k| depth_shade(k as f32 * 0.1)).collect();
+        let steps: Vec<f32> = (0..=150).map(|k| depth_shade(k as f32 * 0.1)).collect();
         assert!(steps.windows(2).all(|w| w[1] >= w[0] && w[1] - w[0] < 0.03), "more and more, never a jump: {steps:?}");
+    }
+
+    /// Looking straight down, the floor's light comes through whole at the surface, then less
+    /// and less of it, red going first (teal, then dark), and none from seven levels down.
+    #[test]
+    fn the_water_drinks_the_floors_light_red_first() {
+        let near = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-3);
+        assert_eq!(absorb(0.0, 1.0), [1.0, 1.0, 1.0], "nothing at the surface");
+        assert!(near(absorb(1.0, 1.0), [0.698, 0.811, 0.932]), "{:?}", absorb(1.0, 1.0));
+        assert!(near(absorb(3.0, 1.0), [0.340, 0.533, 0.811]), "{:?}", absorb(3.0, 1.0));
+        assert!(near(absorb(5.0, 1.0), [0.083, 0.175, 0.352]), "{:?}", absorb(5.0, 1.0));
+        assert_eq!(absorb(FLOOR_GONE, 1.0), [0.0, 0.0, 0.0], "gone at seven");
+        assert_eq!(absorb(20.0, 1.0), [0.0, 0.0, 0.0]);
+        for d in [1.0, 3.0, 5.0, 6.0] {
+            let [r, g, b] = absorb(d, 1.0);
+            assert!(r < g && g < b, "red first, then green, blue last at {d}: {r} {g} {b}");
+        }
+        // darker with depth, every channel, never a jump
+        let steps: Vec<[f32; 3]> = (0..=80).map(|k| absorb(k as f32 * 0.1, 1.0)).collect();
+        for c in 0..3 {
+            assert!(steps.windows(2).all(|w| w[1][c] <= w[0][c] && w[0][c] - w[1][c] < 0.05), "channel {c}: {steps:?}");
+        }
+        // and the floor under it with the water's own colour the rest, darker with depth too:
+        // lit sand and the lit sea over it at noon, linear, as the game draws them (fitted to
+        // band colours shot in the browser), and how bright that looks (Rec. 709)
+        let sand = [0.751, 0.607, 0.296];
+        let sea = [0.054, 0.326, 0.674];
+        let seen = |d: f32| {
+            let t = absorb(d, 1.0);
+            let body = 1.0 - (1.0 - DEEP_DARK) * depth_shade(d);
+            let c: Vec<f32> = (0..3).map(|k| sand[k] * t[k] + sea[k] * body * (1.0 - t[k])).collect();
+            [c[0], c[1], c[2]]
+        };
+        let lum = |d: f32| {
+            let [r, g, b] = seen(d);
+            0.2126 * r + 0.7152 * g + 0.0722 * b
+        };
+        let steps: Vec<f32> = (0..=120).map(|k| lum(k as f32 * 0.1)).collect();
+        assert!(steps.windows(2).all(|w| w[1] <= w[0]), "darker and darker: {steps:?}");
+        assert!(lum(3.0) <= 0.8 * lum(1.0) && lum(5.0) <= 0.52 * lum(1.0), "a fifth darker at three, about half at five: {} {} {}", lum(1.0), lum(3.0), lum(5.0));
+        let [r, g, b] = seen(3.0);
+        assert!(g > r && b > r, "teal at three, not grey: {r} {g} {b}");
+    }
+
+    /// Looking aslant, the view crosses more water to the same floor (darker), but never more
+    /// than twice its depth: the far shallows don't go black at once.
+    #[test]
+    fn a_slanting_view_crosses_more_water_to_twice_its_depth() {
+        let straight = absorb(2.0, 1.0);
+        let slant = absorb(2.0, 0.7);
+        let grazing = absorb(2.0, 0.1);
+        assert!((0..3).all(|c| slant[c] < straight[c] && grazing[c] < slant[c]));
+        assert_eq!(grazing, absorb(2.0, 0.5), "no longer than twice the depth");
     }
 
     /// Levels as the cells' texture has them: signed bytes.

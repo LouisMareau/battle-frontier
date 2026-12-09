@@ -2,6 +2,35 @@
 
 Date: 2026-11-27. First version. Updated 2026-12-08: water became a surface of its own (section below).
 
+## Update 2026-12-09: see-through water that darkens with depth (supersedes the opaque `floor_through` colour below)
+
+The water is now drawn **over what is really there**: floors, boulders and tree trunks under it keep their own lighting, shadows and look, and the water dims them channel by channel, red first, so a floor goes teal, then dark, then is gone. Where the text below says the floor is an unlit flat colour mixed in at `FLOOR_CLEAR`, or that props are hidden, this section is right. Everything here is checked against `shader.wgsl`, `shore.rs` and `scene.rs`.
+
+**Absorption** (`shader.wgsl`, twins in `shore.rs`, tested; a scene test checks the constants and the `absorb` body match):
+
+- `ABSORB = vec3(0.36, 0.21, 0.07)` per level (linear red, green, blue). `absorb(depth, down) = exp(-ABSORB * depth / max(down, 0.5)) * floor_seen(depth)`: Beer-Lambert over the water the view crosses, at most twice the depth, times the old fade, so the floor is still gone from `FLOOR_GONE` = 7. `FLOOR_FULL` is still 3.
+- Straight down, each channel: 1 level `0.698, 0.811, 0.932`; 3 levels `0.340, 0.533, 0.811`; 5 levels `0.083, 0.175, 0.352`; 7 levels `0, 0, 0`.
+- `FLOOR_CLEAR` is gone. `floor_through` now returns only this transmittance (no floor colour): it ray-marches as before (`FLOOR_STEPS` 10) and returns `absorb` of the depth where the view meets a top or a face. The Abyss and no hit give 0.
+- The water's own colour darkens toward `DEEP_DARK` = 0.55 of itself (was 0.6) as `depth_shade` rises, reaching it at `DEEP_FULL` = 8 levels (unchanged), still blended over the four nearest cells (`depth_under`), the Abyss counting as fully deep. The first try (`ABSORB` 0.30, 0.12, 0.07 and `DEEP_FULL` 12) was too weak: measured, band 3 was 0.82-0.85 and band 5 0.58-0.59 of band 1. Brightness is mostly green, and the water's own light replaces the floor's as depth grows, so green and blue absorption rose and the body darkens by 8 levels.
+- Result per pixel: floor x `absorb` + water colour x (1 - `absorb`).
+
+**Pipelines** (`scene.rs`, `shader.wgsl`):
+
+- The solid pass now draws only water cells **right at their surface** (`at_surface`; `fs_water`, `fs_water_cut`), by `ground_color` as before, and discards the rest. A water cell's own top that still exists (under its surface) is drawn as `SEABED` with rock faces in `ground_shaded`, so floors read as terrain.
+- The see-through draws run in the second pass (`clear_pass`), after the sprites and before the fade draws, twice over the water mesh: `water_absorb_pipeline` (`fs_water_absorb`, blend zero/source colour, so it multiplies what is there by `through`, no depth write) then `water_add_pipeline` (`fs_water_add`, blend one/one, writes depth), each with a `_cut` twin for the cut view. Both go through the warm-up. `water_layer` computes `through = floor_through * (1 - abyss) * (1 - foam)` and `add = (body * (1 - through) + glint) * (1 - fog) + fog colour * fog * (1 - through)`, so the fog is applied once.
+- Why not blend in the solid pass: its targets include the `LOOK` uint target, which cannot blend, and per-target blend is not guaranteed on WebGL 2. The surface stays out of the shadow map; it still receives shadows. Waves, foam, swash and glints are unchanged.
+- **Rim:** a water cell at its surface has no top and no bevel, so the top `RIM_OPEN` (0.25 level) of its side wall is open; `floor_through` returns 0 there, so the rim reads as water instead of a dark line (this was the one bug found in testing).
+
+**Measured (browser, WebGPU and WebGL 2 agree within a few units):**
+
+- Test map of floors at -1 to -8 under the sea, shot from above. Sand band 3 / band 1 brightness `0.75-0.77`, band 5 / band 1 `0.48-0.51`; teal at band 3 in every view; open water by band 7-8; both boulders and the tree trunk show, dimmed; the tree's shadow lies on the floor; no step at cell edges; the Abyss dark.
+- Two views stay above target: the oblique sea view (0.83 / 0.65) and the narrow lake (0.92 / 0.69), because the water's own shallow colour is set by distance to shore, not depth.
+- Frame time (`tools/perf.mjs`, whole map, same machine and session, before vs after): final re-check WebGPU 3.80 to 3.89 ms, WebGL 2 4.05 to 4.05 ms (the first run read 3.88 to 3.86 and 4.22 to 4.22 ms; the runs sit near 3.85 ms whatever the scene, so most of it is not the water). `tools/watercheck.mjs`, `tools/check.mjs` and `cargo test --workspace` pass.
+
+**Still not done:** no refraction; a prop under the water is dimmed as if it stood at the floor behind it; ramps and night were not checked; diving and swimming still assume the surface is at 0; foam still hides the floor below it entirely. Fallback B (light the floor found by `floor_through`) was not needed.
+
+<!-- checked: HEAD | crates/render/src/shader.wgsl, crates/render/src/shore.rs, crates/render/src/scene.rs -->
+
 ## Update: water is now a surface (supersedes the technique below)
 
 The shading-inside-the-ground technique below was replaced. Water is now its own mesh, drawn opaque in the main pass, never in the shadow-map pass (it still receives the sun's shadows). Where the text below disagrees with this section, this section is right. What changed:

@@ -921,6 +921,12 @@ pub struct SceneRenderer {
     /// the water's surface (`WATER`), and the same with the cut: never in the sun's shadow map
     water_pipeline: wgpu::RenderPipeline,
     water_cut_pipeline: wgpu::RenderPipeline,
+    /// the water over a floor deeper than its surface, in the see-through pass: what it lets
+    /// through multiplied in, then its own light added on; each with the cut too
+    water_absorb_pipeline: wgpu::RenderPipeline,
+    water_add_pipeline: wgpu::RenderPipeline,
+    water_absorb_cut_pipeline: wgpu::RenderPipeline,
+    water_add_cut_pipeline: wgpu::RenderPipeline,
     /// something is cut this frame (`Frame::ceiling`): the ground's drawn with the cut
     cutting: bool,
     ground_layout: wgpu::BindGroupLayout,
@@ -1366,6 +1372,20 @@ impl SceneRenderer {
         let ground_cut_pipeline = pipeline("ground cut", &ground_pipeline_layout, "vs_map", "fs_ground_cut", &map_buffers, solid(true), Some(depth(true)));
         let water_pipeline = pipeline("water", &ground_pipeline_layout, "vs_map", "fs_water", &map_buffers, solid(true), Some(depth(true)));
         let water_cut_pipeline = pipeline("water cut", &ground_pipeline_layout, "vs_map", "fs_water_cut", &map_buffers, solid(true), Some(depth(true)));
+        // the see-through water: what's there times what it lets through (each channel), then
+        // its own light added on (and its depth kept, over what's under it)
+        let multiplied = wgpu::BlendState {
+            color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::Src, operation: wgpu::BlendOperation::Add },
+            alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add },
+        };
+        let added = wgpu::BlendState {
+            color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add },
+            alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add },
+        };
+        let water_absorb_pipeline = pipeline("water absorb", &ground_pipeline_layout, "vs_map", "fs_water_absorb", &map_buffers, clear(Some(multiplied), true), Some(depth(false)));
+        let water_add_pipeline = pipeline("water add", &ground_pipeline_layout, "vs_map", "fs_water_add", &map_buffers, clear(Some(added), true), Some(depth(true)));
+        let water_absorb_cut_pipeline = pipeline("water absorb cut", &ground_pipeline_layout, "vs_map", "fs_water_absorb_cut", &map_buffers, clear(Some(multiplied), true), Some(depth(false)));
+        let water_add_cut_pipeline = pipeline("water add cut", &ground_pipeline_layout, "vs_map", "fs_water_add_cut", &map_buffers, clear(Some(added), true), Some(depth(true)));
         let gi = compute.then(|| Gi::new(device, &globals_layout, &ground_layout, &empty_layout));
         let (shadow_view, shadow_bind) = Self::make_light(device, &shadow_layout, &shadow_sampler, SHADOW_SIZE, gi.as_ref().map_or((&blank_gi.0, &blank_gi.1), Gi::views));
 
@@ -1376,7 +1396,7 @@ impl SceneRenderer {
             map_pipeline, opaque_pipeline, through_pipeline, opaque_through_pipeline, map_shadow_pipeline, height_pipeline, sprite_pipeline, sprite_shadow_pipeline, blend_pipeline, add_pipeline, blit_pipeline,
             bloom_first_pipeline, bloom_down_pipeline, bloom_up_pipeline,
             frost_pipeline, frost_x_pipeline, frost_y_pipeline, frost_layout, frost: None, frost_generation: 0, wind_clock: WindClock::default(),
-            ground_pipeline, ground_cut_pipeline, water_pipeline, water_cut_pipeline, cutting: false, ground_layout, worlds: BTreeMap::new(), extra: vec![], fade: vec![], grass, blades,
+            ground_pipeline, ground_cut_pipeline, water_pipeline, water_cut_pipeline, water_absorb_pipeline, water_add_pipeline, water_absorb_cut_pipeline, water_add_cut_pipeline, cutting: false, ground_layout, worlds: BTreeMap::new(), extra: vec![], fade: vec![], grass, blades,
             textures: HashMap::new(), meshes: vec![], map_name: None, spot: None, target: None, sprite_buffer: None,
             sprite_draws: vec![], blend_draws: vec![], add_draws: vec![], overlay_draws: vec![], overlay_pipeline, sky: [0.1, 0.1, 0.1],
             output_srgb: output.is_srgb(),
@@ -1496,6 +1516,11 @@ impl SceneRenderer {
             pass.set_bind_group(2, &self.shadow_bind, &[]);
             pass.set_vertex_buffer(0, zeros.slice(..));
             for p in [&self.fade_depth_pipeline, &self.fade_pipeline, &self.blend_pipeline, &self.add_pipeline, &self.overlay_pipeline] {
+                pass.set_pipeline(p);
+                pass.draw(0..3, 0..1);
+            }
+            pass.set_bind_group(1, &ground.2, &[]);
+            for p in [&self.water_absorb_pipeline, &self.water_add_pipeline, &self.water_absorb_cut_pipeline, &self.water_add_cut_pipeline] {
                 pass.set_pipeline(p);
                 pass.draw(0..3, 0..1);
             }
@@ -2487,29 +2512,11 @@ impl SceneRenderer {
             pass.set_bind_group(0, &self.globals_bind, &[0]);
             self.grass.draw(&mut pass, false, &|k| &self.textures.get(k).unwrap_or(&self.textures[WHITE]).bind, &mut stats);
             self.blades.draw(&mut pass, false, &mut stats);
-            // the water's surface, before the ground: what's under it (its floor) is hidden
-            // and goes unshaded
+            // the water's surface where it's solid (a water cell right at it), before the
+            // ground: what's under it goes unshaded. Over a deeper floor it's see-through:
+            // drawn over it in the see-through pass
             pass.set_pipeline(if self.cutting { &self.water_cut_pipeline } else { &self.water_pipeline });
-            for (k, w) in self.worlds.values().enumerate() {
-                pass.set_bind_group(0, &self.globals_bind, &[slot(k)]);
-                pass.set_bind_group(1, &w.bind, &[]);
-                let off = w.place.offset;
-                for sq in w.water_surface.values() {
-                    if !eye.sees(sq.lo + off, sq.hi + off) {
-                        stats.culled += sq.pieces.len() as u32;
-                        continue;
-                    }
-                    for (_, m) in &sq.pieces {
-                        if !eye.sees(m.lo + off, m.hi + off) {
-                            stats.culled += 1;
-                            continue;
-                        }
-                        m.draw(&mut pass);
-                        stats.draws += 1;
-                        stats.triangles += m.count / 3;
-                    }
-                }
-            }
+            self.draw_water(&mut pass, &eye, &slot, &mut stats);
             // the ground last, its cliffs too: what stands on it hides most of it, and its
             // shader is the costliest (cut over a walker under it only when there is one)
             pass.set_pipeline(if self.cutting { &self.ground_cut_pipeline } else { &self.ground_pipeline });
@@ -2551,6 +2558,16 @@ impl SceneRenderer {
         let mut pass = Self::clear_pass(encoder, target);
         pass.set_bind_group(0, &self.globals_bind, &[0]);
         pass.set_bind_group(2, &self.shadow_bind, &[]);
+        // the water over a floor deeper than its surface, see-through: what it lets through of
+        // what's under it (multiplied in), then its own light (added on)
+        if !self.worlds.is_empty() {
+            let (through, light) = if self.cutting { (&self.water_absorb_cut_pipeline, &self.water_add_cut_pipeline) } else { (&self.water_absorb_pipeline, &self.water_add_pipeline) };
+            for pipeline in [through, light] {
+                pass.set_pipeline(pipeline);
+                self.draw_water(&mut pass, &eye, &slot, &mut stats);
+            }
+            pass.set_bind_group(0, &self.globals_bind, &[0]);
+        }
         // what fades: its nearest surfaces' depth first, then each pixel blended once
         if !self.fade.is_empty() {
             for (blend, pipeline) in [(false, &self.fade_depth_pipeline), (true, &self.fade_pipeline)] {
@@ -2630,6 +2647,31 @@ impl SceneRenderer {
         pass.set_bind_group(0, &self.globals_bind, &[0]);
         pass.set_bind_group(1, &target.post_bind, &[]);
         pass.draw(0..3, 0..1);
+    }
+
+    /// Draws every world's water surface the eye sees with the pipeline set (`slot`: a world's
+    /// placement in the globals).
+    fn draw_water(&self, pass: &mut wgpu::RenderPass<'_>, eye: &Frustum, slot: &dyn Fn(usize) -> u32, stats: &mut DrawStats) {
+        for (k, w) in self.worlds.values().enumerate() {
+            pass.set_bind_group(0, &self.globals_bind, &[slot(k)]);
+            pass.set_bind_group(1, &w.bind, &[]);
+            let off = w.place.offset;
+            for sq in w.water_surface.values() {
+                if !eye.sees(sq.lo + off, sq.hi + off) {
+                    stats.culled += sq.pieces.len() as u32;
+                    continue;
+                }
+                for (_, m) in &sq.pieces {
+                    if !eye.sees(m.lo + off, m.hi + off) {
+                        stats.culled += 1;
+                        continue;
+                    }
+                    m.draw(pass);
+                    stats.draws += 1;
+                    stats.triangles += m.count / 3;
+                }
+            }
+        }
     }
 
     /// The pass for what's solid: colour (cleared to `sky`), looks and what shines (cleared
@@ -2903,12 +2945,16 @@ mod tests {
     fn the_scene_shader_holds_and_draws_the_water() {
         let module = naga::front::wgsl::parse_str(SHADER).unwrap_or_else(|e| panic!("{}", e.emit_to_string(SHADER)));
         naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty()).validate(&module).unwrap_or_else(|e| panic!("{}", e.emit_to_string(SHADER)));
-        for name in ["fs_ground", "fs_ground_cut", "fs_water", "fs_water_cut"] {
+        for name in ["fs_ground", "fs_ground_cut", "fs_water", "fs_water_cut", "fs_water_absorb", "fs_water_add", "fs_water_absorb_cut", "fs_water_add_cut"] {
             assert!(module.entry_points.iter().any(|e| e.name == name), "{name}");
         }
-        for (name, value) in [("FLOOR_FULL", crate::shore::FLOOR_FULL), ("FLOOR_GONE", crate::shore::FLOOR_GONE), ("DEEP_FULL", crate::shore::DEEP_FULL)] {
+        for (name, value) in [("FLOOR_FULL", crate::shore::FLOOR_FULL), ("FLOOR_GONE", crate::shore::FLOOR_GONE), ("DEEP_FULL", crate::shore::DEEP_FULL), ("DEEP_DARK", crate::shore::DEEP_DARK)] {
             assert!(SHADER.contains(&format!("const {name}: f32 = {value:?};")), "{name} = {value:?} in the shader too");
         }
+        let [r, g, b] = crate::shore::ABSORB;
+        let absorb = format!("const ABSORB: vec3<f32> = vec3<f32>({r:?}, {g:?}, {b:?});");
+        assert!(SHADER.contains(&absorb), "{absorb} in the shader too");
+        assert!(SHADER.contains("let path = depth / max(down, 0.5);") && SHADER.contains("return exp(-ABSORB * path) * floor_seen(depth);"), "the shader's absorb as shore's");
     }
 
     #[test]
@@ -3534,6 +3580,180 @@ mod tests {
             } else {
                 assert!(beside < 2.0 && behind < 2.0, "no indirect light without compute shaders: {beside:.1}, {behind:.1}");
             }
+        }
+    }
+
+    #[test]
+    fn what_lies_under_the_water_shows_through_it_dimmed_red_first() {
+        let _turn = turn();
+        let devices: Vec<_> = [gpu(), webgl_limits()].into_iter().flatten().collect();
+        if devices.is_empty() {
+            eprintln!("no GPU here: the see-through water not checked");
+        }
+        for (device, queue) in devices {
+            let mut r = SceneRenderer::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
+            let (w, h) = (16i32, 16i32);
+            // the cells, with the ring round the map: a light grey floor (terrain 0) three
+            // levels under the sea, the ring on level 0
+            let mut cells = vec![];
+            for z in -1..=h {
+                for x in -1..=w {
+                    let inside = (0..w).contains(&x) && (0..h).contains(&z);
+                    cells.extend_from_slice(&[0, if inside { (-3i8) as u8 } else { 0 }, 255, 255]);
+                }
+            }
+            // the palette (see `a_glow_lights_the_cell_beside_it_and_not_the_one_behind_a_wall`):
+            // one plain dry terrain
+            let rows = 19;
+            let mut palette = vec![0u8; rows * 4];
+            palette[0..4].copy_from_slice(&[200, 200, 200, 255]);
+            palette[4..8].copy_from_slice(&[200, 200, 200, 255]);
+            palette[8..12].copy_from_slice(&[1, 128, 0, 0]);
+            palette[12..16].copy_from_slice(&[90, 90, 90, 255]);
+            r.set_world_ground(&device, &queue, "sea", &WorldGround { cells: &cells, size: [(w + 2) as u32, (h + 2) as u32], palette: &palette, palette_width: 1, level_height: 1.0 });
+            r.set_world_place("sea", Place::default());
+            // the floor's tops at y -3 and the sea's surface over them at 0: a quad a cell
+            let quads = |y: f32| {
+                let (mut v, mut i) = (vec![], vec![]);
+                for z in 0..h {
+                    for x in 0..w {
+                        let base = v.len() as u32;
+                        for (dx, dz) in [(0, 0), (1, 0), (1, 1), (0, 1)] {
+                            v.push(MapVertex { pos: [(x + dx) as f32, y, (z + dz) as f32], normal: [0.0, 1.0, 0.0], uv: [x as f32 + 0.5, z as f32 + 0.5], color: [1.0, 1.0, 1.0, 0.0], toon: 0.0, wind: [0; 4] });
+                        }
+                        i.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+                    }
+                }
+                vec![(WHITE.to_string(), v, i)]
+            };
+            r.set_chunk(&device, "sea", "tops", (0, 0), &quads(-3.0));
+            // a red block standing on the floor, its top a level under the surface
+            let (mut v, mut i) = (vec![], vec![]);
+            let top = |x: f32, z: f32| MapVertex { pos: [x, -1.0, z], normal: [0.0, 1.0, 0.0], uv: [0.5, 0.5], color: [0.9, 0.1, 0.1, 1.0], toon: 0.0, wind: [0; 4] };
+            v.extend([top(3.0, 6.0), top(6.0, 6.0), top(6.0, 10.0), top(3.0, 10.0)]);
+            i.extend([0, 1, 2, 0, 2, 3]);
+            r.set_chunk(&device, "sea", "buildings", (0, 0), &[(WHITE.to_string(), v, i)]);
+            // noon, straight above the map's middle, no fog
+            let eye = Vec3::new(8.0, 30.0, 8.001);
+            let view_proj = Mat4::perspective_rh(0.62, 1.0, 0.1, 100.0) * Mat4::look_at_rh(eye, Vec3::new(8.0, 0.0, 8.0), Vec3::Y);
+            let mut frame = frame_of(vec![]);
+            frame.view_proj = view_proj;
+            frame.camera_pos = eye;
+            frame.shadows = false;
+            frame.light.fog_near = 500.0;
+            frame.light.fog_far = 1000.0;
+            frame.toon.cloud_shadow = 0.0;
+            frame.radiance = Radiance { bloom: 0.0, gi: 0.0, ..Radiance::default() };
+            let size = 192u32;
+            let dry = pixels_of(&mut r, &device, &queue, &frame, size);
+            r.set_chunk(&device, "sea", WATER, (0, 0), &quads(0.0));
+            let wet = pixels_of(&mut r, &device, &queue, &frame, size);
+            // the colour round a point of the picture over (x, z), linear, out of 1
+            let at = |rgba: &[u8], x: f32, z: f32| {
+                let c = view_proj * Vec4::new(x, 0.0, z, 1.0);
+                let (px, py) = (((c.x / c.w) * 0.5 + 0.5) * size as f32, (0.5 - (c.y / c.w) * 0.5) * size as f32);
+                let mut sum = Vec3::ZERO;
+                for dy in -2..=2i32 {
+                    for dx in -2..=2i32 {
+                        let i = ((py as i32 + dy) as usize * size as usize + (px as i32 + dx) as usize) * 4;
+                        sum += Vec3::new(rgba[i] as f32, rgba[i + 1] as f32, rgba[i + 2] as f32).map(|v| (v / 255.0).powf(2.2));
+                    }
+                }
+                sum / 25.0
+            };
+            let floor_dry = at(&dry, 12.5, 8.0);
+            let (block, floor) = (at(&wet, 4.5, 8.0), at(&wet, 12.5, 8.0));
+            // the block shows through, redder than the floor beside it (it's drawn, not hidden)
+            assert!(block.x > floor.x && block.x > block.y * 2.0 && floor.x < floor.y, "the red block under the water shows: {block:?} by the floor {floor:?}");
+            // the floor shows too, dimmed, its red going first
+            assert!(floor.length() < floor_dry.length(), "the floor under the water is darker than dry: {floor:?} against {floor_dry:?}");
+            assert!(floor.x / floor_dry.x < floor.z / floor_dry.z, "red goes first: {floor:?} against {floor_dry:?}");
+            assert!(floor.x > 0.03, "a floor three levels down still shows: {floor:?}");
+        }
+    }
+
+    #[test]
+    fn the_open_top_of_a_rims_face_under_the_water_is_water_not_a_dark_line() {
+        let _turn = turn();
+        let devices: Vec<_> = [gpu(), webgl_limits()].into_iter().flatten().collect();
+        if devices.is_empty() {
+            eprintln!("no GPU here: the water's rim not checked");
+        }
+        for (device, queue) in devices {
+            let mut r = SceneRenderer::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
+            let (w, h) = (16i32, 16i32);
+            // a water rim (terrain 1) at its surface, level 0, west of x 4; a grey floor
+            // (terrain 0) three levels down east of it; the ring on level 0
+            let mut cells = vec![];
+            for z in -1..=h {
+                for x in -1..=w {
+                    let floor = (4..w).contains(&x) && (0..h).contains(&z);
+                    cells.extend_from_slice(&[u8::from(x < 4), if floor { (-3i8) as u8 } else { 0 }, 255, 255]);
+                }
+            }
+            let rows = 19;
+            let mut palette = vec![0u8; rows * 2 * 4];
+            let mut put = |t: usize, row: usize, v: [u8; 4]| palette[(row * 2 + t) * 4..(row * 2 + t) * 4 + 4].copy_from_slice(&v);
+            put(0, 0, [200, 200, 200, 255]);
+            put(0, 1, [200, 200, 200, 255]);
+            put(0, 2, [1, 128, 0, 0]);
+            put(0, 3, [90, 90, 90, 255]);
+            put(1, 0, [40, 110, 160, 255]);
+            put(1, 1, [90, 170, 200, 255]);
+            put(1, 2, [1, 128, 1, 0]);
+            put(1, 3, [92, 125, 143, 255]);
+            r.set_world_ground(&device, &queue, "rim", &WorldGround { cells: &cells, size: [(w + 2) as u32, (h + 2) as u32], palette: &palette, palette_width: 2, level_height: 1.0 });
+            r.set_world_place("rim", Place::default());
+            let quad = |v: &mut Vec<MapVertex>, i: &mut Vec<u32>, ps: [[f32; 3]; 4], n: [f32; 3], uv: [f32; 2], rock: f32| {
+                let base = v.len() as u32;
+                v.extend(ps.map(|pos| MapVertex { pos, normal: n, uv, color: [1.0, 1.0, 1.0, rock], toon: 0.0, wind: [0; 4] }));
+                i.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+            };
+            // the floor's tops; the rim's face down to them from under its open top (its bevel,
+            // left out with its top: nothing behind it but the black sky); the surface over all
+            let (mut v, mut i) = (vec![], vec![]);
+            let (mut fv, mut fi) = (vec![], vec![]);
+            let (mut sv, mut si) = (vec![], vec![]);
+            for z in 0..h {
+                for x in 0..w {
+                    let (fx, fz) = (x as f32, z as f32);
+                    let uv = [fx + 0.5, fz + 0.5];
+                    if x >= 4 {
+                        quad(&mut v, &mut i, [[fx, -3.0, fz], [fx + 1.0, -3.0, fz], [fx + 1.0, -3.0, fz + 1.0], [fx, -3.0, fz + 1.0]], [0.0, 1.0, 0.0], uv, 0.0);
+                    }
+                    quad(&mut sv, &mut si, [[fx, 0.0, fz], [fx + 1.0, 0.0, fz], [fx + 1.0, 0.0, fz + 1.0], [fx, 0.0, fz + 1.0]], [0.0, 1.0, 0.0], uv, 0.0);
+                }
+                let fz = z as f32;
+                quad(&mut fv, &mut fi, [[4.0, -3.0, fz], [4.0, -0.22, fz], [4.0, -0.22, fz + 1.0], [4.0, -3.0, fz + 1.0]], [1.0, 0.0, 0.0], [3.5, fz + 0.5], 1.0);
+            }
+            r.set_chunk(&device, "rim", "tops", (0, 0), &[(WHITE.to_string(), v, i)]);
+            r.set_chunk(&device, "rim", CLIFFS, (0, 0), &[(WHITE.to_string(), fv, fi)]);
+            r.set_chunk(&device, "rim", WATER, (0, 0), &[(WHITE.to_string(), sv, si)]);
+            // noon, looking west at the rim from over the deep water, a black sky
+            let eye = Vec3::new(12.0, 5.0, 8.0);
+            let view_proj = Mat4::perspective_rh(0.9, 1.0, 0.1, 100.0) * Mat4::look_at_rh(eye, Vec3::new(4.0, -0.5, 8.0), Vec3::Y);
+            let mut frame = frame_of(vec![]);
+            frame.view_proj = view_proj;
+            frame.camera_pos = eye;
+            frame.shadows = false;
+            frame.light.sky = Vec3::ZERO;
+            frame.light.fog_near = 500.0;
+            frame.light.fog_far = 1000.0;
+            frame.toon.cloud_shadow = 0.0;
+            frame.radiance = Radiance { bloom: 0.0, gi: 0.0, ..Radiance::default() };
+            let size = 192u32;
+            let wet = pixels_of(&mut r, &device, &queue, &frame, size);
+            // the brightness where the view meets a point (on the surface in front of it)
+            let at = |x: f32, y: f32, z: f32| {
+                let c = view_proj * Vec4::new(x, y, z, 1.0);
+                let (px, py) = (((c.x / c.w) * 0.5 + 0.5) * size as f32, (0.5 - (c.y / c.w) * 0.5) * size as f32);
+                let i = (py as usize * size as usize + px as usize) * 4;
+                let lin = |v: u8| (v as f32 / 255.0).powf(2.2);
+                lin(wet[i]) * 0.2126 + lin(wet[i + 1]) * 0.7152 + lin(wet[i + 2]) * 0.0722
+            };
+            let open = at(4.01, -0.1, 8.0);
+            let wall = at(4.01, -1.5, 8.0);
+            assert!(open > 0.02 && open > wall * 0.5, "the water under the rim's edge is water, not a dark line: {open:.3} by the wall under it {wall:.3}");
         }
     }
 
