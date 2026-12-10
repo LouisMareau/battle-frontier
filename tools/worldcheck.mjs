@@ -1,6 +1,7 @@
 // The World view and walking across maps, in a headless Chrome: opens the test meadow,
-// shows the world it's in (with the field east of it, a map kept as chunk files), drags
-// that piece away and back (the seam goes and comes back), saves (downloads) the world;
+// shows the world it's in (with the field east of it, a map kept as chunk files), each
+// piece drawn in its cells' terrain colours, drags that piece away and back (the seam goes
+// and comes back), saves (downloads) the world;
 // finds the field drawn east of the meadow (held around it), walks out through the gap in
 // the meadow's east woods into it at once (nothing to load, its squares there already)
 // and back; and double-clicks the field to edit it, the view staying where it was.
@@ -69,6 +70,12 @@ try {
   await sleep(600);
   await expect('the world shown', 'world', 'test_world;pieces:2;seams:1;mismatches:3');
   await expect('its pieces', 'pieces', 'test_meadow@0,0;east_field@40,0');
+  // each piece drawn in its cells' terrain colours (the field's once its chunk files are in)
+  const tiles = async (map) => Number((await data(`uiPieceTiles_${map}`)) || 0);
+  await browser.waitFor('Number(document.body.dataset.uiPieceTiles_east_field || 0) > 1', { what: "the field's terrain colours" });
+  check("the meadow in its terrains' colours", (await tiles('test_meadow')) > 1, `uiPieceTiles_test_meadow = ${await tiles('test_meadow')}`);
+  const fieldTiles = await tiles('east_field');
+  check("the field in its terrains' colours", fieldTiles > 1, `uiPieceTiles_east_field = ${fieldTiles}`);
   await shot('1-world');
 
   // 2. the field dragged 8 cells east (no seam while apart), then back
@@ -80,6 +87,7 @@ try {
   const [qx, qy] = await ui('uiPiece_east_field');
   await browser.drag([[qx, qy], [qx - 3, qy], [qx - zoom * 4, qy], [qx - zoom * 8, qy]]);
   await expect('and back', 'pieces', 'test_meadow@0,0;east_field@40,0');
+  await expect('  its picture kept', 'uiPieceTiles_east_field', fieldTiles);
   await expect('the seam again, 3 cells of it a step', 'world', 'test_world;pieces:2;seams:1;mismatches:3');
 
   // 3. saved: the download holds both pieces

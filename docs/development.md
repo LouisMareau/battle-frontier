@@ -45,7 +45,7 @@ python tools/blender/test_run_claude.py # the Requests window's runs against a s
 python tools/blender/test_cloud_run.py  # a run in the cloud's own steps: setup (the files, Blender's wrapper, the cloud's note), run_claude.py --prompt and --settle, the outputs and their manifest
 cargo test -p engine-game -- --ignored shot   # the desktop-only windows drawn on the GPU, no window opened (build/shots/requests-bones.png; SHOT_PICTURE: the picture)
 cargo test -p engine-game -- --ignored real_build   # the Builds panel's build for real: a debug desktop build into build/local/test, then one cancelled as it compiles (the folder as it was)
-node tools/worldcheck.mjs              # the World view: a piece dragged into place, the world saved, a walk across a seam into a chunked map
+node tools/worldcheck.mjs              # the World view: a piece dragged into place (its terrain picture kept), the pieces showing more than one terrain colour, the world saved, a walk across a seam into a chunked map
 cargo run -p engine-content --bin content -- chunk MAP    # a map stored as chunk files (unchunk: rows again)
 cargo run -p engine-world --bin export-glb -- map test_meadow   # a map (or prop ID, props, building MAP ID) as .glb for Blender
 node tools/shot.mjs "map:test_meadow"  # one screenshot of a state, from commands

@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use content::{Chunk, Levels, Piece, Space, World};
+use content::{Chunk, Content, Levels, Piece, Space, World};
 use egui::{Align2, Color32, FontId, Pos2, Rect, RichText, Sense, Stroke, StrokeKind};
 
 use super::{hint, mark, section, warn, MapEditor};
@@ -32,6 +32,44 @@ pub(super) struct Worlds {
     new_id: String,
     /// other maps' sizes and levels, for the seams
     pub levels: BTreeMap<String, Levels>,
+    /// other maps' terrains (ids) and each cell's, read with their levels, for the pictures
+    pub tiles: BTreeMap<String, (Vec<String>, Vec<u16>)>,
+    /// each map's cells in their terrains' colours (`picture`)
+    pictures: BTreeMap<String, Picture>,
+}
+
+/// A map's cells in their terrains' colours, one texel each, as uploaded; with what it was
+/// made from, so it's made again only when that changes (an edit, a terrain's colour).
+pub(super) struct Picture {
+    size: [usize; 2],
+    palette: Vec<Color32>,
+    terrain: Vec<u16>,
+    pub tex: egui::TextureHandle,
+    /// how many colours it shows (a hook for the checks: `uiPieceTiles_<map>`)
+    pub colours: usize,
+}
+
+/// What a cell whose terrain isn't known (or has no colour) shows.
+const UNKNOWN: Color32 = Color32::from_gray(128);
+
+/// "#rrggbb" as egui paints it (sRGB, as the records write it); grey when it can't be read.
+fn terrain_colour(hex: &str) -> Color32 {
+    let h = hex.trim_start_matches('#');
+    match u32::from_str_radix(h, 16) {
+        Ok(v) if h.len() == 6 => Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8),
+        _ => UNKNOWN,
+    }
+}
+
+/// The colour of each terrain a map names, in its order (grey for one `content` hasn't).
+fn palette(content: &Content, terrains: &[String]) -> Vec<Color32> {
+    terrains.iter().map(|id| content.terrains.get(id).map(|t| terrain_colour(&t.color)).unwrap_or(UNKNOWN)).collect()
+}
+
+/// One pixel per cell, row by row (index = z * width + x), in its terrain's colour; grey
+/// past the palette or the cells.
+fn tile_pixels(size: [usize; 2], palette: &[Color32], terrain: &[u16]) -> Vec<Color32> {
+    (0..size[0] * size[1]).map(|i| terrain.get(i).and_then(|&t| palette.get(t as usize)).copied().unwrap_or(UNKNOWN)).collect()
 }
 
 fn overlaps(a: (&Piece, (u16, u16)), b: (&Piece, (u16, u16))) -> bool {
@@ -79,9 +117,37 @@ impl MapEditor {
                 }
             }
         }
-        let l = (m.width, m.height, m.cells(&chunks).level);
+        let cells = m.cells(&chunks);
+        let l = (m.width, m.height, cells.level);
         self.worlds.levels.insert(id.to_string(), l.clone());
+        self.worlds.tiles.insert(id.to_string(), (cells.terrains, cells.terrain));
         Some(l)
+    }
+
+    /// A map's picture, made (again) when its cells or its terrains' colours have changed
+    /// since: this map's cells as they are now, another's as `levels_of` read them; none
+    /// while a chunked map's files are still coming.
+    pub(super) fn picture(&mut self, ctx: &egui::Context, id: &str) -> Option<&Picture> {
+        if id != self.map.id && !self.worlds.tiles.contains_key(id) {
+            self.levels_of(id)?;
+        }
+        let (size, terrains, terrain) = if id == self.map.id {
+            ([self.map.width, self.map.height], &self.map.terrains, &self.map.terrain)
+        } else {
+            let (w, h, _) = self.worlds.levels.get(id)?;
+            let (terrains, terrain) = self.worlds.tiles.get(id)?;
+            ([*w as usize, *h as usize], terrains, terrain)
+        };
+        let palette = palette(&self.content, terrains);
+        let fresh = self.worlds.pictures.get(id).is_some_and(|p| p.size == size && p.palette == palette && p.terrain == *terrain);
+        if !fresh {
+            let pixels = tile_pixels(size, &palette, terrain);
+            let colours = pixels.iter().map(|c| c.to_array()).collect::<std::collections::BTreeSet<_>>().len();
+            let image = egui::ColorImage { size, source_size: egui::vec2(size[0] as f32, size[1] as f32), pixels };
+            let tex = ctx.load_texture(format!("world-piece-{id}"), image, egui::TextureOptions::NEAREST);
+            self.worlds.pictures.insert(id.to_string(), Picture { size, palette, terrain: terrain.clone(), tex, colours });
+        }
+        self.worlds.pictures.get(id)
     }
 
     pub(super) fn worlds_panel(&mut self, ui: &mut egui::Ui) {
@@ -164,7 +230,7 @@ impl MapEditor {
                 }
             }
         });
-        hint(ui, "Drag a map in from the list, drag pieces into place. Green seams: the levels match, walking crosses; crimson: they don't. Double-click a piece to edit it.");
+        hint(ui, "Drag a map in from the list, drag pieces into place. Each piece shows its map's terrain; blue outline: the map you're editing, gold: the selected piece. Green seams: the levels match, walking crosses; crimson: they don't. Double-click a piece to edit it.");
         ui.separator();
         let Some(world) = self.worlds.draft.clone() else {
             hint(ui, "No world yet: give one an id and make it, with the map you're editing as its first piece.");
@@ -264,6 +330,9 @@ impl MapEditor {
         let pointer = resp.hover_pos().or(resp.interact_pointer_pos());
         let sized: Vec<Option<(u16, u16)>> = world.pieces.iter().map(|p| size(&p.map)).collect();
         let mut rects: Vec<Option<Rect>> = vec![None; world.pieces.len()];
+        // their cells in their terrains' colours, made again only when those change (none
+        // while a chunked map's files are still coming: the flat fill till then)
+        let pictures: Vec<Option<(egui::TextureId, usize)>> = world.pieces.iter().map(|p| self.picture(ui.ctx(), &p.map).map(|pic| (pic.tex.id(), pic.colours))).collect();
         // where new games start: one for the whole world, marked on its map
         let start = content.world().start;
         let mut start_at = None;
@@ -273,16 +342,26 @@ impl MapEditor {
             rects[i] = Some(r);
             let current = p.map == self.map.id;
             let overlapping = world.pieces.iter().enumerate().any(|(j, o)| j != i && sized[j].map(|s| overlaps((p, (w, h)), (o, s))).unwrap_or(false));
-            painter.rect_filled(r, 2.0, if current { Color32::from_rgb(38, 78, 118) } else { Color32::from_rgb(40, 50, 66) });
+            match pictures[i] {
+                Some((tex, _)) => painter.image(tex, r, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE),
+                None => painter.rect_filled(r, 2.0, Color32::from_rgb(40, 50, 66)),
+            };
+            // the edge: crimson over anything where it overlaps, then gold for the selected
+            // piece, blue for the map being edited
             let selected = self.worlds.selected == Some(i);
-            let edge = if overlapping { Color32::from_rgb(230, 80, 70) } else if selected { Color32::from_rgb(255, 200, 90) } else { Color32::from_gray(120) };
-            painter.rect_stroke(r, 2.0, Stroke::new(if selected { 2.0 } else { 1.0 }, edge), StrokeKind::Inside);
+            let edge = if overlapping { Color32::from_rgb(230, 80, 70) } else if selected { Color32::from_rgb(255, 200, 90) } else if current { Color32::from_rgb(90, 160, 230) } else { Color32::from_gray(120) };
+            painter.rect_stroke(r, 2.0, Stroke::new(if selected || current { 2.0 } else { 1.0 }, edge), StrokeKind::Inside);
             let name = content.maps.get(&p.map).map(|m| m.name.clone()).unwrap_or_else(|| p.map.clone());
             if r.width() > 40.0 {
-                painter.text(r.left_top() + egui::vec2(4.0, 2.0), Align2::LEFT_TOP, format!("{name} · {w}×{h}"), FontId::proportional(11.5), Color32::from_gray(225));
+                // on a dark backing, to read on grass, sand and water alike
+                let label = painter.layout_no_wrap(format!("{name} · {w}×{h}"), FontId::proportional(11.5), Color32::from_gray(225));
+                let at = r.left_top() + egui::vec2(4.0, 2.0);
+                painter.rect_filled(Rect::from_min_size(at, label.size()).expand(2.0), 2.0, Color32::from_black_alpha(170));
+                painter.galley(at, label, Color32::from_gray(225));
             }
             let c = r.center();
             crate::platform::set_hook(&format!("uiPiece_{}", p.map), &format!("{:.0},{:.0}", c.x, c.y));
+            crate::platform::set_hook(&format!("uiPieceTiles_{}", p.map), &pictures[i].map_or(0, |(_, n)| n).to_string());
             if p.map == start.map {
                 start_at = Some(to_screen((p.at[0] + start.at[0]) as f32 + 0.5, (p.at[1] + start.at[1]) as f32 + 0.5));
             }
@@ -408,5 +487,27 @@ impl MapEditor {
         let (i, there) = world.at(&size, cell)?;
         let id = world.pieces[i].map.clone();
         (id != self.map.id).then_some((id, (there[0], there[1])))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use content::Terrain;
+
+    /// A 2×2 map of grass and sand: each cell its terrain's colour, row by row; a terrain
+    /// the content hasn't, one without a colour or a cell past the palette: grey.
+    #[test]
+    fn a_maps_picture_is_its_cells_terrain_colours() {
+        let mut c = Content::default();
+        c.terrains.put(Terrain { id: "grass".into(), color: "#6cbb4e".into(), ..Default::default() }, Space::Content);
+        c.terrains.put(Terrain { id: "sand".into(), color: "#ecd9a1".into(), ..Default::default() }, Space::Content);
+        c.terrains.put(Terrain { id: "bare".into(), ..Default::default() }, Space::Content);
+        let (grass, sand) = (Color32::from_rgb(0x6c, 0xbb, 0x4e), Color32::from_rgb(0xec, 0xd9, 0xa1));
+        let pal = palette(&c, &["grass".into(), "sand".into()]);
+        assert_eq!(pal, [grass, sand]);
+        assert_eq!(tile_pixels([2, 2], &pal, &[0, 1, 1, 0]), [grass, sand, sand, grass]);
+        assert_eq!(palette(&c, &["grass".into(), "lava".into(), "bare".into()]), [grass, UNKNOWN, UNKNOWN], "unknown, or no colour");
+        assert_eq!(tile_pixels([2, 2], &pal, &[0, 5, 1]), [grass, UNKNOWN, sand, UNKNOWN], "past the palette, past the cells");
     }
 }

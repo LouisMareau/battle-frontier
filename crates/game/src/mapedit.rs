@@ -1186,6 +1186,7 @@ impl MapEditor {
         self.width_edit = self.map.width as u16;
         self.height_edit = self.map.height as u16;
         self.worlds.levels.clear();
+        self.worlds.tiles.clear();
         let flags = std::mem::take(&mut self.story.flags);
         self.story = Default::default();
         self.story.flags = flags;

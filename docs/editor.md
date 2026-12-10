@@ -212,7 +212,10 @@ motions, FX, sounds and camera, and its first input clip is the timing read (a t
 block at the beat with the clip's window, a charge over the clip, a rhythm of its beats); a
 foe's ability asks the player to block at that beat; the ability lands at the clip's beat
 (or the first flash on the target, or the end). **World** opens the World view across the window: the world this map is part of as
-pieces on a grid (the map being edited lit), seams green where the levels match and crimson
+pieces on a grid, each showing its map's terrain, one coloured square per cell (a flat
+slate block while a big map's chunks are still loading); the map being edited has a blue
+outline and the selected piece a gold one, a crimson edge marks pieces that overlap, and
+each name sits on a dark backing; seams green where the levels match and crimson
 where they don't; drag a map in from the list, drag pieces into place (they snap to cells),
 double-click a piece to edit that map, "New world" starts one with this map, "Save world"
 writes `content/data/worlds/<id>.json` (kept in the browser). A map in a world is
