@@ -1,6 +1,62 @@
 # Water over the ocean floor: where the surface sits and how the floor shows through
 
-Date: 2026-11-27. First version. Updated 2026-12-08: water became a surface of its own (section below).
+Date: 2026-11-27. First version. Updated 2026-12-08: water became a surface of its own (section below). Updated 2026-12-09: see-through water, then at-surface cells, bluer depth, the painted surface and caustics (first section).
+
+## Update 2026-12-09 (later): at-surface cells see-through, bluer depth, painted surface, caustics (supersedes parts of the update below)
+
+Card "Improve water tiles". Water cells right at their surface now show a floor too, the depth tint is bluer, the surface is painted, and the floor gets caustics by day. Where the 2026-12-09 section below disagrees, this section is right; the lines it replaces are listed at the end. Everything here is checked against `shader.wgsl`, `shore.rs`, `scene.rs` and `tools/watercheck.mjs` in the work tree.
+
+**At-surface cells** (`water_top`, `layered`, `bed_through`, `surface_depth` in `shader.wgsl`):
+
+- A water cell at its body's surface has no geometry under its sheet, so it can't go through the see-through pass (nothing would be behind it). It stays in the solid pass (`fs_water`, `fs_water_cut`), and `water_top` works out the same result the absorb/add pair gives: an undrawn `SEABED` bed, lit as a floor is (sun, received shadows, editor dim and grid, fog), seen through `absorb(surface_depth(under), down)`.
+- `surface_depth(under) = max(SURFACE_DEPTH, 2 * under)`, `SURFACE_DEPTH = 1.0`, `under` the depth smoothed over the four nearest cells' centres (`depth_under`). At the edge with a cell D levels deeper, `under` is D/2, so the bed is D deep there, as that cell's floor is: no seam. The first target was 0.3; at 0.3 a flat level-0 lake read as mud and its ripples stopped registering (watercheck's "its water moves" 0.0%), so it was raised to 1.
+- `layered()` is shared by `water_layer` (the see-through pair), `water_top` and the dry tops the wavering shoreline reaches into (`ground_shaded`; before, those drew opaque old-style water and showed as light-blue squares at a lake's corners).
+- The open top of an at-surface cell's face, seen from the see-through pass, is now that cell's floor: `floor_through` returns -1 there (was 0, pure water colour) and `water_layer` shows the bed as `water_top` does.
+- Ripples, calm-water glints and sea crests hide the floor as foam does (folded into `shine`), so the surface pattern shows over a clear floor. The land patch, the swash, the lapping lines and the cliff-foot shade still come from `ground_color`, which now takes the same `depth_shade` as the see-through water.
+
+**Depth tint** (twins in `shore.rs`, tested; the scene test checks the shader lines):
+
+- `ABSORB = (0.42, 0.2, 0.05)` (was 0.36, 0.21, 0.07). Straight down, each channel: 1 level `0.657, 0.819, 0.951`; 3 levels `0.284, 0.549, 0.861`; 5 levels `0.061, 0.184, 0.389`; still none from `FLOOR_GONE` = 7.
+- `DEEP_TINT = (0.35, 0.45, 0.7)` per channel replaces the scalar `DEEP_DARK` 0.55: as dark overall (luminance 0.45) and bluer. `DEEP_FULL` is still 8.
+- Painted bands: `depth_shade` takes `painted_depth(depth, wobble)` with `DEPTH_BANDS = (0.8, 2.2, 4.5, 7.0)`, `BAND_SOFT = 0.35` (each edge's width), `BANDED = 0.7` (the rest smooth) and the edges moved by `shore_wobble x 1.5`. It is 0 at the surface, so the at-surface border and the dry shore tops still match. The floor still fades by the true depth (`absorb`).
+
+**Painted surface** (`water()`, `layered()`):
+
+- Shore-distance colour in 3 soft washes (`washes()`, 70% banded). The fallback sea colours `SEA_SHALLOW`/`SEA_DEEP` are the designer's `#7fd0c8` / `#1f5f9e`.
+- Inland ripples as long soft strokes (`STROKES` 1.25 a cell, threshold 0.80-0.93, broken into strokes about 3 cells long), `STROKE_LIGHT` 1.15 of the shallow colour, a white dab (`DAB` 0.12) along each, strength 0.25 + 0.75 x wind; within 3-5 cells of the shore they turn to run along it.
+- Foam `PAINT_FOAM` (`#f4fbf6`), cut at `smoothstep(0.45, 0.55)`; inland, an edge line plus a broken line 0.6 cell out moving with the laps. The sea keeps its rolling waves, breaking foam and wash; crests take the stroke colour and dab at 0.3. The beach swash is unchanged (`FOAM`).
+- `VEIL` 0.22: a wash of the water's own colour over the floor, as much as the floor shows, so deep water (and the editor's marks on it) isn't dimmed.
+
+**Caustics** (`caustic_web`, `caustics`, `caustic_fade`, `daylight` in `shader.wgsl`; twins `CAUSTIC_LIGHT`, `CAUSTIC_CELL`, `caustic_fade`, `daylight` in `shore.rs`, tested):
+
+- An animated Voronoi-edge web (distance to the second nearest point minus the nearest, 3 x 3 cells, points circling at 0.3 Hz, warped by noise): `CAUSTIC_CELL` 0.9 cell drifting about 0.22 cell/s, plus a layer 1.9 times wider at half strength drifting the other way at about 0.14.
+- They multiply `through` (and the undrawn bed) by `1 + caustics`, at most `CAUSTIC_LIGHT` 0.35 more, tinted `CAUSTIC_TINT` (`#e8fff0`). The colour target is `Rgba16Float`, so this brightens. Multiplying lights each floor's own colour (sand, `SEABED`, rock faces, boulders, trunks), is absorbed on the way up, is hidden under foam and strokes, and leaves out the fog's share and the Abyss.
+- `caustic_fade(d) = (1 - smoothstep(1, FLOOR_GONE, d))^2`: 1 to a level down, 0.55 at 3, 0.07 at 5, 0 from 7, never more than `floor_visibility`.
+- Sun only: times `lit_by_sun` (none in shadow) and `daylight()`. No day/night flag reaches the shader, so `daylight` reads the sun light's colour: `smoothstep(0.6, 1.0, red / blue)` is 1 for the day keys (noon, dawn, morning, dusk, all warm) and 0 for the moon (`0x8fa8ff`) and the twilight's blue.
+- Not in the shadow map or the indirect light.
+
+**Measured** (browser, made-up maps, top-down, calm wind, noon; WebGPU and WebGL 2):
+
+- At-surface / -1 border, sea: was (47,117,173) vs (143,146,124), 96 apart in red; after the at-surface item 8 apart; on the final water, 10 apart on WebGPU and 11 on WebGL 2 (lake 2 and 5). `tools/watercheck.mjs` now asserts at most 20 per channel.
+- Floor blue/red at 1 / 3 / 5 levels, sea: 0.87 / 1.19 / 1.98 before the card; 1.05 / 1.31 / 2.23 on WebGPU and 1.07 / 1.30 / 2.38 on WebGL 2 at the end (lake 1.14 / 1.46 / 2.58 on both).
+- Caustics: on the floor a level down 24.4% (WebGPU) and 15.5% (WebGL 2) of the pixels change between frames 0.4 s apart; where the floor is gone (-8) and on dry grass, 0.0%. At night (`period:23:30`) none show.
+- The Abyss stays dark: light 65.0 against 86.7 for the -8 sea beside it (WebGL 2: 64.3 against 94.7).
+- `tools/watercheck.mjs` 40/40 on both backends (7 new checks for the above); `tools/check.mjs` passes on both; `cargo test` 420 passed, 0 failed, 10 ignored.
+
+**Frame time** (`tools/perf.mjs only=maps`, test_meadow, 1400 x 900, same machine; each step against the build before it, in its own session, so absolute values differ between steps):
+
+| Step | Backend | Close | Mid | Whole map |
+|---|---|---|---|---|
+| Painted surface | WebGPU | 3.32 to 3.41 ms | 3.33 to 3.44 | 3.38 to 3.55 |
+| Painted surface | WebGL 2 | 3.68 to 3.91 ms | 3.68 to 3.94 | 3.64 to 4.02 |
+| Caustics | WebGPU | 3.36 to 3.34 ms | 3.32 to 3.33 | 3.32 to 3.34 |
+| Caustics | WebGL 2 | 3.56 to 3.57 ms | 3.60 to 3.65 | 3.73 to 3.68 |
+
+The at-surface item was not timed. test_meadow has little water in view, so these show mostly the cost away from water; a map that is mostly sea was not timed.
+
+**Lines of the 2026-12-09 section below that this replaces:** the `ABSORB` values and the straight-down table; "darkens toward `DEEP_DARK` = 0.55"; "Result per pixel: floor x `absorb` + water colour x (1 - `absorb`)" (now also the veil, the marks and the caustics); "The solid pass now draws only water cells right at their surface ... by `ground_color` as before"; the `water_layer` formula (now `layered`); "Waves, foam, swash and glints are unchanged"; the Rim paragraph's "`floor_through` returns 0 there"; and, in Still not done, "foam still hides the floor below it entirely" (foam and marks still hide it, as intended) and "night was not checked" (caustics checked by night).
+
+<!-- checked: 042ed0c + this card's uncommitted work tree | crates/render/src/shader.wgsl, crates/render/src/shore.rs, crates/render/src/scene.rs, tools/watercheck.mjs -->
 
 ## Update 2026-12-09: see-through water that darkens with depth (supersedes the opaque `floor_through` colour below)
 

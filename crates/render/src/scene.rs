@@ -2971,13 +2971,21 @@ mod tests {
         for name in ["fs_ground", "fs_ground_cut", "fs_water", "fs_water_cut", "fs_water_absorb", "fs_water_add", "fs_water_absorb_cut", "fs_water_add_cut"] {
             assert!(module.entry_points.iter().any(|e| e.name == name), "{name}");
         }
-        for (name, value) in [("FLOOR_FULL", crate::shore::FLOOR_FULL), ("FLOOR_GONE", crate::shore::FLOOR_GONE), ("DEEP_FULL", crate::shore::DEEP_FULL), ("DEEP_DARK", crate::shore::DEEP_DARK)] {
+        for (name, value) in [("FLOOR_FULL", crate::shore::FLOOR_FULL), ("FLOOR_GONE", crate::shore::FLOOR_GONE), ("DEEP_FULL", crate::shore::DEEP_FULL), ("SURFACE_DEPTH", crate::shore::SURFACE_DEPTH), ("BAND_SOFT", crate::shore::BAND_SOFT), ("BANDED", crate::shore::BANDED), ("CAUSTIC_LIGHT", crate::shore::CAUSTIC_LIGHT), ("CAUSTIC_CELL", crate::shore::CAUSTIC_CELL)] {
             assert!(SHADER.contains(&format!("const {name}: f32 = {value:?};")), "{name} = {value:?} in the shader too");
         }
-        let [r, g, b] = crate::shore::ABSORB;
-        let absorb = format!("const ABSORB: vec3<f32> = vec3<f32>({r:?}, {g:?}, {b:?});");
-        assert!(SHADER.contains(&absorb), "{absorb} in the shader too");
+        for (name, [r, g, b]) in [("ABSORB", crate::shore::ABSORB), ("DEEP_TINT", crate::shore::DEEP_TINT)] {
+            let line = format!("const {name}: vec3<f32> = vec3<f32>({r:?}, {g:?}, {b:?});");
+            assert!(SHADER.contains(&line), "{line} in the shader too");
+        }
         assert!(SHADER.contains("let path = depth / max(down, 0.5);") && SHADER.contains("return exp(-ABSORB * path) * floor_seen(depth);"), "the shader's absorb as shore's");
+        assert!(SHADER.contains("return max(SURFACE_DEPTH, 2.0 * under);"), "the shader's surface_depth as shore's");
+        let [a, b, c, d] = crate::shore::DEPTH_BANDS;
+        let bands = format!("const DEPTH_BANDS: vec4<f32> = vec4<f32>({a:?}, {b:?}, {c:?}, {d:?});");
+        assert!(SHADER.contains(&bands), "{bands} in the shader too");
+        assert!(SHADER.contains("let x = depth + wobble * 1.5;") && SHADER.contains("return mix(depth, banded, BANDED);"), "the shader's painted_depth as shore's");
+        assert!(SHADER.contains("col = col * mix(vec3<f32>(1.0), DEEP_TINT, deep);"), "the deep body tinted each channel, as shore's tests take it");
+        assert!(SHADER.contains("let k = 1.0 - smoothstep(1.0, FLOOR_GONE, depth);") && SHADER.contains("return smoothstep(0.6, 1.0, s.r / max(s.b, 0.0001));"), "the shader's caustic_fade and daylight as shore's");
     }
 
     #[test]

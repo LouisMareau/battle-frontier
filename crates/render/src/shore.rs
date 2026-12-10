@@ -56,8 +56,9 @@ pub fn floor_visibility(depth: f32) -> f32 {
 /// How much of the floor's light the water drinks, each channel (linear red, green, blue), a
 /// level of it crossed: red first, so a floor goes teal, then dark (the shader's `ABSORB`).
 /// Green is drunk enough that a floor's brightness (mostly its green) falls with depth: the
-/// water's own colour, which takes its place, is a bright cyan in the shallows.
-pub const ABSORB: [f32; 3] = [0.36, 0.21, 0.07];
+/// water's own colour, which takes its place, is a bright cyan in the shallows. Red is drunk
+/// fastest and blue barely, so a floor turns blue soon as it deepens.
+pub const ABSORB: [f32; 3] = [0.42, 0.2, 0.05];
 
 /// How much of the floor's light, each channel, comes up through the water to the eye: the
 /// floor `depth` levels under the surface, the view going `down` (its ray's -y). Beer-Lambert
@@ -73,15 +74,79 @@ pub fn absorb(depth: f32, down: f32) -> [f32; 3] {
 /// the shader's `DEEP_FULL`.
 pub const DEEP_FULL: f32 = 8.0;
 
-/// How dark the water's own colour gets over the deepest floor, of itself: the shader's
-/// `DEEP_DARK`.
-pub const DEEP_DARK: f32 = 0.55;
+/// How much of the water's own colour, each channel, is left over the deepest floor: darker
+/// and bluer (red kept least, blue most), the shader's `DEEP_TINT`.
+pub const DEEP_TINT: [f32; 3] = [0.35, 0.45, 0.7];
+
+/// How deep (levels) the floor of a water cell right at its surface is taken to be where no
+/// deeper cell is near: a level, as a cell a level under the surface has it, so a lake of
+/// them reads as water over sand, its ripples seen (the shader's `SURFACE_DEPTH`).
+pub const SURFACE_DEPTH: f32 = 1.0;
+
+/// The floor's depth under a water cell right at its surface (which has none drawn under it),
+/// `under` the depth there smoothed over the four nearest cells' centres: `SURFACE_DEPTH` at
+/// least, and twice `under`, so at its edge with a cell `D` levels deeper (`under` is `D / 2`
+/// there) it's `D`, that cell's own (the shader's `surface_depth`).
+pub fn surface_depth(under: f32) -> f32 {
+    SURFACE_DEPTH.max(2.0 * under)
+}
+
+/// How much more of its own light a floor under the water gets at the brightest of its
+/// caustics (the sun's light gathered by the waves), a level down: the shader's `CAUSTIC_LIGHT`.
+pub const CAUSTIC_LIGHT: f32 = 0.35;
+
+/// The caustics' web, its cells' width (cells): the shader's `CAUSTIC_CELL`.
+pub const CAUSTIC_CELL: f32 = 0.9;
+
+/// How much of the caustics reach a floor `depth` levels under the water: all of them to a
+/// level, about half at three, none from `FLOOR_GONE` (where the floor's gone from sight), the
+/// shader's `caustic_fade`.
+pub fn caustic_fade(depth: f32) -> f32 {
+    let t = ((depth - 1.0) / (FLOOR_GONE - 1.0)).clamp(0.0, 1.0);
+    let k = 1.0 - t * t * (3.0 - 2.0 * t);
+    k * k
+}
+
+/// How much the light from the sky (linear rgb) is the sun's, not the moon's: the sun's is
+/// warm (its red at least half its blue), the moon's and the twilight's blue. 1 by day, 0 by
+/// night, smoothly between (the shader's `daylight`: no caustics by the moon).
+pub fn daylight(sun: [f32; 3]) -> f32 {
+    let t = ((sun[0] / sun[2].max(0.0001) - 0.6) / 0.4).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
 
 /// How much darker the water is `depth` levels over its floor: none at its surface's level,
 /// all of it at `DEEP_FULL` and deeper (the shader's `depth_shade`, its smoothstep).
 pub fn depth_shade(depth: f32) -> f32 {
     let t = (depth / DEEP_FULL).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
+}
+
+/// The depths (levels) at which the water's own colour steps darker, painted in bands, each
+/// step `BAND_SOFT` levels wide, and how much of the depth the bands make (the rest is the
+/// depth itself): the shader's `DEPTH_BANDS`, `BAND_SOFT` and `BANDED`.
+pub const DEPTH_BANDS: [f32; 4] = [0.8, 2.2, 4.5, 7.0];
+pub const BAND_SOFT: f32 = 0.35;
+pub const BANDED: f32 = 0.7;
+
+fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
+    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// The depth the water's colour is darkened by (`depth_shade` of it), `depth` levels over its
+/// floor: its band's top, `BANDED` of it, the bands moved by `wobble` (the shader's
+/// `shore_wobble`, within 0.24 either way) times 1.5 (the shader's `painted_depth`).
+pub fn painted_depth(depth: f32, wobble: f32) -> f32 {
+    let x = depth + wobble * 1.5;
+    let h = BAND_SOFT * 0.5;
+    let mut banded = 0.0;
+    let mut below = 0.0;
+    for e in DEPTH_BANDS {
+        banded += smoothstep(e - h, e + h, x) * (e - below);
+        below = e;
+    }
+    depth + (banded - depth) * BANDED
 }
 
 /// A level byte as the cells' texture has it (two's complement: -1 is 255, the Abyss 128),
@@ -477,9 +542,9 @@ mod tests {
     fn the_water_drinks_the_floors_light_red_first() {
         let near = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-3);
         assert_eq!(absorb(0.0, 1.0), [1.0, 1.0, 1.0], "nothing at the surface");
-        assert!(near(absorb(1.0, 1.0), [0.698, 0.811, 0.932]), "{:?}", absorb(1.0, 1.0));
-        assert!(near(absorb(3.0, 1.0), [0.340, 0.533, 0.811]), "{:?}", absorb(3.0, 1.0));
-        assert!(near(absorb(5.0, 1.0), [0.083, 0.175, 0.352]), "{:?}", absorb(5.0, 1.0));
+        assert!(near(absorb(1.0, 1.0), [0.657, 0.819, 0.951]), "{:?}", absorb(1.0, 1.0));
+        assert!(near(absorb(3.0, 1.0), [0.284, 0.549, 0.861]), "{:?}", absorb(3.0, 1.0));
+        assert!(near(absorb(5.0, 1.0), [0.061, 0.184, 0.389]), "{:?}", absorb(5.0, 1.0));
         assert_eq!(absorb(FLOOR_GONE, 1.0), [0.0, 0.0, 0.0], "gone at seven");
         assert_eq!(absorb(20.0, 1.0), [0.0, 0.0, 0.0]);
         for d in [1.0, 3.0, 5.0, 6.0] {
@@ -498,8 +563,7 @@ mod tests {
         let sea = [0.054, 0.326, 0.674];
         let seen = |d: f32| {
             let t = absorb(d, 1.0);
-            let body = 1.0 - (1.0 - DEEP_DARK) * depth_shade(d);
-            let c: Vec<f32> = (0..3).map(|k| sand[k] * t[k] + sea[k] * body * (1.0 - t[k])).collect();
+            let c: Vec<f32> = (0..3).map(|k| sand[k] * t[k] + sea[k] * (1.0 - (1.0 - DEEP_TINT[k]) * depth_shade(d)) * (1.0 - t[k])).collect();
             [c[0], c[1], c[2]]
         };
         let lum = |d: f32| {
@@ -511,6 +575,95 @@ mod tests {
         assert!(lum(3.0) <= 0.8 * lum(1.0) && lum(5.0) <= 0.52 * lum(1.0), "a fifth darker at three, about half at five: {} {} {}", lum(1.0), lum(3.0), lum(5.0));
         let [r, g, b] = seen(3.0);
         assert!(g > r && b > r, "teal at three, not grey: {r} {g} {b}");
+        // bluer the deeper, every tenth of a level, and bluer than the water was drawn before
+        // (ABSORB 0.36, 0.21, 0.07 and the body 0.55 of itself, every channel)
+        let blue = |c: [f32; 3]| c[2] / c[0];
+        let steps: Vec<f32> = (0..=120).map(|k| blue(seen(k as f32 * 0.1))).collect();
+        assert!(steps.windows(2).all(|w| w[1] >= w[0]), "bluer and bluer: {steps:?}");
+        let before = |d: f32| {
+            let t = [0.36f32, 0.21, 0.07].map(|a| (-a * d).exp() * floor_visibility(d));
+            let body = 1.0 - 0.45 * depth_shade(d);
+            let c: Vec<f32> = (0..3).map(|k| sand[k] * t[k] + sea[k] * body * (1.0 - t[k])).collect();
+            [c[0], c[1], c[2]]
+        };
+        for (d, more) in [(1.0, 1.02), (3.0, 1.1), (5.0, 1.3), (8.0, 1.8)] {
+            assert!(blue(seen(d)) >= more * blue(before(d)), "at {d}, {more} times as blue at least: {} against {}", blue(seen(d)), blue(before(d)));
+        }
+        // the deep body: darker and bluer, red kept least
+        const { assert!(DEEP_TINT[0] < DEEP_TINT[1] && DEEP_TINT[1] < DEEP_TINT[2]) };
+    }
+
+    /// The caustics are all there a level down, about half at three, and gone where the
+    /// floor is gone from sight.
+    #[test]
+    fn the_caustics_fade_with_depth_and_are_gone_with_the_floor() {
+        assert_eq!((caustic_fade(0.0), caustic_fade(1.0)), (1.0, 1.0), "all of them to a level down");
+        assert!((0.45..0.6).contains(&caustic_fade(3.0)), "about half at three: {}", caustic_fade(3.0));
+        assert_eq!((caustic_fade(FLOOR_GONE), caustic_fade(20.0)), (0.0, 0.0), "none where the floor's gone");
+        assert!(caustic_fade(5.0) <= floor_visibility(5.0), "never more than the floor that shows");
+        let steps: Vec<f32> = (0..=80).map(|k| caustic_fade(k as f32 * 0.1)).collect();
+        assert!(steps.windows(2).all(|w| w[1] <= w[0] && w[0] - w[1] < 0.05), "less and less, never a jump: {steps:?}");
+    }
+
+    /// The caustics are the sun's: on by day (dawn to dusk, its light warm), off by the
+    /// moon and the twilight's blue (the day's keys in `engine-game`'s stage, linear).
+    #[test]
+    fn the_caustics_are_the_suns_not_the_moons() {
+        let lin = |hex: u32| {
+            let c = |v: u32| {
+                let v = v as f32 / 255.0;
+                if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+            };
+            [c(hex >> 16 & 255), c(hex >> 8 & 255), c(hex & 255)]
+        };
+        for (what, sun) in [("noon", 0xfff2dc), ("dawn", 0xffb98a), ("morning", 0xffd2a0), ("dusk", 0xffa060)] {
+            assert_eq!(daylight(lin(sun)), 1.0, "{what}");
+        }
+        for (what, sun) in [("night", 0x8fa8ff), ("twilight", 0xb0a0e0)] {
+            assert_eq!(daylight(lin(sun)), 0.0, "{what}");
+        }
+        // (its intensity doesn't count: only its colour)
+        assert_eq!(daylight(lin(0xfff2dc).map(|c| c * 0.1)), 1.0);
+    }
+
+    /// A water cell right at its surface has its floor a level down, deeper toward a
+    /// deeper cell beside it, and as deep as that cell's at their shared edge: the floor seen
+    /// through the water is the same on both sides of it, no line.
+    #[test]
+    fn a_cell_at_its_surface_meets_a_deeper_one_with_no_line() {
+        assert_eq!((surface_depth(0.0), surface_depth(0.1)), (SURFACE_DEPTH, SURFACE_DEPTH), "a level, away from deeper water");
+        let near = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-6);
+        for deeper in 1..=8 {
+            let d = deeper as f32;
+            // at the edge the four nearest cells' centres are half this cell's (0), half that
+            // one's (d): the smoothed depth is d / 2, and the floor as deep as that cell's
+            assert_eq!(surface_depth(d / 2.0), d);
+            assert!(near(absorb(surface_depth(d / 2.0), 0.8), absorb(d, 0.8)), "the same floor seen at {d}");
+        }
+        // and deeper, never a jump, from the cell's middle to its edge
+        let steps: Vec<f32> = (0..=50).map(|k| surface_depth(k as f32 * 0.01)).collect();
+        assert!(steps.windows(2).all(|w| w[1] >= w[0] && w[1] - w[0] < 0.03), "{steps:?}");
+        // the floor shows through it as through a level of water: sand, teal-tinted
+        assert_eq!(absorb(SURFACE_DEPTH, 1.0), absorb(1.0, 1.0));
+    }
+
+    /// The water's colour darkens in painted bands: flat-ish inside a band, stepping softly
+    /// at its edges, never back up, never far off the true depth, and none of it at the
+    /// surface (a cell at its surface meets the shore's dry tops with no line).
+    #[test]
+    fn the_water_darkens_in_soft_bands() {
+        for w in [-0.24, 0.0, 0.24] {
+            assert_eq!(painted_depth(0.0, w), 0.0, "at the surface, wobble {w}");
+            let d: Vec<f32> = (0..=900).map(|k| painted_depth(k as f32 * 0.01, w)).collect();
+            assert!(d.windows(2).all(|p| p[1] >= p[0]), "never back up, wobble {w}");
+            assert!(d.iter().enumerate().all(|(k, &p)| (p - k as f32 * 0.01).abs() <= BANDED * 3.1), "near the true depth, wobble {w}");
+        }
+        // inside a band it barely darkens; across its edge it steps
+        let flat = painted_depth(1.8, 0.0) - painted_depth(1.2, 0.0);
+        let step = painted_depth(2.4, 0.0) - painted_depth(2.0, 0.0);
+        assert!(flat < 0.6 * (1.0 - BANDED) * 1.01 && step > 1.0, "{flat} inside, {step} across");
+        // the deepest band's top darkens it nearly all the way
+        assert!(depth_shade(painted_depth(DEEP_FULL, 0.0)) > 0.95);
     }
 
     /// Looking aslant, the view crosses more water to the same floor (darker), but never more

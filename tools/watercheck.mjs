@@ -9,7 +9,9 @@
 // window's Wind section sets it (the way, the strength, the gusts), back to the defaults too;
 // the Ground tool under the water (deep sea, shallow sea, a sunken lake, the shore): the pointer
 // picks the floor cell it's over, never the water's surface, and the brush's mark shows on that
-// floor through the water. With --webgl, the page without WebGPU (WebGL 2; the menu waited for
+// floor through the water; the water over its floor: no line where water right at its surface
+// meets deeper water, the floor bluer the deeper, the caustics moving on it, the Abyss dark
+// (water-floor-*.png). With --webgl, the page without WebGPU (WebGL 2; the menu waited for
 // longer). Screenshots to screenshots/water-*.png (the pick's water-pick-*.png,
 // water-webgl-pick-*.png). Exits 1 when something fails.
 //     node tools/watercheck.mjs [--webgl]
@@ -79,6 +81,29 @@ for (let z = 0; z < pickMap.height; z++) {
   pickMap.terrain.push(cells.map((c) => c[0]).join(''));
   pickMap.levels.push(cells.map((c) => c[1]).join(''));
 }
+// for the water over its floor: columns going down from a sandy beach (x 0-3, level 0) through
+// water right at its surface (x 4-7, level 0), two columns each at -1 ... -7 (x 8-21), then -8;
+// the sea (oceanic) in rows 0-11, then a sea of -8 with an Abyss in it (x 14-23, z 13-18), grass
+// (z 20-23), a lake (inland) at the same levels in rows 24-37 (x 4-27), grass round it
+const NEGATIVE = '!#$%&()*+,-/:;<=>?@[';
+const floorLevel = (x) => (x < 8 ? 0 : x < 22 ? -(Math.floor((x - 8) / 2) + 1) : -8);
+const floorMap = { id: 'floor_test', name: 'Floor test', width: 32, height: 40, legend: { g: 'grass', s: 'sand', o: 'ocean', w: 'water' }, terrain: [], levels: [] };
+for (let z = 0; z < floorMap.height; z++) {
+  let t = '';
+  let l = '';
+  for (let x = 0; x < floorMap.width; x++) {
+    let [c, lv] = ['g', '0'];
+    const sunk = (v) => (v < 0 ? NEGATIVE[-v - 1] : '0');
+    if (x < 4 && (z < 20 || z >= 22)) c = 's';
+    else if (z < 12) [c, lv] = ['o', sunk(floorLevel(x))];
+    else if (z < 20) [c, lv] = ['o', x >= 14 && x <= 23 && z >= 13 && z <= 18 ? '~' : sunk(-8)];
+    else if (z >= 24 && z <= 37 && x <= 27) [c, lv] = ['w', sunk(floorLevel(x))];
+    t += c;
+    l += lv;
+  }
+  floorMap.terrain.push(t);
+  floorMap.levels.push(l);
+}
 // a level's height, as the world says
 let levelHeight = 1;
 const rewrite = (path, body) => {
@@ -88,6 +113,7 @@ const rewrite = (path, body) => {
   bundle.files['maps/cloud_test.json'] = cliffMap;
   bundle.files['maps/cloud_flat.json'] = flatMap;
   bundle.files['maps/pick_test.json'] = pickMap;
+  bundle.files['maps/floor_test.json'] = floorMap;
   bundle.files['props/leaf_sheet.json'] = leafSheet;
   const world = bundle.files['settings/world.json'];
   // a level of ground: half a floor (a character and room above it)
@@ -449,6 +475,80 @@ try {
     await sleep(400);
     const off = await glowOver(p, name === 'deep' ? 'no-mark' : undefined);
     check(`  the brush's mark shows on it${level < 0 ? ', through the water' : ''}`, on - off > 12, `light ${on.toFixed(1)} with the pointer on it, ${off.toFixed(1)} off (+${(on - off).toFixed(1)})`);
+  }
+
+  // 5b. the water over its floor (seen from straight above, at noon, in the calm): no line where
+  // water right at its surface (level 0) meets a deeper cell (within FLOOR_STEP each channel,
+  // a fifth of a cell either side, the waves' and caustics' coming and going averaged out over
+  // 4 moments); the floor bluer the deeper it is (blue over red rising from 1 to 3 to 5 levels
+  // down); the caustics moving on a floor a level down (more of it changing between two
+  // moments than where the floor is gone, 8 down, under the same water: its own waves alone),
+  // and nothing on the dry grass; the Abyss dark (darker than the water 5 down, and dim)
+  await open({ direction: 90, strength: 0, gusts: 0 }, { cloud_shadow: 0 }, 'floor_test');
+  await cmd('period:12:00');
+  await browser.move(1200, 650);
+  const FLOOR_STEP = 20;
+  const box = (imgs, [cx, cy], r) => {
+    const s = [0, 0, 0];
+    let n = 0;
+    for (const img of imgs) {
+      for (let y = Math.round(cy) - r; y <= Math.round(cy) + r; y++) {
+        for (let x = Math.round(cx) - r; x <= Math.round(cx) + r; x++) {
+          const i = (y * img.width + x) * 4;
+          s[0] += img.rgba[i];
+          s[1] += img.rgba[i + 1];
+          s[2] += img.rgba[i + 2];
+          n++;
+        }
+      }
+    }
+    return s.map((v) => Math.round(v / n));
+  };
+  const light = ([r, g, b]) => r * 0.3 + g * 0.59 + b * 0.11;
+  const moments = async (name) => {
+    const imgs = [];
+    for (let k = 0; k < 4; k++) {
+      imgs.push(await browser.pixels(k === 0 ? join(shots, `water-${webgl ? 'webgl-' : ''}floor-${name}.png`) : undefined));
+      await sleep(250);
+    }
+    return imgs;
+  };
+  for (const [name, z] of [['sea', 6], ['lake', 30]]) {
+    await cmd(`view:14,${z},30,0,89`);
+    await sleep(2500);
+    const imgs = await moments(name);
+    const at = async (x) => box(imgs, await screen(x, z + 0.5, 0), x === 7.8 || x === 8.5 ? 3 : 6);
+    const [shallow, deeper] = [await at(7.8), await at(8.5)];
+    const step = Math.max(...shallow.map((v, k) => Math.abs(v - deeper[k])));
+    check(`the ${name}: no line where water at its surface meets a deeper cell`, step <= FLOOR_STEP, `${shallow} at its surface, ${deeper} a level down (${step} apart, at most ${FLOOR_STEP})`);
+    const bands = [await at(9.5), await at(12.5), await at(16.5)];
+    const blue = bands.map(([r, , b]) => b / Math.max(r, 1));
+    check(`  bluer the deeper (1, 3, 5 levels down)`, blue[0] < blue[1] && blue[1] < blue[2], `${bands.map((c) => `(${c})`).join(' ')}: blue/red ${blue.map((v) => v.toFixed(2)).join(', ')}`);
+    if (name === 'lake') {
+      // (two moments 0.4 s apart, 4 times: how much of a box changed, on the floor a level down,
+      // where the floor is gone, and on the grass)
+      const spots = [await screen(9, z + 0.5, -levelHeight), await screen(24.5, z + 0.5, 0), await screen(14, 22, 0)];
+      const moved = [0, 0, 0];
+      for (let k = 0; k < 4; k++) {
+        const a = await browser.pixels();
+        await sleep(400);
+        const b = await browser.pixels();
+        spots.forEach((p, j) => (moved[j] += changed(a, b, p, 14) / 4));
+      }
+      const [floor, gone, grass] = moved;
+      check('  the caustics move on the floor under it', floor > 0.05 && floor > gone * 2, `${(floor * 100).toFixed(1)}% of the floor a level down changed, ${(gone * 100).toFixed(1)}% where it's gone`);
+      check('  and not on the dry grass', grass < 0.01, `${(grass * 100).toFixed(1)}%`);
+    }
+    if (name === 'sea') {
+      await cmd('view:18,16,30,0,89');
+      await sleep(2500);
+      const deep = await moments('abyss');
+      // (its middle, against the sea 8 down west of it, its floor gone, under the same waves)
+      const abyss = box(deep, await screen(19, 16, 0), 8);
+      const open8 = box(deep, await screen(11.5, 16, 0), 8);
+      const five = bands[2];
+      check('  the Abyss stays dark', light(abyss) < light(five) * 0.75 && light(abyss) < light(open8), `(${abyss}), light ${light(abyss).toFixed(1)}; the sea 8 down beside it ${light(open8).toFixed(1)}, 5 down ${light(five).toFixed(1)}`);
+    }
   }
 
   // 6. the Post-processing window's Wind: its way, strength and gusts; calm at the strength's
