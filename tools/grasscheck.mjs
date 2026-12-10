@@ -8,7 +8,13 @@
 // frame rate
 // (and the engine's own blades' on the same map, for the record); no error. Screenshots to
 // screenshots/grass-*.png. Exits 1 when something fails.
-//     node tools/grasscheck.mjs
+// With --wind, the engine's own blades in the wind instead: a field of dark blades of one
+// height on pale ground, seen from straight above, calm and then in a gale with its strongest
+// gusts. From above a blade shows as long as it lies over, never longer than it is: each
+// blade's outline (its box's diagonal) against its length in pixels (a cell's pixels measured
+// on the editor's grid), so a blade stretched by the wind shows. With --webgl, the page without
+// WebGPU (WebGL 2). Screenshots to screenshots/grass-wind-*.png (grass-wind-webgl-*.png).
+//     node tools/grasscheck.mjs [--wind [--webgl]]
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -19,6 +25,8 @@ const root = fileURLToPath(new URL('..', import.meta.url));
 const shots = join(root, 'screenshots');
 mkdirSync(shots, { recursive: true });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const windy = process.argv.includes('--wind');
+const webgl = process.argv.includes('--webgl');
 let failed = 0;
 const check = (what, ok, detail = '') => {
   console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}${detail ? `: ${detail}` : ''}`);
@@ -124,9 +132,20 @@ const field = (id, tall) => {
   }
   return { id, name: id, width: S, height: S, legend: { g: 'grass', t: tall }, terrain, levels };
 };
+// --wind: the field (all of it the blades' ground), its blades (one height, BLADE cells, dark
+// on pale ground, a couple a cell) and the wind as the page is opened
+const BLADE = 0.5;
+let wind = { direction: 90, strength: 0, gusts: 0 };
+const windField = (bundle) => {
+  bundle.files['maps/grass_wind.json'] = { id: 'grass_wind', name: 'grass_wind', width: S, height: S, legend: { w: 'wind_check' }, terrain: Array(S).fill('w'.repeat(S)), levels: Array(S).fill('0'.repeat(S)) };
+  const plants = [{ name: 'Check blade', shape: 'blade', weight: 1, height: [BLADE, BLADE], width: 0.03, lean: 0.25, bend: 0.4, color: '#145214', tip: '#145214' }];
+  bundle.files['terrains/wind_check.json'] = { ...bundle.files['terrains/tall_grass.json'], id: 'wind_check', name: 'Wind check', color: '#ecd9a1', color2: '#ecd9a1', pattern: 'sand', rigidity: 0, growth: { meadow: { plants, density: 2, patchy: 0, clump: 0, clumping: 0 } } };
+  bundle.files['settings/world.json'].wind = wind;
+};
 const rewrite = (path, body) => {
   if (path !== 'content/bundle.json') return body;
   const bundle = JSON.parse(body.toString('utf8'));
+  if (windy) windField(bundle);
   bundle.files['maps/grass_check.json'] = field('grass_check', 'tall_grass');
   bundle.files['maps/grass_plain.json'] = field('grass_plain', 'tall_plain');
   bundle.files['props/grass_check.json'] = { id: 'grass_check', name: 'Check grass', category: 'grass', footprint: [1, 1], height: 0.8, parts: [], model: 'models/grass_check.glb', toon: true };
@@ -173,6 +192,130 @@ const look = async (view, name) => {
   console.log(`  ${name} (${view}): ${out.copies} copies, ${out.vertices} vertices, ${out.fps} fps; by level ${out.levels.join(' ')}`);
   return out;
 };
+
+// --wind: from a picture of the view's middle (`rect`, clear of its edges), a cell's pixels: how
+// far apart the editor's grid lines are (the dips of the pale ground's brightness down its
+// columns, the gap they repeat at best), and each blade's outline (its green pixels, its thin
+// tip's faint ones too, side by side, as a box: its diagonal in pixels; those cut by the edge
+// left out). The ground, lit or shaded, is as yellow as it is pale (its green under its red)
+const blade = (img, i) => {
+  const [r, g, b] = [img.rgba[i], img.rgba[i + 1], img.rgba[i + 2]];
+  return g > r * 0.97 && b < g * 0.9;
+};
+const cellPixels = (img, [l, t, r, b]) => {
+  const cols = [];
+  for (let x = l; x < r; x++) {
+    let sum = 0;
+    let n = 0;
+    for (let y = t; y < b; y += 2) {
+      const i = (y * img.width + x) * 4;
+      if (blade(img, i)) continue;
+      sum += img.rgba[i] + img.rgba[i + 1] + img.rgba[i + 2];
+      n++;
+    }
+    cols.push(n ? sum / n : 0);
+  }
+  const mean = cols.reduce((a, v) => a + v, 0) / cols.length;
+  let best = [0, -Infinity];
+  for (let lag = 60; lag < cols.length / 2; lag++) {
+    let c = 0;
+    for (let x = 0; x + lag < cols.length; x++) c += (cols[x] - mean) * (cols[x + lag] - mean);
+    c /= cols.length - lag;
+    if (c > best[1]) best = [lag, c];
+  }
+  return best[0];
+};
+const outlines = (img, [l, t, r, b]) => {
+  const w = r - l;
+  const h = b - t;
+  const on = new Uint8Array(w * h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) on[y * w + x] = blade(img, ((t + y) * img.width + l + x) * 4) ? 1 : 0;
+  const out = [];
+  for (let k = 0; k < w * h; k++) {
+    if (on[k] !== 1) continue;
+    let [x0, y0, x1, y1, n, cut] = [w, h, 0, 0, 0, false];
+    const stack = [k];
+    on[k] = 2;
+    while (stack.length) {
+      const p = stack.pop();
+      const [x, y] = [p % w, Math.floor(p / w)];
+      [x0, y0, x1, y1, n] = [Math.min(x0, x), Math.min(y0, y), Math.max(x1, x), Math.max(y1, y), n + 1];
+      if (x === 0 || y === 0 || x === w - 1 || y === h - 1) cut = true;
+      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, -1], [1, -1], [-1, 1]]) {
+        const [nx, ny] = [x + dx, y + dy];
+        if (nx >= 0 && ny >= 0 && nx < w && ny < h && on[ny * w + nx] === 1) {
+          on[ny * w + nx] = 2;
+          stack.push(ny * w + nx);
+        }
+      }
+    }
+    if (!cut && n >= 60) out.push(Math.hypot(x1 - x0 + 1, y1 - y0 + 1));
+  }
+  return out;
+};
+const share = (all, q) => {
+  const s = [...all].sort((a, b) => a - b);
+  return s.length ? s[Math.min(s.length - 1, Math.floor(q * s.length))] : 0;
+};
+const windCheck = async () => {
+  await browser.viewport(1400, 900);
+  if (webgl) await browser.send('Page.addScriptToEvaluateOnNewDocument', { source: "Object.defineProperty(Navigator.prototype, 'gpu', { get: () => undefined, configurable: true });" });
+  const seen = {};
+  for (const [name, w] of [['calm', { direction: 90, strength: 0, gusts: 0 }], ['gale', { direction: 90, strength: 1, gusts: 1 }]]) {
+    wind = w;
+    await browser.goto(url);
+    await browser.waitFor('document.body.dataset.state === "menu"', { timeout: webgl ? 240000 : 90000, what: 'the menu' });
+    await cmd('map:grass_wind');
+    await browser.waitFor('document.body.dataset.state === "maps" && document.body.dataset.map === "grass_wind"', { timeout: 60000, what: 'the wind map' });
+    await sleep(1500);
+    if ((await data('layout')).includes('assets=bottom')) await press('uiAssets');
+    await cmd('view:32,32,24,0,50');
+    await browser.waitFor('Number(document.body.dataset.blades ?? 0) > 0', { timeout: 60000, what: 'blades drawn' });
+    if (name === 'calm') check(webgl ? 'culled on the CPU (WebGL 2)' : 'culled on the GPU (WebGPU)', (await data('bladesgpu')) === (webgl ? '0' : '1'), await data('bladesgpu'));
+    // from straight above, as close as the editor comes
+    await cmd('view:32.5,32.5,5,0,89');
+    await sleep(3500);
+    const [l, t, r, b] = (await data('viewrect')).split(',').map(Number);
+    const rect = [Math.round(l + 30), Math.round(t + 30), Math.round(r - 30), Math.round(b - 30)];
+    const lengths = [];
+    const cells = [];
+    // a few moments apart: the gusts come and go
+    for (let k = 0; k < 4; k++) {
+      const img = await browser.pixels(join(shots, `grass-wind-${webgl ? 'webgl-' : ''}${name}-${k}.png`));
+      lengths.push(...outlines(img, rect));
+      cells.push(cellPixels(img, rect));
+      await sleep(700);
+    }
+    seen[name] = { lengths, cell: share(cells, 0.5) };
+  }
+  // a blade's length in pixels: a cell's (the grid's, as the calm field has it), its tip a
+  // tenth nearer the eye (it stands up to BLADE of the 5 cells the eye is off), and its width
+  const cell = seen.calm.cell;
+  const most = BLADE * cell * 5 / (5 - BLADE) + 0.03 * cell;
+  const [calm, gale] = [share(seen.calm.lengths, 0.95), share(seen.gale.lengths, 0.95)];
+  console.log(`  a cell ${cell} px (${seen.gale.cell} in the gale); a blade at most ${most.toFixed(0)} px long; outlines (95%): calm ${calm.toFixed(0)} px of ${seen.calm.lengths.length}, gale ${gale.toFixed(0)} px of ${seen.gale.lengths.length} (longest ${Math.max(...seen.gale.lengths).toFixed(0)})`);
+  check('the grid measured (a cell 150 to 400 px from 5 cells off)', cell >= 150 && cell <= 400 && Math.abs(seen.gale.cell - cell) <= 3, `${cell} and ${seen.gale.cell} px`);
+  check('  blades seen, calm and in the gale', seen.calm.lengths.length >= 20 && seen.gale.lengths.length >= 20, `${seen.calm.lengths.length} and ${seen.gale.lengths.length}`);
+  check('  the gale lays them over (longer from above than calm)', gale > calm * 1.3, `${gale.toFixed(0)} px against ${calm.toFixed(0)}`);
+  // (before blades kept their length, the gale's were 198 px here, the longest 223: a stretched
+  // blade's tip sank under the ground, so less of it showed than it had grown)
+  const longest = Math.max(...seen.gale.lengths);
+  check('  never longer than they are, however hard the wind', gale <= most && longest <= most * 1.05, `95% within ${gale.toFixed(0)} px, the longest ${longest.toFixed(0)}, a blade ${most.toFixed(0)} px long`);
+  check('no error in the page', browser.errors.length === 0, browser.errors.slice(0, 3).join(' | '));
+};
+
+if (windy) {
+  try {
+    await windCheck();
+  } catch (e) {
+    check('ran to its end', false, e.message);
+  } finally {
+    await browser.close();
+    server.close();
+  }
+  console.log(failed ? `${failed} failed` : 'all good');
+  process.exit(failed ? 1 : 0);
+}
 
 try {
   await browser.viewport(1400, 900);
