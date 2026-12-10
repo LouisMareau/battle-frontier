@@ -129,6 +129,17 @@ pub const DEPTH_BANDS: [f32; 4] = [0.8, 2.2, 4.5, 7.0];
 pub const BAND_SOFT: f32 = 0.35;
 pub const BANDED: f32 = 0.7;
 
+/// How many of the inland water's ripple strokes lie in a cell, across the way they go: the
+/// shader's `STROKES`.
+pub const STROKES: f32 = 1.25;
+
+/// How long (seconds) the swash takes to come up a beach and go back, inland water's (and with
+/// it the inland shore's foam lines) and the sea's, and how far (cells) the water draws back
+/// below its line between waves: the shader's `SWASH_INLAND`, `SWASH_SEA` and `BACKWASH`.
+pub const SWASH_INLAND: f32 = 5.0;
+pub const SWASH_SEA: f32 = 5.0;
+pub const BACKWASH: f32 = 0.4;
+
 fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
     let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
@@ -798,6 +809,169 @@ mod tests {
         let (r, texels) = shore_window(&old, &changed, w, h, &kinds, [0, 30, w, 70]).expect("a change");
         assert_eq!(r, [0, 0, w, h]);
         assert_eq!(texels[5 * w + 30][3], 3.0, "a floor far from the change is under the new sea");
+    }
+
+    // the shader's noise, as it has it (`hash2`, `noise`, `fbm`, `shore_wobble`)
+    fn fract(x: f32) -> f32 {
+        x - x.floor()
+    }
+
+    fn hash2(p: [f32; 2]) -> f32 {
+        let q = [fract(p[0] * 0.1031), fract(p[1] * 0.1030)];
+        let d = q[0] * (q[1] + 33.33) + q[1] * (q[0] + 33.33);
+        let r = [q[0] + d, q[1] + d];
+        fract((r[0] + r[1]) * r[0])
+    }
+
+    fn noise(p: [f32; 2]) -> f32 {
+        let i = [p[0].floor(), p[1].floor()];
+        let f = [p[0] - i[0], p[1] - i[1]];
+        let u = f.map(|f| f * f * (3.0 - 2.0 * f));
+        let a = hash2(i);
+        let b = hash2([i[0] + 1.0, i[1]]);
+        let c = hash2([i[0], i[1] + 1.0]);
+        let d = hash2([i[0] + 1.0, i[1] + 1.0]);
+        let mix = |x: f32, y: f32, t: f32| x + (y - x) * t;
+        mix(mix(a, b, u[0]), mix(c, d, u[0]), u[1])
+    }
+
+    fn fbm(p: [f32; 2]) -> f32 {
+        let at = |k: f32, o: f32| noise([p[0] * k + o, p[1] * k + o]);
+        (at(1.0, 0.0) * 0.5 + at(2.03, 17.1) * 0.25 + at(4.1, 31.7) * 0.125) / 0.875
+    }
+
+    fn shore_wobble(pg: [f32; 2]) -> f32 {
+        (noise([pg[0] * 1.7, pg[1] * 1.7]) - 0.5) * 0.36 + (noise([pg[0] * 4.3 + 9.1, pg[1] * 4.3 + 9.1]) - 0.5) * 0.12
+    }
+
+    /// The shader's `shore_at` (its distance and its way to the land) over `texels` (no ring of
+    /// cells round them: a cell's centre is at its corner plus a half).
+    fn shore_at(texels: &[[f32; 4]], w: usize, h: usize, p: [f32; 2]) -> (f32, [f32; 2]) {
+        let q = [p[0] - 0.5, p[1] - 0.5];
+        let b = [q[0].floor(), q[1].floor()];
+        let f = [q[0] - b[0], q[1] - b[1]];
+        let t = |dx: f32, dz: f32| texels[((b[1] + dz).clamp(0.0, h as f32 - 1.0) as usize) * w + (b[0] + dx).clamp(0.0, w as f32 - 1.0) as usize];
+        let v: Vec<f32> = (0..3).map(|k| {
+            let row0 = t(0.0, 0.0)[k] + (t(1.0, 0.0)[k] - t(0.0, 0.0)[k]) * f[0];
+            let row1 = t(0.0, 1.0)[k] + (t(1.0, 1.0)[k] - t(0.0, 1.0)[k]) * f[0];
+            row0 + (row1 - row0) * f[1]
+        }).collect();
+        let len = (v[1] * v[1] + v[2] * v[2]).sqrt();
+        (v[0], if len > 0.05 { [v[1] / len, v[2] / len] } else { [0.0, 0.0] })
+    }
+
+    /// The inland ripples' phases at `p` of the map (its origin `o` in the world's grid), the
+    /// wind blowing `way`, time left out: the shader `water`'s (the wind's set, the shore's set),
+    /// and the one it had before, along a way turning from the wind's to the shore's.
+    fn ripple_phases(texels: &[[f32; 4]], w: usize, h: usize, o: [f32; 2], way: [f32; 2], p: [f32; 2]) -> [f32; 3] {
+        let pg = [p[0] + o[0], p[1] + o[1]];
+        let (sd, land_way) = shore_at(texels, w, h, p);
+        let wob = shore_wobble(pg);
+        let depth = -(sd + wob).min(0.0);
+        let near = 1.0 - smoothstep(3.0, 5.0, depth);
+        let (u, v) = (pg[0] * way[0] + pg[1] * way[1], -pg[0] * way[1] + pg[1] * way[0]);
+        let ph = u * STROKES + fbm([u * 0.3, v * 0.5]) * 1.6;
+        let shore_d = depth + wob;
+        let ph_shore = -shore_d * STROKES + fbm([pg[0] * 0.35 + 5.3, pg[1] * 0.35 + 5.3]) * 1.2;
+        // before: the way itself turned
+        let to_land = if land_way[0] * land_way[0] + land_way[1] * land_way[1] > 0.5 { land_way } else { way };
+        let flip = if to_land[0] * way[0] + to_land[1] * way[1] < 0.0 { -1.0 } else { 1.0 };
+        let g = [way[0] + (to_land[0] * flip - way[0]) * near + 0.0001, way[1] + (to_land[1] * flip - way[1]) * near];
+        let len = (g[0] * g[0] + g[1] * g[1]).sqrt();
+        let go = [g[0] / len, g[1] / len];
+        let (u, v) = (pg[0] * go[0] + pg[1] * go[1], -pg[0] * go[1] + pg[1] * go[0]);
+        let old = u * STROKES + fbm([u * 0.3, v * 0.5]) * 1.6;
+        [ph, ph_shore, old]
+    }
+
+    /// The inland ripples near a shore that turns (round an island, into a bay) keep their
+    /// strokes' spacing, about `STROKES` to a cell, however far from the world's middle the map
+    /// lies: each set's phase rises by between half and twice that a cell for nearly every point
+    /// 1.6 to 5 cells out on the water, the same at the world's middle as 1000 cells off. The
+    /// phase the shader had before (along a way that turned) packed the strokes far out.
+    #[test]
+    fn the_ripples_keep_their_spacing_by_a_turning_shore_anywhere_in_the_world() {
+        let (w, h) = (48, 40);
+        // an island (a disc) and a headland in an L, in a lake
+        let land = |x: usize, z: usize| {
+            let (dx, dz) = (x as f32 - 14.0, z as f32 - 20.0);
+            dx * dx + dz * dz <= 25.0 || ((30..38).contains(&x) && (8..12).contains(&z)) || ((30..34).contains(&x) && (8..22).contains(&z))
+        };
+        let terrain: Vec<u8> = (0..w * h).map(|i| if land(i % w, i / w) { 0 } else { 1 }).collect();
+        let texels = shore_texels(&cells_of(&terrain, &vec![0; w * h]), w, h, &[0, 1]);
+        let way = [(150f32).to_radians().cos(), (150f32).to_radians().sin()];
+        let spread = |o: [f32; 2], set: usize| {
+            let mut rates = vec![];
+            let e = 0.02;
+            for zi in 0..((h - 4) * 3) {
+                for xi in 0..((w - 4) * 3) {
+                    let p = [2.0 + xi as f32 / 3.0 + 0.13, 2.0 + zi as f32 / 3.0 + 0.07];
+                    let (sd, _) = shore_at(&texels, w, h, p);
+                    if !(-5.0..=-1.6).contains(&sd) {
+                        continue;
+                    }
+                    let at = |dx: f32, dz: f32| ripple_phases(&texels, w, h, o, way, [p[0] + dx, p[1] + dz])[set];
+                    let g = [(at(e, 0.0) - at(-e, 0.0)) / (2.0 * e), (at(0.0, e) - at(0.0, -e)) / (2.0 * e)];
+                    rates.push((g[0] * g[0] + g[1] * g[1]).sqrt() / STROKES);
+                }
+            }
+            rates.sort_by(f32::total_cmp);
+            let q = |f: f32| rates[((rates.len() - 1) as f32 * f) as usize];
+            assert!(rates.len() > 500, "{} points by the shore", rates.len());
+            [q(0.03), q(0.5), q(0.97)]
+        };
+        for set in [0, 1] {
+            let here = spread([0.0, 0.0], set);
+            let far = spread([1000.0, 1000.0], set);
+            for [low, mid, high] in [here, far] {
+                assert!(low >= 0.5 && high <= 2.0, "set {set}: the strokes' spacing between half and twice: {here:?} at the middle, {far:?} far out");
+                assert!((0.75..=1.35).contains(&mid), "set {set}: about STROKES a cell: {here:?}, {far:?}");
+            }
+            assert!((here[1] - far[1]).abs() < 0.1, "set {set}: the same anywhere: {here:?}, {far:?}");
+        }
+        let far = spread([1000.0, 1000.0], 2);
+        assert!(far[2] > 4.0, "the old phase packed the strokes far out: {far:?}");
+    }
+
+    /// The shader's swash: how far up a beach inland water goes (`onshore`: how hard the wind
+    /// pushes onto it, 0 to 1), and its edge at `cycle` of its come-and-go (`swash_up`,
+    /// `swash_front`).
+    fn swash_reach_inland(onshore: f32) -> f32 {
+        0.38 + (1.2 * onshore).min(0.5)
+    }
+
+    fn swash_front(reach: f32, cycle: f32) -> f32 {
+        let up = smoothstep(0.0, 0.3, cycle) * (1.0 - smoothstep(0.3, 1.0, cycle));
+        let back = smoothstep(0.45, 0.75, cycle) * (1.0 - smoothstep(0.8, 1.0, cycle));
+        reach * up + (-BACKWASH - reach * up) * back
+    }
+
+    /// The water at the shore comes and goes slowly (no faster than every 4 s: the inland
+    /// foam lines run on the swash's time, not the wind's quick laps), goes some way up every
+    /// inland beach and further where the default breeze (0.2) pushes onto it, and draws back
+    /// below its line, a quarter of a cell or more, before the next wave: smooth all the way
+    /// round, from one wave to the next.
+    #[test]
+    fn the_swash_goes_up_the_beach_and_draws_back_below_the_line_slowly() {
+        for period in [SWASH_INLAND, SWASH_SEA] {
+            assert!((4.0..=6.0).contains(&period), "a wave every 4 to 6 s: {period}");
+        }
+        assert!(swash_reach_inland(0.0) >= 0.35, "up every beach: {}", swash_reach_inland(0.0));
+        assert!(swash_reach_inland(0.2) >= 0.6, "further where the breeze pushes: {}", swash_reach_inland(0.2));
+        assert!(swash_reach_inland(1.0) <= 1.0, "within the cells that know their water: {}", swash_reach_inland(1.0));
+        for reach in [swash_reach_inland(0.0), swash_reach_inland(0.2), 1.3] {
+            let n = 1000;
+            let fronts: Vec<f32> = (0..=n).map(|k| swash_front(reach, k as f32 / n as f32)).collect();
+            let top = fronts.iter().copied().fold(f32::MIN, f32::max);
+            let low = fronts.iter().copied().fold(f32::MAX, f32::min);
+            assert!(top >= reach * 0.8, "up to its reach: {top} of {reach}");
+            assert!(low <= -0.25, "drawn back below the line: {low}");
+            let back = fronts.iter().filter(|&&f| f <= -0.2).count() as f32 / n as f32;
+            assert!(back >= 0.1, "drawn back a while: {back} of the cycle");
+            assert!(fronts[0].abs() < 1e-6 && fronts[n].abs() < 1e-6, "from one wave to the next with no jump");
+            let jump = fronts.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
+            assert!(jump < 0.01, "smooth all the way round: {jump}");
+        }
     }
 
     #[test]

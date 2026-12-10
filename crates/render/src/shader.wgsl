@@ -49,7 +49,7 @@ struct Globals {
     retro_b: vec4<f32>,
     // the wind: xy the way it blows on the ground (x, z), z how strong (0 to 1), w how gusty;
     // b: xy how far its gusts have gone (cells), z the sway's phase, w the flutter's
-    // (radians); c: x the ripples' phase, y the laps' (turns). Its clocks are added up frame
+    // (radians); c: x the ripples' phase (turns). Its clocks are added up frame
     // by frame (a change of the wind turns them, never jumps them).
     wind: vec4<f32>,
     wind_b: vec4<f32>,
@@ -1196,40 +1196,49 @@ fn water(kind: i32, t: i32, pg: vec2<f32>, d: f32, land_way: vec2<f32>, deep: f3
         foam = foam + smoothstep(0.22 + 0.25 * strong * wash, 0.0, depth) * (0.6 + 0.4 * wash);
     } else {
         // the ripples: long soft strokes (some 3 cells long), across the way they go, with the
-        // wind out on the water and, within a few cells of the shore, turned to run along it
+        // wind out on the water and, within a few cells of the shore, running along it and
+        // landing on it: two sets, the one fading into the other. Each set's phase is a field
+        // whose slope never hangs on where in the world it is (the wind's a plane, its way the
+        // same everywhere; the shore's the distance to it, unwobbled), so the strokes keep their
+        // spacing however far from the world's middle the map lies (a phase along a way that
+        // turns packs them the tighter the further out)
         let near = 1.0 - smoothstep(3.0, 5.0, depth);
-        let to_land = select(way, land_way, dot(land_way, land_way) > 0.5);
-        let go = normalize(mix(way, to_land * select(1.0, -1.0, dot(to_land, way) < 0.0), near) + vec2<f32>(0.0001, 0.0));
+        let go = normalize(way + vec2<f32>(0.0001, 0.0));
         let across = vec2<f32>(-go.y, go.x);
         let u = dot(pg, go);
         let v = dot(pg, across);
+        let shore_d = depth + shore_wobble(pg);
         // the ripples and the glints a cell off the shore, at least: there the shore's own
         // waves and foam have it
         let off = smoothstep(1.0, 1.6, depth);
         let ph = u * STROKES - g.wind_c.x + fbm(vec2<f32>(u * 0.3, v * 0.5)) * 1.6;
+        let ph_shore = -shore_d * STROKES - g.wind_c.x + fbm(pg * 0.35 + 5.3) * 1.2;
         let wave = 0.5 + 0.5 * sin(ph * TAU);
-        let lines = smoothstep(0.8, 0.93, wave);
-        let broken = smoothstep(0.35, 0.6, noise(vec2<f32>(u * 0.9 - time * 0.4, v * 0.35)));
+        let wave_shore = 0.5 + 0.5 * sin(ph_shore * TAU);
+        let lines = mix(smoothstep(0.8, 0.93, wave), smoothstep(0.8, 0.93, wave_shore), near);
+        let broken = mix(smoothstep(0.35, 0.6, noise(vec2<f32>(u * 0.9 - time * 0.4, v * 0.35))), smoothstep(0.35, 0.6, noise(vec2<f32>(-shore_d * 0.9 - time * 0.4, 0.0) + pg * 0.35)), near);
         // faint in the calm, bold in the wind
         let bold = (0.25 + 0.75 * s) * gust_at(pg) * off;
         let ripples = lines * broken * bold * 0.5;
         col = mix(col, c2 * STROKE_LIGHT, ripples);
         // a dab of light along each stroke's middle
-        let dab = smoothstep(0.97, 0.995, wave) * broken * bold * DAB;
+        let dab = mix(smoothstep(0.97, 0.995, wave), smoothstep(0.97, 0.995, wave_shore), near) * broken * bold * DAB;
         col = mix(col, vec3<f32>(1.0), dab);
-        slope = go * cos(ph * TAU) * 0.12 * (0.15 + 0.85 * s) * off;
+        slope = mix(go * cos(ph * TAU), land * cos(ph_shore * TAU), near) * 0.12 * (0.15 + 0.85 * s) * off;
         let w = noise(pg * 1.2 + vec2<f32>(time * 0.25, time * 0.1)) + noise(pg * 2.1 - vec2<f32>(time * 0.15, time * 0.3));
         let glints = smoothstep(1.3, 1.4, w) * 0.4 * (1.0 - 0.6 * s) * off;
         col = mix(col, c2, glints);
         marks = 1.0 - (1.0 - ripples) * (1.0 - dab) * (1.0 - glints);
         // the shore's lines: one along its edge, and one broken (some 40% of it gone) further
-        // out, both coming and going with the small waves the wind pushes onto it
+        // out, both coming and going slowly with the swash (`swash_cycle`, the same time as up
+        // the beach), the gaps' noise on the world's grid (no way along the shore to shear it)
+        // and drifting slowly
         let on = onshore(land);
-        let pulse = 0.5 + 0.5 * sin(g.wind_c.y * TAU);
-        foam = foam + smoothstep(0.12 + 0.06 * on * pulse, 0.0, depth) * (0.6 + 0.4 * on);
-        let out_at = 0.6 + 0.12 * sin(g.wind_c.y * TAU);
-        let along = dot(pg, vec2<f32>(-land.y, land.x));
-        let gaps = smoothstep(0.38, 0.42, noise(vec2<f32>(along * 1.4 + time * 0.1, depth * 0.5)));
+        let cycle = swash_cycle(pg, SWASH_INLAND);
+        let up = swash_up(cycle);
+        foam = foam + smoothstep(0.1 + 0.1 * (0.4 + on) * up, 0.0, depth) * (0.6 + 0.4 * on);
+        let out_at = 0.6 + 0.12 * sin(cycle * TAU);
+        let gaps = smoothstep(0.38, 0.42, noise(pg * 1.1 + vec2<f32>(time * 0.05, 0.0)));
         foam = foam + smoothstep(0.07, 0.025, abs(depth - out_at)) * gaps * (0.6 + 0.4 * on);
     }
     // foam with a cut-paper edge: flat, no gradient
@@ -1242,27 +1251,60 @@ fn water(kind: i32, t: i32, pg: vec2<f32>, d: f32, land_way: vec2<f32>, deep: f3
     return out;
 }
 
+// how long the swash takes to come and go (seconds), and with it the inland shore's foam:
+// inland water, the sea
+const SWASH_INLAND: f32 = 5.0;
+const SWASH_SEA: f32 = 5.0;
+// how far (cells) the water draws back down a beach, below its line, before it comes in again
+const BACKWASH: f32 = 0.4;
+
+// where in its come-and-go the swash is at `pg` (0 to 1): each stretch of the shore in its own
+// time, by smooth noise only, so neighbours move together
+fn swash_cycle(pg: vec2<f32>, period: f32) -> f32 {
+    return fract(g.world.w / period + noise(pg * 0.16) * 0.8 + noise(pg * 0.05 + 3.3) * 0.4);
+}
+
+// up quickly, back slowly: smooth through its turn and from one wave to the next
+fn swash_up(cycle: f32) -> f32 {
+    return smoothstep(0.0, 0.3, cycle) * (1.0 - smoothstep(0.3, 1.0, cycle));
+}
+
+// how far up a beach the swash goes (cells): the sea's waves; inland, some way up every beach
+// and further where the wind pushes onto it
+fn swash_reach(kind: i32, land: vec2<f32>) -> f32 {
+    if (kind == 2) {
+        return 0.45 + 0.7 * swell(land);
+    }
+    return 0.38 + min(1.2 * onshore(land), 0.5);
+}
+
+// the swash's edge (cells up the beach from the water's line): up to `reach`, then drawn back
+// below the line (by `BACKWASH`) before the next wave, smooth all the way round
+fn swash_front(reach: f32, cycle: f32) -> f32 {
+    let back = smoothstep(0.45, 0.75, cycle) * (1.0 - smoothstep(0.8, 1.0, cycle));
+    return mix(reach * swash_up(cycle), -BACKWASH, back);
+}
+
+// how far below its line the water's edge is now, drawn back down a beach (cells, 0 or less)
+fn swash_edge(kind: i32, pg: vec2<f32>, land: vec2<f32>) -> f32 {
+    let cycle = swash_cycle(pg, select(SWASH_INLAND, SWASH_SEA, kind == 2));
+    return min(swash_front(swash_reach(kind, land), cycle), 0.0);
+}
+
 // the water washing up a beach and back: `sand` the beach's colour, `d` how far up it the
 // point is (cells), the land that way, the water's kind and terrain. Up quickly, back slowly,
 // each stretch of the beach in its own time, as far as the waves (the sea's) or the wind
 // pushing onto the shore (inland water) say; the sand it reached darker, wet, and foam along
-// its edge.
+// its edge. Below the water's line (`d` negative: the water drawn back, `swash_edge`) the
+// sand it left, wet.
 fn swash(sand: vec3<f32>, kind: i32, wt: i32, pg: vec2<f32>, d: f32, land: vec2<f32>) -> Ground {
     let time = g.world.w;
-    // (its time never changes from place to place but by smooth noise: only how far it goes)
-    var reach = 0.12 + 0.5 * onshore(land);
-    var period = 3.2;
-    if (kind == 2) {
-        reach = 0.45 + 0.7 * swell(land);
-        period = 5.0;
-    }
-    let cycle = fract(time / period + noise(pg * 0.16) * 0.8 + noise(pg * 0.05 + 3.3) * 0.4);
-    // up quickly, back slowly: smooth through its turn and from one wave to the next
-    let up = smoothstep(0.0, 0.3, cycle) * (1.0 - smoothstep(0.3, 1.0, cycle));
-    let front = reach * up + (noise(pg * 3.7 + vec2<f32>(time * 0.2, 0.0)) - 0.5) * 0.07;
+    let reach = swash_reach(kind, land);
+    let cycle = swash_cycle(pg, select(SWASH_INLAND, SWASH_SEA, kind == 2));
+    let front = swash_front(reach, cycle) + (noise(pg * 3.7 + vec2<f32>(time * 0.2, 0.0)) - 0.5) * 0.07;
     // the sand the water reaches, wet: darker the nearer the water, fading softly past the
-    // furthest it goes (where it is just now doesn't move it)
-    let wet = (1.0 - smoothstep(reach * 0.3, reach + 0.12, d)) * 0.2;
+    // furthest it goes (where it is just now doesn't move it), darkest as a wave washes it
+    let wet = (1.0 - smoothstep(reach * 0.5, reach + 0.15, d)) * (0.24 + 0.08 * swash_up(cycle));
     // the water's sheet, thinning to its edge
     let sheet = 1.0 - smoothstep(front - 0.12, front + 0.02, d);
     let thin = 1.0 - smoothstep(front - 0.3, front, d);
@@ -1833,7 +1875,9 @@ fn ground_color(own_cell: vec2<i32>, own: vec2<i32>, p: vec2<f32>, pg: vec2<f32>
         }
     }
     // next to ground on level 0, a cell under the sea is water on its level (the sea's surface)
+    var deeper = false;
     if (own.y == 0 && (c0.y < 0 || c1.y < 0 || c2.y < 0 || c3.y < 0)) {
+        deeper = true;
         let cs = array<vec2<i32>, 4>(c0, c1, c2, c3);
         let at = array<vec2<i32>, 4>(b, b + vec2<i32>(1, 0), b + vec2<i32>(0, 1), b + vec2<i32>(1, 1));
         dry = false;
@@ -1855,16 +1899,26 @@ fn ground_color(own_cell: vec2<i32>, own: vec2<i32>, p: vec2<f32>, pg: vec2<f32>
     }
     if (wet) {
         // out on the water, or where it meets the land: the water's edge runs along the
-        // shore's field, wavering; up a beach, the swash
+        // shore's field, wavering; up a beach, the swash, and the water drawn back down it
+        // between waves (`swash_edge`; only where the land shares the water's level: down a
+        // cliff to deeper water there's no beach under it)
         let sh = shore_at(p);
         let d = sh.d + shore_wobble(pg);
-        if (!dry || d < 0.0) {
-            out = water(water_kind_of(wt), wt, pg, min(d, 0.0), sh.land, deep, smoothstep(0.0, 1.0, sh.abyss));
+        let kind = water_kind_of(wt);
+        var edge = 0.0;
+        var v: Vote;
+        if (dry && d > -BACKWASH - 0.1) {
+            v = vote(ts, f, pg, true);
+            if (is_beach(v.bt) && !deeper) {
+                edge = swash_edge(kind, pg, sh.land);
+            }
+        }
+        if (!dry || d < edge) {
+            out = water(kind, wt, pg, min(d - edge, 0.0), sh.land, deep, smoothstep(0.0, 1.0, sh.abyss));
         } else {
-            let v = vote(ts, f, pg, true);
             out = shaded(out, voted_shade(v, pg));
             if (is_beach(v.bt)) {
-                out = swash(out.col, water_kind_of(wt), wt, pg, d, sh.land);
+                out = swash(out.col, kind, wt, pg, d, sh.land);
             }
         }
     } else if (ts[0] == ts[1] && ts[1] == ts[2] && ts[2] == ts[3]) {

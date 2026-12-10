@@ -1669,6 +1669,8 @@ pub fn ground_region_surfaced(map: &WorldMap, content: &Content, level_height: f
         if !voids.is_empty() {
             e.round = [false; 4];
         }
+        // the rim its faces come down from: its top's, or the water's surface in its place
+        let mut rim = e;
         if over.is_some_and(|s| own == Some(s)) {
             // at its water's surface: the surface in its top's place, flat over the water
             // round it and on past the map's edge, bevelled as the top would be down to lower
@@ -1679,6 +1681,11 @@ pub fn ground_region_surfaced(map: &WorldMap, content: &Content, level_height: f
                 we.round[k] &= e.round[k];
             }
             cell_top(&mut sheet, fx, fz, y, &we);
+            // its faces down to deeper water come down from the surface's edge, flat there (no
+            // slit open into the cell under it), and its corners are rounded only where the
+            // surface is
+            e.round = we.round;
+            rim = we;
         } else {
             cell_top(&mut tops, fx, fz, y, &e);
             // on the water's level, bevelled down to it (the sea's shore): the surface over the
@@ -1746,7 +1753,7 @@ pub fn ground_region_surfaced(map: &WorldMap, content: &Content, level_height: f
                 .iter()
                 .map(|&t| {
                     let (px, pz) = (ax + (bx - ax) * t, az + (bz - az) * t);
-                    (px, pz, y + e.height(px - fx, pz - fz), surface(x + dx, z + dz, px, pz))
+                    (px, pz, y + rim.height(px - fx, pz - fz), surface(x + dx, z + dz, px, pz))
                 })
                 .collect();
             let out = Vec3::new(dx as f32, 0.0, dz as f32);
@@ -3073,6 +3080,71 @@ mod water_tests {
         assert!(!at_edge.is_empty() && at_edge.iter().all(|&y| (y - (3.0 * LH - CHAMFER)).abs() < 1e-4), "{at_edge:?}");
         let cliff = g.cliffs.vertices.iter().filter(|v| (v.pos[0] - 6.0).abs() < 1e-4 && v.pos[2] > 1.5 && v.pos[2] < 5.5).map(|v| v.pos[1]).fold(f32::MIN, f32::max);
         assert!((cliff - (3.0 * LH - CHAMFER)).abs() < 1e-4, "{cliff}");
+    }
+
+    /// A lake at 0 going down a stair of cells to the east (-1 to -4), as a map-maker paints
+    /// shallows: its cells at their surface stepping out unevenly, row by row.
+    fn stair() -> (WorldMap, Content) {
+        let c = content();
+        let mut map = WorldMap::new("stair", "Stair", 12, 10, "grass");
+        paint(&mut map, (1..9).flat_map(|z| (1..11).map(move |x| (x, z))), 0);
+        for z in 1..9 {
+            let edge = 3 + (z / 2) % 3;
+            for x in edge..11 {
+                map.set_level(x, z, (-1 - ((x - edge) / 2).min(3)) as Level);
+            }
+        }
+        (map, c)
+    }
+
+    #[test]
+    fn a_cell_at_its_surface_closes_down_to_deeper_water_with_no_slit_under_it() {
+        let (map, c) = stair();
+        let g = grown(&map, &c);
+        let s = map.water_surfaces(&c);
+        let mut sides = 0;
+        for z in 0..10 {
+            for x in 0..12 {
+                let i = map.index(x, z).unwrap();
+                if map.level[i] != 0 || s[i] != Some(0) {
+                    continue;
+                }
+                for (dx, dz) in SIDES {
+                    if map.level_at(x + dx, z + dz).is_none_or(|l| l >= 0) {
+                        continue;
+                    }
+                    sides += 1;
+                    // the face down along that side: its top at the surface all along it, its
+                    // ends too (a corner the ground's top would round, the surface doesn't)
+                    let along = |v: &Vertex| {
+                        let [px, _, pz] = v.pos;
+                        if dx != 0 {
+                            (px - (x + dx.max(0)) as f32).abs() < 1e-4 && (z as f32 - 1e-4..=z as f32 + 1.0 + 1e-4).contains(&pz)
+                        } else {
+                            (pz - (z + dz.max(0)) as f32).abs() < 1e-4 && (x as f32 - 1e-4..=x as f32 + 1.0 + 1e-4).contains(&px)
+                        }
+                    };
+                    let tops: Vec<f32> = g.cliffs.vertices.iter().filter(|v| along(v) && v.pos[1].abs() < 1e-4).map(|v| if dx != 0 { v.pos[2] - z as f32 } else { v.pos[0] - x as f32 }).collect();
+                    for t in [0.0, CHAMFER, 0.5, 1.0 - CHAMFER, 1.0] {
+                        assert!(tops.iter().any(|&u| (u - t).abs() < 1e-4), "{x}, {z} down to {dx}, {dz}: its face's top at the surface at {t} ({tops:?})");
+                    }
+                    // and nothing of the face over the surface
+                    assert!(g.cliffs.vertices.iter().filter(|v| along(v)).all(|v| v.pos[1] <= 1e-4), "{x}, {z}");
+                }
+            }
+        }
+        assert!(sides >= 12, "{sides}");
+        // the surface whole over every cell under it, as ever
+        for z in 0..10 {
+            for x in 0..12 {
+                let i = map.index(x, z).unwrap();
+                if s[i].is_some_and(|sf| map.level[i] <= sf) {
+                    for (u, v) in [(0.01, 0.01), (0.99, 0.01), (0.01, 0.99), (0.99, 0.99), (0.5, 0.5)] {
+                        assert_eq!(over(&g.water, x as f32 + u, z as f32 + v), Some(0.0), "{x}, {z} at {u}, {v}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

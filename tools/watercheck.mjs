@@ -11,7 +11,10 @@
 // picks the floor cell it's over, never the water's surface, and the brush's mark shows on that
 // floor through the water; the water over its floor: no line where water right at its surface
 // meets deeper water, the floor bluer the deeper, the caustics moving on it, the Abyss dark
-// (water-floor-*.png). With --webgl, the page without WebGPU (WebGL 2; the menu waited for
+// (water-floor-*.png); the inland ripples round a lake's island as fine 180 cells from the
+// world's middle as near it (water-ripples-*.png); at a beach in the default breeze, the
+// shore's broken foam line going out and back slowly (never jittering), the water's edge drawn
+// back down the beach and coming up it, wetting the sand well up it (water-shore-swash-*.png). With --webgl, the page without WebGPU (WebGL 2; the menu waited for
 // longer). Screenshots to screenshots/water-*.png (the pick's water-pick-*.png,
 // water-webgl-pick-*.png). Exits 1 when something fails.
 //     node tools/watercheck.mjs [--webgl]
@@ -104,6 +107,23 @@ for (let z = 0; z < floorMap.height; z++) {
   floorMap.terrain.push(t);
   floorMap.levels.push(l);
 }
+// for the inland ripples by a turning shore: the same round lake (water at -2, a sand ring, an
+// island of sand in its middle) twice, near the world's middle (z 12) and 180 cells further
+// (z 192), grass round them
+const RIPPLE_LAKES = [12, 192];
+const rippleMap = { id: 'ripple_test', name: 'Ripple test', width: 30, height: 206, legend: { g: 'grass', s: 'sand', w: 'water' }, terrain: [], levels: [] };
+for (let z = 0; z < rippleMap.height; z++) {
+  let t = '';
+  let l = '';
+  for (let x = 0; x < rippleMap.width; x++) {
+    const r = Math.min(...RIPPLE_LAKES.map((cz) => Math.hypot(x + 0.5 - 15, z + 0.5 - cz)));
+    const wet = r >= 2.5 && r < 9;
+    t += wet ? 'w' : r < 10.5 ? 's' : 'g';
+    l += wet ? '#' : '0';
+  }
+  rippleMap.terrain.push(t);
+  rippleMap.levels.push(l);
+}
 // a level's height, as the world says
 let levelHeight = 1;
 const rewrite = (path, body) => {
@@ -114,6 +134,7 @@ const rewrite = (path, body) => {
   bundle.files['maps/cloud_flat.json'] = flatMap;
   bundle.files['maps/pick_test.json'] = pickMap;
   bundle.files['maps/floor_test.json'] = floorMap;
+  bundle.files['maps/ripple_test.json'] = rippleMap;
   bundle.files['props/leaf_sheet.json'] = leafSheet;
   const world = bundle.files['settings/world.json'];
   // a level of ground: half a floor (a character and room above it)
@@ -550,6 +571,126 @@ try {
       check('  the Abyss stays dark', light(abyss) < light(five) * 0.75 && light(abyss) < light(open8), `(${abyss}), light ${light(abyss).toFixed(1)}; the sea 8 down beside it ${light(open8).toFixed(1)}, 5 down ${light(five).toFixed(1)}`);
     }
   }
+
+  // 5c. the inland ripples by a turning shore keep their spacing anywhere in the world: the
+  // same lake (seen from straight above, the wind strong, no gusts) near the world's middle
+  // and 180 cells off has as many light/dark steps between neighbouring pixels over it, within
+  // a quarter (a stroke phase along a way that turned packed its strokes into hairlines far
+  // out: many times more)
+  await open({ direction: 90, strength: 0.7, gusts: 0 }, { cloud_shadow: 0 }, 'ripple_test');
+  const steps = (img, [x0, y0], [x1, y1]) => {
+    let n = 0;
+    let all = 0;
+    const lum = (x, y) => {
+      const i = (y * img.width + x) * 4;
+      return img.rgba[i] * 0.3 + img.rgba[i + 1] * 0.59 + img.rgba[i + 2] * 0.11;
+    };
+    for (let y = Math.round(Math.min(y0, y1)); y < Math.max(y0, y1) - 1; y++) {
+      for (let x = Math.round(Math.min(x0, x1)); x < Math.max(x0, x1) - 1; x++) {
+        const l = lum(x, y);
+        if (Math.abs(l - lum(x + 1, y)) > 8) n++;
+        if (Math.abs(l - lum(x, y + 1)) > 8) n++;
+        all += 2;
+      }
+    }
+    return n / all;
+  };
+  const rippleSteps = [];
+  for (const cz of RIPPLE_LAKES) {
+    await cmd(`view:15,${cz},34,0,89`);
+    await sleep(2500);
+    const [a, b] = [await screen(8, cz - 7), await screen(22, cz + 7)];
+    let sum = 0;
+    for (let k = 0; k < 4; k++) {
+      sum += steps(await browser.pixels(k === 0 ? join(shots, `water-${webgl ? 'webgl-' : ''}ripples-${cz}.png`) : undefined), a, b) / 4;
+      await sleep(300);
+    }
+    rippleSteps.push(sum);
+  }
+  const [nearSteps, farSteps] = rippleSteps;
+  const ratio = farSteps / Math.max(nearSteps, 1e-6);
+  check('the inland ripples by a turning shore keep their spacing far from the world\'s middle', nearSteps > 0.005 && ratio > 0.75 && ratio < 1.33, `${(nearSteps * 100).toFixed(1)}% of neighbouring pixels a step apart at z ${RIPPLE_LAKES[0]}, ${(farSteps * 100).toFixed(1)}% at z ${RIPPLE_LAKES[1]} (${ratio.toFixed(2)}x, within a quarter)`);
+
+  // 5d. the shore at the default breeze (0.2, blowing east onto the lake's sandy east shore),
+  // along lines across it over some 7 s: the broken foam line out on the water goes out and
+  // back slowly, turning no more than about twice a wave (some 5 s; on the wind's quick laps it
+  // jittered to and fro, more than twice a second), and the water's edge draws back down the
+  // beach and comes up it, wetting the sand well up it (how far the waterline moves, how far up
+  // from its lowest the water and the wet sand reach)
+  await open({ direction: 90, strength: 0.2, gusts: 0 });
+  await cmd('view:32,11.5,9,0,89');
+  // (the pointer off the view: the cell it's over is marked)
+  await browser.move(1250, 700);
+  await sleep(2500);
+  const ROWS = [10.5, 11, 11.5, 12, 12.5];
+  const rows = [];
+  for (const z of ROWS) rows.push([await screen(30.0, z), await screen(34.8, z)]);
+  // along the line across the shore: where the water ends (its foam, its sheet over the sand
+  // and the shallows over their floor: grey to blue, never as warm as the sand), and how far
+  // past it the sand isn't dry (darker or less warm than the dry sand at the line's end)
+  const SAMPLES = 240;
+  const line = (img, [[sx0, sy0], [sx1, sy1]]) => {
+    const px = (k) => {
+      const t = k / SAMPLES;
+      const x = Math.round(sx0 + (sx1 - sx0) * t);
+      const y = Math.round(sy0 + (sy1 - sy0) * t);
+      let [r, g, b] = [0, 0, 0];
+      for (let dy = -2; dy <= 2; dy++) {
+        const i = ((y + dy) * img.width + x) * 4;
+        r += img.rgba[i] / 5;
+        g += img.rgba[i + 1] / 5;
+        b += img.rgba[i + 2] / 5;
+      }
+      return [r, g, b];
+    };
+    const at = Array.from({ length: SAMPLES + 1 }, (_, k) => px(k));
+    const dry = at.slice(Math.round(SAMPLES * 0.92)).reduce((s, c) => s.map((v, j) => v + c[j] / (at.length - Math.round(SAMPLES * 0.92))), [0, 0, 0]);
+    const lum = ([r, g, b]) => r * 0.3 + g * 0.59 + b * 0.11;
+    const cellOf = (k) => 30.0 + (4.8 * k) / SAMPLES;
+    let k = 0;
+    while (k < SAMPLES && at[k][0] - at[k][2] < 40) k++;
+    const waterline = cellOf(k);
+    // the outermost foam (near white) on the water
+    const out = at.slice(0, k).findIndex((c) => Math.min(...c) > 215);
+    while (k < SAMPLES && (lum(at[k]) < lum(dry) * 0.94 || at[k][0] - at[k][2] < dry[0] - dry[2] - 12)) k++;
+    return [waterline, cellOf(k), out >= 0 ? cellOf(out) : null];
+  };
+  const lines = [];
+  const start = Date.now();
+  let shot = 0;
+  while (Date.now() - start < 7000) {
+    const img = await browser.pixels(Date.now() - start > shot * 1750 && shot < 4 ? join(shots, `water-${webgl ? 'webgl-' : ''}shore-swash-${shot++}.png`) : undefined);
+    lines.push(rows.map((row) => line(img, row)));
+    await sleep(150);
+  }
+  const seconds = (Date.now() - start) / 1000;
+  // the foam line's turns, row by row where it shows all along (no gap on the row): each time
+  // it heads the other way by more than a twentieth of a cell; the middle row's count (a gap
+  // drifting onto a row puts its outermost foam on the shore's line for a moment)
+  const rates = [];
+  for (let r = 0; r < ROWS.length; r++) {
+    const at = lines.map((l) => l[r][2]);
+    if (at.some((x) => x === null)) continue;
+    let turns = 0;
+    let heading = 0;
+    let mark = at[0];
+    for (const x of at) {
+      if (Math.abs(x - mark) < 0.05) continue;
+      const way = Math.sign(x - mark);
+      if (heading && way !== heading) turns++;
+      heading = way;
+      mark = x;
+    }
+    rates.push(turns / seconds);
+  }
+  const rate = rates.length ? [...rates].sort((a, b) => a - b)[Math.floor(rates.length / 2)] : Infinity;
+  check('the shore\'s foam goes out and back slowly, never jittering', lines.length >= 12 && rate <= 0.8, `its broken line turning ${rate.toFixed(2)} times a second on the middle row (${rates.map((x) => x.toFixed(2)).join(', ')}; ${rates.length} rows of ${ROWS.length} with it all along)`);
+  const waterlines = lines.map((l) => l[2][0]);
+  const lowest = Math.min(...waterlines);
+  const travel = Math.max(...waterlines) - lowest;
+  const reachUp = Math.max(...lines.map((l) => l[2][1])) - lowest;
+  check('the water\'s edge draws back down the beach and comes up it', lines.length >= 12 && travel >= 0.5, `the waterline moved ${travel.toFixed(2)} cells over ${lines.length} frames`);
+  check('  wetting the sand well up the beach', reachUp >= 0.6, `water and wet sand ${reachUp.toFixed(2)} cells up from the lowest waterline`);
 
   // 6. the Post-processing window's Wind: its way, strength and gusts; calm at the strength's
   // left end; back to the defaults

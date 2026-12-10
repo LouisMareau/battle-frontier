@@ -1,6 +1,41 @@
 # Water over the ocean floor: where the surface sits and how the floor shows through
 
-Date: 2026-11-27. First version. Updated 2026-12-08: water became a surface of its own (section below). Updated 2026-12-09: see-through water, then at-surface cells, bluer depth, the painted surface and caustics (first section).
+Date: 2026-11-27. First version. Updated 2026-12-08: water became a surface of its own (section below). Updated 2026-12-09: see-through water, then at-surface cells, bluer depth, the painted surface and caustics. Updated 2026-12-10: seams, ripples near the shore, calmer foam and a stronger swash (first section).
+
+## Update 2026-12-10: no seams, steady ripples near the shore, calm foam, a swash that draws back (adjusts the 2026-12-09 sections below)
+
+Card "Fix water shader". Four things looked wrong at the shore; each is fixed and measured. Where the sections below disagree on the points here, this one is right. Checked against `mesh.rs`, `shader.wgsl`, `shore.rs`, `scene.rs` and `tools/watercheck.mjs` in the work tree.
+
+**1. Seams at level-0 water tiles** (`ground_region_surfaced`, `crates/world/src/mesh.rs`).
+
+- Cause: the walls of a water cell right at its surface hung from the bevel of its (removed) land top, 0.22 (`CHAMFER`) below the edge. That left an open slit under the sheet's edge, and through the see-through deeper water it showed the sky, most at corners and steps, where `RIM_OPEN` (colour only) can't hide it. The sheet itself had no holes.
+- Fix: for an at-surface cell, the walls take the sheet's own edges for their top (`rim = we`) and the corners round only where the sheet does (`e.round = we.round`). Down to lower dry ground the sheet still bevels to -`CHAMFER`. No shader constant moved.
+- Test: `a_cell_at_its_surface_closes_down_to_deeper_water_with_no_slit_under_it` (fails before, passes after).
+- Measured, oblique view of a stair of shallows (sky-coloured pixels below the horizon): 294 before, 1 after.
+- Not settled: in an artificial probe (sand below 0 on a map with no sea terrain) light-blue patches stayed (505 px). The mesh covers every point, so it is most likely the water colour of a map with no sea terrain, not a seam; not chased, and not a case from the card.
+
+**2. Ripples near the shore** (inland branch of `water()`).
+
+- Cause: the stroke phase `u = dot(pg, go)` used world-grid `pg` while the direction `go` turned toward the shore, so the phase's slope grew with the distance from the world's origin (median 4.6 times `STROKES` at the origin, 225 at +1000 cells): strokes bunched into hairlines on maps far from the middle. The existing check never saw it because its maps sit near the origin.
+- Fix: two stroke sets cross-faded over `near` (3 to 5 cells, as before). The wind set keeps its plane phase `ph` (open water is unchanged). The shore set uses the unwobbled shore distance: `ph_shore = -shore_d * STROKES - wind_c.x + fbm(pg * 0.35 + 5.3) * 1.2`, `shore_d = depth + shore_wobble(pg)`. `lines`, `dab`, `broken` and `slope` blend the two. The sea is untouched.
+- Twins in `shore.rs`: `STROKES` (pinned by the scene test) and `hash2`, `noise`, `fbm`, `shore_wobble`, `shore_at`. Test `the_ripples_keep_their_spacing_by_a_turning_shore_anywhere_in_the_world`: phase slope over `STROKES`, 3% / 50% / 97%, 1.6 to 5 cells out. Wind set 0.75 / 1.04 / 1.31 at the origin and 0.74 / 1.02 / 1.30 at +1000; shore set 0.71 / 1.01 / 1.28 and 0.73 / 1.00 / 1.25 (target 0.5 to 2).
+- Check: `tools/watercheck.mjs` part 5c, new map `ripple_test` (a round lake with an island, at z 12 and at z 192): the share of neighbouring pixels that are a light/dark step apart. Before 10.3% against 19.1% (1.85 times, fail). After 1.9% against 2.3% (1.18 times) on WebGPU and 2.3% against 2.2% (0.93 times) on WebGL 2; the bar is within 25%.
+
+**3. Foam and 4. the swash** (`water()`, `swash()` and helpers).
+
+- Cause of the shaking foam: the inland edge width, the broken line's distance and its gaps all ran on the wind's lap clock (`g.wind_c.y`, 1.0 + 1.3 x wind Hz: 1.26 Hz at the default wind), so the line jumped about 0.24 cell twice a second. The gaps' `along = dot(pg, perp(land))` also sheared far from the origin. Cause of the weak edge: inland reach `0.12 + 0.5 * onshore` (0.12 cell on most shores), a 3.2 s period, and the water's own line never moved.
+- Constants (`shader.wgsl`, twins in `shore.rs`, pinned by the scene test): `SWASH_INLAND` = `SWASH_SEA` = 5.0 s (inland was 3.2), `BACKWASH` = 0.4 cell. Inland `swash_reach` = `0.38 + min(1.2 * onshore, 0.5)`, so 0.38 to 0.88 cell (was 0.12 to 0.22 at the default wind); the sea's `0.45 + 0.7 * swell` is unchanged. `swash_front` = `mix(reach * up, -BACKWASH, back)`, smooth over the wrap. Wet sand `0.24 + 0.08 * up` dark (was 0.2), reaching from `reach * 0.5` to `reach + 0.15`.
+- Foam: the inland foam lines now run on `swash_cycle` (the swash's own clock): edge width `0.1 + 0.1 * (0.4 + on) * up`, the broken line at `0.6 + 0.12 * sin(cycle * TAU)` cells, its gaps `noise(pg * 1.1 + time * 0.05)` (no shear). The lap clock fed nothing and is gone: `WindClock::lap` is removed and `wind_c.y` is sent as 0.
+- Edge: where a beach is on the water's own level (`!deeper`), `ground_color`'s shore branch splits water and land at `swash_edge`, so the water draws back up to `BACKWASH` below its line, showing wet sand, and its foam follows. Not for a cliff down to deeper water.
+- Test: `the_swash_goes_up_the_beach_and_draws_back_below_the_line_slowly` (a 4 to 6 s period; reach at least 0.35 on a calm shore and 0.6 with the wind at 0.2 onshore; at or below -0.25 for at least 10% of the cycle; no jump at the wrap).
+- Check: `tools/watercheck.mjs` part 5d, east beach of the `water_test` lake, about 7 s over 5 rows, default wind. Before: 1.77 direction changes a second of the outer foam line, waterline moved 0.30 cell, reach 0.30: all three fail. After: 0.28 to 0.55 changes a second (bar 0.8), waterline moved 1.12 cells, reach 1.12 (bars 0.5 and 0.6).
+- The card's pixel-XOR foam metric was not used: the browser captures only about every 0.3 s, and at that gap a smoothly moving thin line changes most of its pixels (71% after, 64% before), so it can't tell travel from jitter.
+
+**Runs:** `cargo test --workspace` passes (render 50, world 147). `tools/watercheck.mjs` 44/44 on WebGPU and 44/44 with `--webgl`. The Ground-tool pick part and, once, "the sea rolls in still" failed intermittently in some runs on both builds, before and after, with the mark or the sea's motion missing in every frame: judged harness stalls, not this change. **Frame time** (`tools/perf.mjs only=maps`, three runs, best of each scene, before to after): close 3.72 to 3.69 ms, mid 3.77 to 3.58, whole map 3.58 to 3.70, 50% resolution 3.56 to 3.86, no shadows 3.55 to 3.65, high shadows 3.53 to 3.58, no creatures 3.50 to 3.57; the slowest scene 3.77 against 3.86 ms. Runs were noisy on a shared machine (up to 5.4 ms); no clear cost. An idle back-to-back run would settle it.
+
+**Still open:** the blocky darker patches in deeper water are the stepped floor seen through it, which is right. `tools/check.mjs` was not part of these items (the review item runs it).
+
+<!-- checked: 5d457d2 + this card's uncommitted work tree | crates/render/src/shader.wgsl, crates/render/src/shore.rs, crates/render/src/scene.rs, crates/world/src/mesh.rs, tools/watercheck.mjs -->
 
 ## Update 2026-12-09 (later): at-surface cells see-through, bluer depth, painted surface, caustics (supersedes parts of the update below)
 

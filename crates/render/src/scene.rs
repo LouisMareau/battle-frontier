@@ -257,7 +257,7 @@ struct Globals {
     retro_b: [f32; 4],
     /// the wind: xy the way it blows (x, z), z how strong, w how gusty; b: xy how far its gusts
     /// have gone (cells), z the sway's phase, w the flutter's (radians); c: x the ripples'
-    /// phase, y the laps' (turns)
+    /// phase (turns)
     wind: [f32; 4],
     wind_b: [f32; 4],
     wind_c: [f32; 4],
@@ -308,7 +308,7 @@ pub struct Pusher {
 const CLOUD_WIND: glam::Vec2 = glam::Vec2::new(0.928, 0.371);
 
 /// What moves with the wind at the wind's speed, added up frame by frame: where its gusts and
-/// the clouds have got to, the phases of the sway, the flutter, the ripples and the laps, how
+/// the clouds have got to, the phases of the sway, the flutter and the ripples, how
 /// far the clouds have morphed. A change of the wind's way or strength turns them or speeds
 /// them up from where they are; were they its speed times the time, they'd jump.
 #[derive(Clone, Copy, Debug, Default)]
@@ -319,7 +319,6 @@ struct WindClock {
     sway: f64,
     flutter: f64,
     ripple: f64,
-    lap: f64,
     morph: f64,
 }
 
@@ -340,7 +339,6 @@ impl WindClock {
         self.sway = (self.sway + (1.1 + 1.6 * s) * dt) % std::f64::consts::TAU;
         self.flutter = (self.flutter + (7.0 + 9.0 * s) * dt) % std::f64::consts::TAU;
         self.ripple = (self.ripple + (0.7 + 1.6 * s) * dt) % 1.0;
-        self.lap = (self.lap + (1.0 + 1.3 * s) * dt) % 1.0;
         // the clouds change their shapes slowly, a little faster in a stronger wind
         self.morph += (0.018 + 0.02 * s) * dt;
     }
@@ -2093,7 +2091,7 @@ impl SceneRenderer {
                 [way.x, way.y, frame.wind.strength.clamp(0.0, 1.0), frame.wind.gusts.clamp(0.0, 1.0)]
             },
             wind_b: [clock.gusts.x, clock.gusts.y, clock.sway as f32, clock.flutter as f32],
-            wind_c: [clock.ripple as f32, clock.lap as f32, 0.0, 0.0],
+            wind_c: [clock.ripple as f32, 0.0, 0.0, 0.0],
             see_through: frame.see_through.map_or([0.0; 4], |(p, r)| [p.x, p.y, p.z, r.max(0.0)]),
             cut: frame.ceiling.map_or([0.0; 4], |c| [c.at.x, c.at.y, c.at.z, c.radius.max(0.0)]),
             cut_b: frame.ceiling.map_or([0.0; 4], |c| [c.top, c.feet, c.amount.clamp(0.0, 1.0), c.tube.max(0.0)]),
@@ -2971,7 +2969,7 @@ mod tests {
         for name in ["fs_ground", "fs_ground_cut", "fs_water", "fs_water_cut", "fs_water_absorb", "fs_water_add", "fs_water_absorb_cut", "fs_water_add_cut"] {
             assert!(module.entry_points.iter().any(|e| e.name == name), "{name}");
         }
-        for (name, value) in [("FLOOR_FULL", crate::shore::FLOOR_FULL), ("FLOOR_GONE", crate::shore::FLOOR_GONE), ("DEEP_FULL", crate::shore::DEEP_FULL), ("SURFACE_DEPTH", crate::shore::SURFACE_DEPTH), ("BAND_SOFT", crate::shore::BAND_SOFT), ("BANDED", crate::shore::BANDED), ("CAUSTIC_LIGHT", crate::shore::CAUSTIC_LIGHT), ("CAUSTIC_CELL", crate::shore::CAUSTIC_CELL)] {
+        for (name, value) in [("FLOOR_FULL", crate::shore::FLOOR_FULL), ("FLOOR_GONE", crate::shore::FLOOR_GONE), ("DEEP_FULL", crate::shore::DEEP_FULL), ("SURFACE_DEPTH", crate::shore::SURFACE_DEPTH), ("BAND_SOFT", crate::shore::BAND_SOFT), ("BANDED", crate::shore::BANDED), ("CAUSTIC_LIGHT", crate::shore::CAUSTIC_LIGHT), ("CAUSTIC_CELL", crate::shore::CAUSTIC_CELL), ("STROKES", crate::shore::STROKES), ("SWASH_INLAND", crate::shore::SWASH_INLAND), ("SWASH_SEA", crate::shore::SWASH_SEA), ("BACKWASH", crate::shore::BACKWASH)] {
             assert!(SHADER.contains(&format!("const {name}: f32 = {value:?};")), "{name} = {value:?} in the shader too");
         }
         for (name, [r, g, b]) in [("ABSORB", crate::shore::ABSORB), ("DEEP_TINT", crate::shore::DEEP_TINT)] {
@@ -2986,6 +2984,13 @@ mod tests {
         assert!(SHADER.contains("let x = depth + wobble * 1.5;") && SHADER.contains("return mix(depth, banded, BANDED);"), "the shader's painted_depth as shore's");
         assert!(SHADER.contains("col = col * mix(vec3<f32>(1.0), DEEP_TINT, deep);"), "the deep body tinted each channel, as shore's tests take it");
         assert!(SHADER.contains("let k = 1.0 - smoothstep(1.0, FLOOR_GONE, depth);") && SHADER.contains("return smoothstep(0.6, 1.0, s.r / max(s.b, 0.0001));"), "the shader's caustic_fade and daylight as shore's");
+        for line in ["let shore_d = depth + shore_wobble(pg);", "let ph = u * STROKES - g.wind_c.x + fbm(vec2<f32>(u * 0.3, v * 0.5)) * 1.6;", "let ph_shore = -shore_d * STROKES - g.wind_c.x + fbm(pg * 0.35 + 5.3) * 1.2;", "return (noise(pg * 1.7) - 0.5) * 0.36 + (noise(pg * 4.3 + 9.1) - 0.5) * 0.12;"] {
+            assert!(SHADER.contains(line), "the inland ripples' phases as shore's tests take them: {line}");
+        }
+        for line in ["return smoothstep(0.0, 0.3, cycle) * (1.0 - smoothstep(0.3, 1.0, cycle));", "return 0.38 + min(1.2 * onshore(land), 0.5);", "let back = smoothstep(0.45, 0.75, cycle) * (1.0 - smoothstep(0.8, 1.0, cycle));", "return mix(reach * swash_up(cycle), -BACKWASH, back);", "let cycle = swash_cycle(pg, SWASH_INLAND);"] {
+            assert!(SHADER.contains(line), "the swash and the shore's foam as shore's tests take them: {line}");
+        }
+        assert!(!SHADER.contains("g.wind_c.y"), "no shore foam on the wind's quick laps");
     }
 
     #[test]
@@ -3211,7 +3216,7 @@ mod tests {
         let before = c.clouds;
         c.step(t + 30.0, north, 0.2);
         assert!((c.clouds - before).length() <= 0.05 + 1e-4, "a pause of 30 s counts as a quarter of one");
-        assert!(c.sway < std::f64::consts::TAU && c.flutter < std::f64::consts::TAU && c.ripple < 1.0 && c.lap < 1.0);
+        assert!(c.sway < std::f64::consts::TAU && c.flutter < std::f64::consts::TAU && c.ripple < 1.0);
     }
 
     /// A grass model in levels of `blades`, each blade a quad a cell's fiftieth wide.
