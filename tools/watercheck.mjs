@@ -16,7 +16,7 @@
 // shore's broken foam line going out and back slowly (never jittering), the water's edge drawn
 // back down the beach and coming up it, wetting the sand well up it (water-shore-swash-*.png); the
 // sea's waves and the inland ripples bigger where a gust goes by, near the world's middle and 180
-// cells off, barely changing with no gusts, the waves no faster for it (water-gusts-*.png). With --webgl, the page without WebGPU (WebGL 2; the menu waited for
+// cells off, barely changing with no gusts, the waves no faster for it (water-gusts-*.png); water at its surface: its sand bevelled down to deeper water, its edge seen once (no light band across its face), and on the map's edge bevelled down as the land beside it, with no step at their seam (water-shore-bevel.png, water-shore-face.png, water-shore-seam.png). With --webgl, the page without WebGPU (WebGL 2; the menu waited for
 // longer). Screenshots to screenshots/water-*.png (the pick's water-pick-*.png,
 // water-webgl-pick-*.png). Exits 1 when something fails.
 //     node tools/watercheck.mjs [--webgl]
@@ -814,6 +814,90 @@ try {
   }
   const [calmSpeed, gustSpeed] = [median(gusty['speed 0']), median(gusty['speed 1'])];
   check('  the sea\'s waves no faster under the gusts', calmSpeed > 0 && Math.abs(gustSpeed - calmSpeed) <= 4, `${gustSpeed} px down between moments with gusts 1, ${calmSpeed} px with none (${gusty['speed 1'].join(' ')} / ${gusty['speed 0'].join(' ')})`);
+
+  // 5f. the shore of water right at its surface (the sea at 0, x 4-7 of floor_test, down to -1
+  // at x 8; at noon, in the calm). Its sand is bevelled down to the deeper water as an
+  // underwater tile's is: seen from straight above, the bevel's strip (the last CHAMFER of the
+  // cell) is darker than its level part, going down (it was the level part's flat paint, to the
+  // edge: under BEVEL_DARK of it now). Its edge shows once: seen from the deep side from two
+  // pitches, no light band crosses the face down to the -1 floor (a band of painted sand
+  // across it, its foot moving with the view, doubled the edge: at most FACE_BAND lighter than
+  // the face over and under it)
+  await open({ direction: 90, strength: 0, gusts: 0 }, { cloud_shadow: 0 }, 'floor_test');
+  await cmd('period:12:00');
+  await browser.move(1390, 890);
+  const BEVEL_DARK = 0.9;
+  const FACE_BAND = 15;
+  const lumAt = (img, x, y) => {
+    const i = (Math.round(y) * img.width + Math.round(x)) * 4;
+    return img.rgba[i] * 0.3 + img.rgba[i + 1] * 0.59 + img.rgba[i + 2] * 0.11;
+  };
+  await cmd('view:8,6,6,0,89');
+  await sleep(2500);
+  {
+    const [lx0, y] = await screen(7.3, 6);
+    const [lx1] = await screen(7.7, 6);
+    const [bx0] = await screen(7.8, 6);
+    const [bx1] = await screen(7.98, 6);
+    let [level, bevel, nl, nb] = [0, 0, 0, 0];
+    for (let k = 0; k < 3; k++) {
+      const img = await browser.pixels(k === 0 ? join(shots, `water-${webgl ? 'webgl-' : ''}shore-bevel.png`) : undefined);
+      for (let dy = -10; dy <= 10; dy += 2) {
+        for (let x = Math.round(lx0); x <= lx1; x++, nl++) level += lumAt(img, x, y + dy);
+        for (let x = Math.round(bx0); x <= bx1; x++, nb++) bevel += lumAt(img, x, y + dy);
+      }
+      await sleep(300);
+    }
+    const ratio = bevel / nb / (level / nl);
+    check('the shore of water at its surface: its sand bevelled down to the deeper water', ratio < BEVEL_DARK, `the bevel's strip ${(bevel / nb).toFixed(1)} against the level part ${(level / nl).toFixed(1)} (${ratio.toFixed(2)}, under ${BEVEL_DARK})`);
+  }
+  for (const pitch of [25, 40]) {
+    await cmd(`view:8,6,7,90,${pitch}`);
+    await sleep(2500);
+    const img = await browser.pixels(pitch === 25 ? join(shots, `water-${webgl ? 'webgl-' : ''}shore-face.png`) : undefined);
+    // (down the face's middle, a tenth in from the bevel's foot and from the -1 floor)
+    const [sx, top] = await screen(8, 6, -0.22);
+    const [, foot] = await screen(8, 6, -levelHeight);
+    const span = foot - top;
+    const down = [];
+    for (let y = Math.round(top + span * 0.1); y <= foot - span * 0.1; y++) {
+      let s = 0;
+      for (let dx = -40; dx <= 40; dx += 4) s += lumAt(img, sx + dx, y) / 21;
+      down.push(s);
+    }
+    // (a band: lighter than the face both over it and under it; the water's own soft shading,
+    // lighter or darker all the way down, isn't one)
+    let band = 0;
+    for (let k = 0; k < down.length; k++) band = Math.max(band, down[k] - Math.max(Math.min(...down.slice(0, k + 1)), Math.min(...down.slice(k))));
+    check(`  its edge shows once: no light band across the face down to -1 (pitch ${pitch})`, down.length > 4 && band <= FACE_BAND, `a band ${band.toFixed(1)} lighter than the face over and under it (at most ${FACE_BAND}; light ${Math.min(...down).toFixed(1)} to ${Math.max(...down).toFixed(1)} down it)`);
+  }
+
+  // and on the map's edge where it meets the land on its level (the sand, x 0-3, on the north
+  // edge), seen from outside the map: its surface is bevelled down to the edge as the land is,
+  // so the faces down the edge start at the same height either side of the seam, at the
+  // bevel's foot (the surface stayed flat to the edge: its face started a bevel higher than the
+  // sand's, a step and a gap at the seam). Where a face starts: down a column of the picture,
+  // the first pixel darker than FACE_DARK (the faces at noon, against the surface and the
+  // bevels over them)
+  await cmd('view:4,0,6,180,20');
+  await sleep(2500);
+  const FACE_DARK = 100;
+  const SEAM_STEP = 4;
+  const edge = await browser.pixels(join(shots, `water-${webgl ? 'webgl-' : ''}shore-seam.png`));
+  const faceTop = async (x) => {
+    const [sx, y0] = await screen(x, 0, 0.3);
+    const [, y1] = await screen(x, 0, -0.6);
+    for (let y = Math.round(y0); y <= Math.round(y1); y++) {
+      const i = (y * edge.width + Math.round(sx)) * 4;
+      if (edge.rgba[i] * 0.3 + edge.rgba[i + 1] * 0.59 + edge.rgba[i + 2] * 0.11 < FACE_DARK) return y;
+    }
+    return NaN;
+  };
+  const waterTops = [await faceTop(4.3), await faceTop(4.6)];
+  const sandTops = [await faceTop(3.4), await faceTop(3.7)];
+  const [, foot] = await screen(4, 0, -0.22);
+  const seamStep = Math.max(...waterTops.map((w) => Math.max(...sandTops.map((s) => Math.abs(w - s)))));
+  check('the map\'s edge: the water at its surface bevelled down as the land beside it, no step at the seam', seamStep <= SEAM_STEP, `faces start at y ${waterTops.join(', ')} under the water, ${sandTops.join(', ')} under the sand (${seamStep} px apart, at most ${SEAM_STEP}; the bevel's foot at ${Math.round(foot)})`);
 
   // 6. the Post-processing window's Wind: its way, strength and gusts; calm at the strength's
   // left end; back to the defaults

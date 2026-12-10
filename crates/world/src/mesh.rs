@@ -723,6 +723,10 @@ fn in_region(region: [i32; 4], x: i32, z: i32) -> bool {
 /// ground below rising into it) and its outer corners (cut off down its height).
 pub const CHAMFER: f32 = 0.22;
 
+/// How far under its water's surface the floor of a water cell right at it lies: the surface
+/// over it is solid and drawn before the ground, so a floor level with it would show through.
+pub const BED_SINK: f32 = 0.02;
+
 /// Where the faces around the map go down to (on a map with ground under 0: this far under
 /// its lowest ground, all round, so the map's outline has no notch).
 const SKIRT: f32 = -0.6;
@@ -1669,23 +1673,24 @@ pub fn ground_region_surfaced(map: &WorldMap, content: &Content, level_height: f
         if !voids.is_empty() {
             e.round = [false; 4];
         }
-        // the rim its faces come down from: its top's, or the water's surface in its place
-        let mut rim = e;
         if over.is_some_and(|s| own == Some(s)) {
             // at its water's surface: the surface in its top's place, flat over the water
-            // round it and on past the map's edge, bevelled as the top would be down to lower
-            // ground (so it meets the faces there), rounded only where the top would be
-            let wl = |nx: i32, nz: i32| if !map.inside(nx, nz) { own } else if wet(nx, nz) { surface_of(nx, nz) } else { seen(own)(nx, nz) };
+            // round it and on past the map's edge where the next map's water goes on, bevelled
+            // as the top would be down to lower ground and where no map is (so it meets the
+            // faces there, and the land beside it bevelled down the map's edge), rounded only
+            // where the top would be
+            let wl = |nx: i32, nz: i32| if !map.inside(nx, nz) && flat(nx, nz) { own } else if wet(nx, nz) { surface_of(nx, nz) } else { seen(own)(nx, nz) };
             let mut we = Edges::of(&wl, &|_, _| true, x, z);
             for k in 0..4 {
                 we.round[k] &= e.round[k];
             }
             cell_top(&mut sheet, fx, fz, y, &we);
-            // its faces down to deeper water come down from the surface's edge, flat there (no
-            // slit open into the cell under it), and its corners are rounded only where the
-            // surface is
-            e.round = we.round;
-            rim = we;
+            // its floor under it, bevelled down to deeper water as a deeper cell's is: a hair
+            // under the surface, which is drawn first and solid there and would lose to it.
+            // Its faces come down from that floor's bevel, as a deeper cell's do (the view
+            // through the water over its bevel meets the floor: no slit into the cell; and none
+            // of a face stands over the bevel's foot, to be seen from the shore as a second edge)
+            cell_top(&mut tops, fx, fz, y - BED_SINK, &e);
         } else {
             cell_top(&mut tops, fx, fz, y, &e);
             // on the water's level, bevelled down to it (the sea's shore): the surface over the
@@ -1753,7 +1758,7 @@ pub fn ground_region_surfaced(map: &WorldMap, content: &Content, level_height: f
                 .iter()
                 .map(|&t| {
                     let (px, pz) = (ax + (bx - ax) * t, az + (bz - az) * t);
-                    (px, pz, y + rim.height(px - fx, pz - fz), surface(x + dx, z + dz, px, pz))
+                    (px, pz, y + e.height(px - fx, pz - fz), surface(x + dx, z + dz, px, pz))
                 })
                 .collect();
             let out = Vec3::new(dx as f32, 0.0, dz as f32);
@@ -3013,11 +3018,13 @@ mod water_tests {
     }
 
     #[test]
-    fn a_water_cell_at_its_surface_has_no_top_of_its_own_and_a_deeper_one_keeps_its_floor() {
+    fn a_water_cell_at_its_surface_has_its_floor_a_hair_under_it_and_a_deeper_one_keeps_its_floor() {
         let (map, c) = coast();
         let g = grown(&map, &c);
         let own = |x: i32, z: i32| g.tops.vertices.iter().any(|v| v.uv == [x as f32 + 0.5, z as f32 + 0.5]);
-        assert!(!own(4, 1) && !own(5, 1) && !own(9, 2), "the surface in their tops' place");
+        assert!(own(4, 1) && own(5, 1) && own(9, 2), "a floor under the surface");
+        assert_eq!(over(&g.tops, 4.5, 1.5), Some(-BED_SINK), "a hair under it");
+        assert_eq!(over(&g.tops, 9.5, 2.5), Some(2.0 * LH - BED_SINK), "the hill's pond's too");
         assert!(own(5, 2) && own(1, 1) && own(3, 3), "a floor under the water, the land");
         assert_eq!(over(&g.tops, 5.5, 2.5), Some(-LH), "its floor a level down");
     }
@@ -3043,12 +3050,27 @@ mod water_tests {
             }
         }
         assert!(checked > 1000, "{checked}");
-        // the hill's pond, reaching the map's edge: flat to it (the next map's water goes on)
+        // the hill's pond, reaching the map's edge: flat to it where the next map's water goes
+        // on, bevelled down it as the hill is where no map is
         let mut hill = map.clone();
         paint(&mut hill, [(11, 2)], 2);
-        let g = grown(&hill, &c);
-        let edge: Vec<f32> = g.water.vertices.iter().filter(|v| (v.pos[0] - 12.0).abs() < 1e-4).map(|v| v.pos[1]).collect();
-        assert!(!edge.is_empty() && edge.iter().all(|&y| y == 2.0 * LH), "{edge:?}");
+        struct Sea;
+        impl Beyond for Sea {
+            fn level(&self, x: i32, _: i32) -> Option<Level> {
+                (x >= 12).then_some(2)
+            }
+            fn terrain(&self, x: i32, _: i32) -> Option<u8> {
+                (x >= 12).then_some(1)
+            }
+        }
+        let edge = |beyond: &dyn Beyond| -> Vec<f32> {
+            let g = ground_region_all(&hill, &c, LH, whole(&hill), beyond, &|_| 0);
+            g.water.vertices.iter().filter(|v| (v.pos[0] - 12.0).abs() < 1e-4).map(|v| v.pos[1]).collect()
+        };
+        let next = edge(&Sea);
+        assert!(!next.is_empty() && next.iter().all(|&y| y == 2.0 * LH), "{next:?}");
+        let alone = edge(&Alone);
+        assert!(!alone.is_empty() && alone.iter().all(|&y| (y - (2.0 * LH - CHAMFER)).abs() < 1e-4), "{alone:?}");
     }
 
     #[test]
@@ -3114,8 +3136,9 @@ mod water_tests {
                         continue;
                     }
                     sides += 1;
-                    // the face down along that side: its top at the surface all along it, its
-                    // ends too (a corner the ground's top would round, the surface doesn't)
+                    // the face down along that side: its top a bevel down from the surface, at
+                    // its floor's bevel's foot, as a deeper cell's is; none of it over that (to
+                    // stand over the bevel, a second edge seen from the shore)
                     let along = |v: &Vertex| {
                         let [px, _, pz] = v.pos;
                         if dx != 0 {
@@ -3124,12 +3147,14 @@ mod water_tests {
                             (pz - (z + dz.max(0)) as f32).abs() < 1e-4 && (x as f32 - 1e-4..=x as f32 + 1.0 + 1e-4).contains(&px)
                         }
                     };
-                    let tops: Vec<f32> = g.cliffs.vertices.iter().filter(|v| along(v) && v.pos[1].abs() < 1e-4).map(|v| if dx != 0 { v.pos[2] - z as f32 } else { v.pos[0] - x as f32 }).collect();
-                    for t in [0.0, CHAMFER, 0.5, 1.0 - CHAMFER, 1.0] {
-                        assert!(tops.iter().any(|&u| (u - t).abs() < 1e-4), "{x}, {z} down to {dx}, {dz}: its face's top at the surface at {t} ({tops:?})");
-                    }
-                    // and nothing of the face over the surface
-                    assert!(g.cliffs.vertices.iter().filter(|v| along(v)).all(|v| v.pos[1] <= 1e-4), "{x}, {z}");
+                    let tops: Vec<f32> = g.cliffs.vertices.iter().filter(|v| along(v) && (v.pos[1] + CHAMFER).abs() < 1e-4).map(|v| if dx != 0 { v.pos[2] - z as f32 } else { v.pos[0] - x as f32 }).collect();
+                    assert!(tops.iter().any(|&u| (u - 0.5).abs() < 1e-4), "{x}, {z} down to {dx}, {dz}: its face's top a bevel down ({tops:?})");
+                    assert!(g.cliffs.vertices.iter().filter(|v| along(v)).all(|v| v.pos[1] <= -CHAMFER + 1e-4), "{x}, {z}: nothing of the face over the bevel's foot");
+                    // and its floor's bevel comes down to that top (no slit open into the cell
+                    // between them): at it, or under it by the hair the floor is under the surface
+                    let (bx, bz) = if dx != 0 { ((x + dx.max(0)) as f32 - dx as f32 * 1e-3, z as f32 + 0.5) } else { (x as f32 + 0.5, (z + dz.max(0)) as f32 - dz as f32 * 1e-3) };
+                    let foot = over(&g.tops, bx, bz).expect("its floor at the side");
+                    assert!((-CHAMFER - BED_SINK - 1e-3..=-CHAMFER + 1e-3).contains(&foot), "{x}, {z} down to {dx}, {dz}: its floor's bevel at {foot}, the face's top at {}", -CHAMFER);
                 }
             }
         }
@@ -3145,6 +3170,59 @@ mod water_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_cell_at_its_surface_has_a_floor_bevelled_down_to_deeper_water_as_deeper_cells_do() {
+        let (map, c) = stair();
+        let g = grown(&map, &c);
+        let s = map.water_surfaces(&c);
+        // (2, 1) at 0, at its surface, with (3, 1) at -1 east of it; (4, 1) at -1 with (5, 1)
+        // at -2 east of it
+        assert_eq!((map.level_at(2, 1), s[map.index(2, 1).unwrap()], map.level_at(3, 1)), (Some(0), Some(0), Some(-1)));
+        assert_eq!((map.level_at(4, 1), map.level_at(5, 1)), (Some(-1), Some(-2)));
+        // the deeper cell's floor: level in its middle, a bevel's height down at its edge
+        let deep_mid = over(&g.tops, 4.5, 1.5).expect("the -1 cell's floor");
+        let deep_edge = over(&g.tops, 4.98, 1.5).expect("the -1 cell's floor at its edge");
+        assert!((deep_mid - deep_edge - (CHAMFER - 0.02)).abs() < 1e-3, "{deep_mid} {deep_edge}");
+        // the cell at its surface: a floor of its own under the surface, never over it, going
+        // down as much at its edge to the deeper water
+        let mid = over(&g.tops, 2.5, 1.5).expect("a floor under the cell at its surface");
+        let edge = over(&g.tops, 2.98, 1.5).expect("its floor at its edge to the deeper water");
+        assert!(mid <= 1e-4, "under the surface: {mid}");
+        assert!((mid - edge - (deep_mid - deep_edge)).abs() < 1e-3, "bevelled as the deeper cell's: {mid} {edge}, against {deep_mid} {deep_edge}");
+    }
+
+    /// A pond at 0 at the map's north-west corner (3 by 2 cells, at its surface), grass at 0
+    /// south of it and east of it, nothing past the map's edge.
+    fn corner_pond() -> (WorldMap, Content) {
+        let c = content();
+        let mut map = WorldMap::new("corner_pond", "Corner pond", 6, 4, "grass");
+        paint(&mut map, (0..2).flat_map(|z| (0..3).map(move |x| (x, z))), 0);
+        (map, c)
+    }
+
+    #[test]
+    fn a_cell_at_its_surface_on_the_maps_edge_is_bevelled_as_the_land_beside_it_with_no_gap() {
+        let (map, c) = corner_pond();
+        let g = grown(&map, &c);
+        let s = map.water_surfaces(&c);
+        assert_eq!((s[map.index(0, 1).unwrap()], map.level_at(0, 2)), (Some(0), Some(0)));
+        // the land on the map's west edge: bevelled down to it
+        let land = over(&g.tops, 0.02, 2.5).expect("the land's top");
+        assert!((land + (CHAMFER - 0.02)).abs() < 1e-3, "the land bevelled at the map's edge: {land}");
+        // the water at its surface beside it on the same edge: bevelled the same
+        let water = over(&g.water, 0.02, 1.5).expect("the surface");
+        assert!((water - land).abs() < 1e-3, "the surface bevelled as the land at the map's edge: {water} against {land}");
+        // their seam, across the bevel: the surface's edge and the land's meet
+        for u in [0.02, 0.1, 0.2] {
+            let w = over(&g.water, u, 2.0 - 1e-3).expect("the surface at the seam");
+            let l = over(&g.tops, u, 2.0 + 1e-3).expect("the land at the seam");
+            assert!((w - l).abs() < 1e-2, "no gap at the seam {u} from the map's edge: the surface at {w}, the land at {l}");
+        }
+        // and the face down the map's edge comes down from where the surface ends
+        let face_top = g.cliffs.vertices.iter().filter(|v| v.pos[0].abs() < 1e-4 && (1.4..=1.6).contains(&v.pos[2])).map(|v| v.pos[1]).fold(f32::MIN, f32::max);
+        assert!((face_top + CHAMFER).abs() < 1e-3, "the face's top at the surface's bevel: {face_top}");
     }
 
     #[test]

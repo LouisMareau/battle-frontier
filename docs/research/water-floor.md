@@ -1,6 +1,47 @@
 # Water over the ocean floor: where the surface sits and how the floor shows through
 
-Date: 2026-11-27. First version. Updated 2026-12-08: water became a surface of its own (section below). Updated 2026-12-09: see-through water, then at-surface cells, bluer depth, the painted surface and caustics. Updated 2026-12-10: seams, ripples near the shore, calmer foam and a stronger swash (first section).
+Date: 2026-11-27. First version. Updated 2026-12-08: water became a surface of its own (section below). Updated 2026-12-09: see-through water, then at-surface cells, bluer depth, the painted surface and caustics. Updated 2026-12-10: seams, ripples near the shore, calmer foam and a stronger swash. Updated 2026-12-10 (later): a bevelled floor at the level-0 shore (first section).
+
+## Update 2026-12-10 (later): a bevelled floor at the shore, the edge shown once, no gap at the map's edge (adjusts the sections below)
+
+Card "Fix shore portion of water shader". Three bugs at a level-0 shore tile beside a drop to -1; each is fixed and measured. Where the sections below disagree on the points here, this one is right. Checked against `mesh.rs`, `shader.wgsl`, `shore.rs`, `scene.rs` and `tools/watercheck.mjs` in the work tree.
+
+**1. Flat sand** (`ground_region_surfaced`, `crates/world/src/mesh.rs`).
+
+- Cause: a water cell right at its surface had no floor geometry. Its top went into the sheet, so there was no bed to bevel, and the sand under it was only painted by the shader, flat.
+- Fix: such a cell now also gets a real floor in `tops`, `BED_SINK` = 0.02 under the surface (the solid sheet is drawn first with `LessEqual`, so a floor exactly level with it would show through). It has the same `Edges` bevel as deeper cells. Its faces to deeper water now come down from that bevel (`rim` and `e.round = we.round` are gone), so the bevel meets the face's top, at -`CHAMFER`, with no slit. The 2026-12-10 no-slit test now asserts that top, nothing over it, and the floor's bevel within `BED_SINK` under it.
+- Tests: `a_cell_at_its_surface_has_a_floor_bevelled_down_to_deeper_water_as_deeper_cells_do` (failed before). `a_water_cell_at_its_surface_has_no_top_of_its_own…` became `…has_its_floor_a_hair_under_it_and_a_deeper_one_keeps_its_floor`.
+
+**2. Doubled edge that moved with the camera** (`water_top`, `floor_through`, `water_layer`, `shader.wgsl`).
+
+- Cause: two things drew a second edge. The see-through water painted a fake flat bed down the top quarter-level of the shore cell's wall (`RIM_OPEN`, `floor_through` returning -1), and that band's foot shifted with the view. And the mesh started the wall at the surface, over the new bed's bevel foot.
+- Fix: `RIM_OPEN` and the -1 fake-bed path are gone. A ray that meets a shore cell's floor or face now shades what is really drawn there, at `max(real depth, surface_depth(depth_under(hit)))`, so the bevel and the wall get the solid part's tint and the wall meets the deeper floor with the same depth. New `over_bevel` (mirrors the `Edges` low sides and cut corners, `BEVEL` 0.22 = `CHAMFER`) makes `at_surface` false over the bed's bevel: the opaque `fs_water` covers only the level part, and the bevel strip goes through `fs_water_absorb` / `fs_water_add` over the real floor.
+- Twins: `BEVEL`, `shallow_depth`, `over_bevel` in `shore.rs` (2 tests); `scene.rs` pins them and asserts `RIM_OPEN` is gone. GPU scene test `a_rim_at_its_surface_shows_its_bevel_and_one_shade_down_its_face` fails on the old shader (0.62 against 0.65) and passes now (1.80).
+
+**3. Gap at the map's edge** (the sheet's `wl` in `mesh.rs`).
+
+- Cause: `wl` returned the cell's own level for an off-map neighbour, so the sheet stayed flat to the map's edge, while the land beside it bevelled down C. That left an open triangle, with nothing under it.
+- Fix: an off-map neighbour counts as level only where `beyond` has water there. Otherwise the surface bevels down the edge as the land does, and the edge face starts at -C.
+- Test: `a_cell_at_its_surface_on_the_maps_edge_is_bevelled_as_the_land_beside_it_with_no_gap` (new `corner_pond` map; failed with "surface 0 against land -0.2"). `the_water_meets_the_shore_with_no_ground_under_it_showing` now has the hill pond flat with a `Sea` beyond and bevelled with `Alone`.
+
+**Check:** `tools/watercheck.mjs` part 5f (5e is the wind card's water-under-the-gusts part), on `floor_test` at noon in the calm. Before is the old game (HEAD `80423b7`) built on its own, measured before the rebase; after is the tree rebased onto `bc561f1` (wind enhancements), re-run:
+
+| | WebGPU before | WebGPU after | WebGL 2 before | WebGL 2 after |
+|---|---|---|---|---|
+| (1) bevel strip light / level part (bar under 0.9) | 1.00 FAIL | 0.79 ok | 0.97 FAIL | 0.74 ok |
+| (2) face band, pitch 25 (bar 15) | 33.8 FAIL | 10.8 ok | 37.8 FAIL | 4.7 ok |
+| (2) face band, pitch 40 (bar 15) | 3.7 ok | 6.1 ok | 3.8 ok | 6.2 ok |
+| (3) seam step (bar 4 px) | 51 FAIL | 0 ok | 52 FAIL | 0 ok |
+
+Before: 45 ok and 3 FAIL on each backend, all in the shore part (then lettered 5e). After, on the rebased tree: 52 ok on both, with the wind part 5e and the shore part 5f passing (`node tools/watercheck.mjs` and `--webgl`, exit 0). Wind's 5e reads, WebGPU / WebGL 2: sea gusts against none 1.82x / 1.80x, lake 2.06x / 2.09x, far lake 1.53x / 1.53x, wave speed with gusts / without 37 / 35 px and 36 / 33 px. The old stripe doesn't show at pitch 40; pitch 25 catches it. The earlier border check (part 5b) still reads 10 apart on the sea seam and 11 on the lake.
+
+**Runs:** `cargo test --workspace` passes on the rebased tree (world 149, render 52, game 163 with 10 ignored). `tools/check.mjs` passed on the fixed build before the rebase (fpsMedian 60, worst gap 17.9 ms) and was not re-run after it. **Frame time** (`tools/perf.mjs only=maps`, best of 3 alternating runs, before to after): on test_meadow (little water) close 3.22 to 3.22 ms, mid 3.19 to 3.21, whole map 3.19 to 3.21, high shadows 3.23 to 3.25, no shadows 3.21 to 3.19. On `floor_test`, a sea-heavy map (70% sea or water, depths 0 to -8 and the Abyss; old is main `bc561f1` built on its own, new is the rebased tree): close 3.00 to 3.01, mid 2.97 to 2.97, whole map 2.97 to 2.95, 50% resolution 2.95 to 2.96, no shadows 2.94 to 2.94, high shadows 2.94 to 2.93, no creatures 2.99 to 2.99. Every scene is within 0.02 ms, which is noise: the 8 extra `cell_at` loads per pixel on the opaque water path cost nothing measurable. (`floor_test` is a watercheck test map, so it was added to the bundle by a scratch copy of `perf.mjs` for this timing.)
+
+**Gotchas:** `watercheck.mjs` uses a fixed debugging port (9503), so two runs at once share one Chrome and fail at random. A `git archive` copy sharing the work's `CARGO_TARGET_DIR` builds the fixed wasm (file times look up to date): give the old build its own target dir. A shared browser profile can serve the other build from the page's offline cache.
+
+**Still open:** the face to deeper water, seen from the deep side, still reads as a straight edge at the cell's border (as every cliff does). 
+
+<!-- checked: bc561f1 + this card's uncommitted work tree | crates/render/src/shader.wgsl, crates/render/src/shore.rs, crates/render/src/scene.rs, crates/world/src/mesh.rs, tools/watercheck.mjs -->
 
 ## Update 2026-12-10: no seams, steady ripples near the shore, calm foam, a swash that draws back (adjusts the 2026-12-09 sections below)
 

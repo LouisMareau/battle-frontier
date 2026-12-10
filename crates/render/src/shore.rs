@@ -83,12 +83,42 @@ pub const DEEP_TINT: [f32; 3] = [0.35, 0.45, 0.7];
 /// them reads as water over sand, its ripples seen (the shader's `SURFACE_DEPTH`).
 pub const SURFACE_DEPTH: f32 = 1.0;
 
-/// The floor's depth under a water cell right at its surface (which has none drawn under it),
-/// `under` the depth there smoothed over the four nearest cells' centres: `SURFACE_DEPTH` at
-/// least, and twice `under`, so at its edge with a cell `D` levels deeper (`under` is `D / 2`
+/// The floor's depth under a water cell right at its surface (whose floor is drawn a hair under
+/// it), `under` the depth there smoothed over the four nearest cells' centres: `SURFACE_DEPTH`
+/// at least, and twice `under`, so at its edge with a cell `D` levels deeper (`under` is `D / 2`
 /// there) it's `D`, that cell's own (the shader's `surface_depth`).
 pub fn surface_depth(under: f32) -> f32 {
     SURFACE_DEPTH.max(2.0 * under)
+}
+
+/// How deep what the view meets of a water cell right at its surface is taken to be, seen
+/// through the see-through water (its floor's bevel, its faces down to deeper water): as deep
+/// as it is, `depth`, but never less than `surface_depth`, as its solid part shows its floor
+/// (the shader's `floor_through`), so the two meet with no line and the faces meet the deeper
+/// floor at their foot with none.
+pub fn shallow_depth(depth: f32, under: f32) -> f32 {
+    depth.max(surface_depth(under))
+}
+
+/// How far in from a side a cell's floor bevels down to lower ground beside it
+/// (`world::mesh::CHAMFER`; the shader's `BEVEL`).
+pub const BEVEL: f32 = 0.22;
+
+/// Whether a point (`u`, `v` across the cell from its north-west corner, 0 to 1) of a cell on
+/// `own` lies over its floor's bevel down to lower ground, as `world::mesh::Edges` bevels a
+/// top: by a side that steps down (`sides`: north, south, west, east), or a corner where only
+/// the cell across it does (`across`: north-west, north-east, south-west, south-east). Where a
+/// water cell right at its surface is, its surface is see-through, the bevel seen as it's drawn;
+/// elsewhere it's solid (the shader's `over_bevel`).
+pub fn over_bevel(own: i8, sides: [i8; 4], across: [i8; 4], u: f32, v: f32) -> bool {
+    let low = sides.map(|l| l < own);
+    let near = [v, 1.0 - v, u, 1.0 - u].map(|d| d < BEVEL);
+    if (0..4).any(|k| low[k] && near[k]) {
+        return true;
+    }
+    let pairs = [(0, 2), (0, 3), (1, 2), (1, 3)];
+    let corner = [u + v, 1.0 - u + v, u + 1.0 - v, 2.0 - u - v];
+    (0..4).any(|k| across[k] < own && !low[pairs[k].0] && !low[pairs[k].1] && corner[k] < BEVEL)
 }
 
 /// How much more of its own light a floor under the water gets at the brightest of its
@@ -656,6 +686,56 @@ mod tests {
         assert!(steps.windows(2).all(|w| w[1] >= w[0] && w[1] - w[0] < 0.03), "{steps:?}");
         // the floor shows through it as through a level of water: sand, teal-tinted
         assert_eq!(absorb(SURFACE_DEPTH, 1.0), absorb(1.0, 1.0));
+    }
+
+    /// Seen through the see-through water, a cell at its surface (its floor's bevel, its face
+    /// down to a cell D deeper) is as deep as its solid part shows it, at least: so its face
+    /// is one shade from the surface down to its foot, that shade the deeper floor's there,
+    /// and the edge shows once, wherever the view comes from (no band of a shallower shade
+    /// down the face, whose foot would move as the view turns).
+    #[test]
+    fn a_cell_at_its_surface_is_one_depth_down_its_face_to_the_deeper_floor() {
+        for deeper in 1..=4 {
+            let d = deeper as f32;
+            // on the face, at the cells' shared edge (`under` is d / 2 there), from the surface
+            // down to its foot: all of it as deep as the deeper floor
+            for k in 0..=10 {
+                let real = d * k as f32 / 10.0;
+                assert_eq!(shallow_depth(real, d / 2.0), d, "{real} down a face of {d}");
+            }
+        }
+        // its floor, a hair under it, as its solid part shows it, and its bevel too
+        assert_eq!(shallow_depth(0.02, 0.0), SURFACE_DEPTH);
+        assert_eq!(shallow_depth(0.24, 0.3), surface_depth(0.3));
+    }
+
+    /// A cell's floor is bevelled within BEVEL of a side down to lower ground, and across a
+    /// corner where only the cell across it is lower, as the world's mesh bevels it: nowhere
+    /// else, so the surface over a level floor stays solid.
+    #[test]
+    fn the_bevel_is_where_the_floor_steps_down() {
+        let level = [0i8; 4];
+        // level all round: no bevel anywhere
+        for (u, v) in [(0.01, 0.01), (0.5, 0.5), (0.99, 0.1), (0.1, 0.99)] {
+            assert!(!over_bevel(0, level, level, u, v), "{u}, {v}");
+        }
+        // east steps down: a strip BEVEL wide along the east side, the rest level
+        let east = [0, 0, 0, -1];
+        assert!(over_bevel(0, east, level, 0.9, 0.5) && over_bevel(0, east, level, 0.79, 0.02));
+        assert!(!over_bevel(0, east, level, 0.77, 0.5) && !over_bevel(0, east, level, 0.1, 0.5));
+        // higher ground beside it (a bank): no bevel, the water stays solid there
+        assert!(!over_bevel(0, [1, 1, 1, 1], [1; 4], 0.05, 0.05));
+        // the Abyss, and the deeper floor, are lower
+        assert!(over_bevel(0, [i8::MIN, 0, 0, 0], level, 0.5, 0.1));
+        // only the cell across the south-east corner lower: that corner cut, across it
+        let se = [0, 0, 0, -1];
+        assert!(over_bevel(0, level, se, 0.9, 0.9) && !over_bevel(0, level, se, 0.85, 0.9));
+        assert!(!over_bevel(0, level, se, 0.1, 0.1));
+        // lower all round past a south side that steps down: its strip, and the north corners
+        // cut, their sides level
+        let south = [0, -1, 0, 0];
+        assert!(over_bevel(0, south, [-1; 4], 0.5, 0.9) && over_bevel(0, south, [-1; 4], 0.1, 0.1) && over_bevel(0, south, [-1; 4], 0.9, 0.05));
+        assert!(!over_bevel(0, south, [-1; 4], 0.5, 0.5) && !over_bevel(0, south, [-1; 4], 0.15, 0.15));
     }
 
     /// The water's colour darkens in painted bands: flat-ish inside a band, stepping softly

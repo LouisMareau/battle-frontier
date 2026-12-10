@@ -2981,6 +2981,12 @@ mod tests {
         }
         assert!(SHADER.contains("let path = depth / max(down, 0.5);") && SHADER.contains("return exp(-ABSORB * path) * floor_seen(depth);"), "the shader's absorb as shore's");
         assert!(SHADER.contains("return max(SURFACE_DEPTH, 2.0 * under);"), "the shader's surface_depth as shore's");
+        // a water cell at its surface: seen through the water as deep as its solid part shows
+        // it, and solid only off its floor's bevel (no fake floor painted over a drawn one)
+        assert!(SHADER.contains(&format!("const BEVEL: f32 = {:?};", crate::shore::BEVEL)), "BEVEL in the shader too");
+        assert!(SHADER.contains("depth = max(depth, surface_depth(depth_under(hit.xz - place.offset.xz, w.y)));"), "the shader's shallow_depth as shore's");
+        assert!(SHADER.contains("let cuts = across & !(low.xxyy | low.zwzw);") && SHADER.contains("&& !over_bevel(cell, "), "the shader's over_bevel as shore's, the surface see-through over it");
+        assert!(!SHADER.contains("RIM_OPEN") && !SHADER.contains("seen.x < 0.0"), "no fake floor painted down a face at the surface");
         let [a, b, c, d] = crate::shore::DEPTH_BANDS;
         let bands = format!("const DEPTH_BANDS: vec4<f32> = vec4<f32>({a:?}, {b:?}, {c:?}, {d:?});");
         assert!(SHADER.contains(&bands), "{bands} in the shader too");
@@ -3797,7 +3803,7 @@ mod tests {
     }
 
     #[test]
-    fn the_open_top_of_a_rims_face_under_the_water_is_water_not_a_dark_line() {
+    fn a_rim_at_its_surface_shows_its_bevel_and_one_shade_down_its_face() {
         let _turn = turn();
         let devices: Vec<_> = [gpu(), webgl_limits()].into_iter().flatten().collect();
         if devices.is_empty() {
@@ -3825,7 +3831,8 @@ mod tests {
             put(1, 0, [40, 110, 160, 255]);
             put(1, 1, [90, 170, 200, 255]);
             put(1, 2, [1, 128, 1, 0]);
-            put(1, 3, [92, 125, 143, 255]);
+            // (the rim's rock green, to tell from the sand of a floor painted at the surface)
+            put(1, 3, [20, 230, 20, 255]);
             r.set_world_ground(&device, &queue, "rim", &WorldGround { cells: &cells, size: [(w + 2) as u32, (h + 2) as u32], palette: &palette, palette_width: 2, level_height: 1.0 });
             r.set_world_place("rim", Place::default());
             let quad = |v: &mut Vec<MapVertex>, i: &mut Vec<u32>, ps: [[f32; 3]; 4], n: [f32; 3], uv: [f32; 2], rock: f32| {
@@ -3833,8 +3840,11 @@ mod tests {
                 v.extend(ps.map(|pos| MapVertex { pos, normal: n, uv, color: [1.0, 1.0, 1.0, rock], toon: 0.0, wind: [0; 4] }));
                 i.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
             };
-            // the floor's tops; the rim's face down to them from under its open top (its bevel,
-            // left out with its top: nothing behind it but the black sky); the surface over all
+            // as `world::mesh` draws it: the floor's tops; the rim's floor a hair under its
+            // surface, bevelled down to the deep water (all rock down its bevel here, so it
+            // tells from the sand a solid surface shows); its face down from the bevel's foot;
+            // the surface over all
+            let (c, sink) = (crate::shore::BEVEL, 0.02);
             let (mut v, mut i) = (vec![], vec![]);
             let (mut fv, mut fi) = (vec![], vec![]);
             let (mut sv, mut si) = (vec![], vec![]);
@@ -3844,11 +3854,17 @@ mod tests {
                     let uv = [fx + 0.5, fz + 0.5];
                     if x >= 4 {
                         quad(&mut v, &mut i, [[fx, -3.0, fz], [fx + 1.0, -3.0, fz], [fx + 1.0, -3.0, fz + 1.0], [fx, -3.0, fz + 1.0]], [0.0, 1.0, 0.0], uv, 0.0);
+                    } else if x == 3 {
+                        quad(&mut v, &mut i, [[fx, -sink, fz], [4.0 - c, -sink, fz], [4.0 - c, -sink, fz + 1.0], [fx, -sink, fz + 1.0]], [0.0, 1.0, 0.0], uv, 0.0);
+                        let n = Vec3::new(c, c, 0.0).normalize().to_array();
+                        quad(&mut v, &mut i, [[4.0 - c, -sink, fz], [4.0, -sink - c, fz], [4.0, -sink - c, fz + 1.0], [4.0 - c, -sink, fz + 1.0]], n, uv, 1.0);
+                    } else {
+                        quad(&mut v, &mut i, [[fx, -sink, fz], [fx + 1.0, -sink, fz], [fx + 1.0, -sink, fz + 1.0], [fx, -sink, fz + 1.0]], [0.0, 1.0, 0.0], uv, 0.0);
                     }
                     quad(&mut sv, &mut si, [[fx, 0.0, fz], [fx + 1.0, 0.0, fz], [fx + 1.0, 0.0, fz + 1.0], [fx, 0.0, fz + 1.0]], [0.0, 1.0, 0.0], uv, 0.0);
                 }
                 let fz = z as f32;
-                quad(&mut fv, &mut fi, [[4.0, -3.0, fz], [4.0, -0.22, fz], [4.0, -0.22, fz + 1.0], [4.0, -3.0, fz + 1.0]], [1.0, 0.0, 0.0], [3.5, fz + 0.5], 1.0);
+                quad(&mut fv, &mut fi, [[4.0, -3.0, fz], [4.0, -c, fz], [4.0, -c, fz + 1.0], [4.0, -3.0, fz + 1.0]], [1.0, 0.0, 0.0], [3.5, fz + 0.5], 1.0);
             }
             r.set_chunk(&device, "rim", "tops", (0, 0), &[(WHITE.to_string(), v, i)]);
             r.set_chunk(&device, "rim", CLIFFS, (0, 0), &[(WHITE.to_string(), fv, fi)]);
@@ -3867,17 +3883,34 @@ mod tests {
             frame.radiance = Radiance { bloom: 0.0, gi: 0.0, ..Radiance::default() };
             let size = 192u32;
             let wet = pixels_of(&mut r, &device, &queue, &frame, size);
-            // the brightness where the view meets a point (on the surface in front of it)
-            let at = |x: f32, y: f32, z: f32| {
+            // the colour where the view meets a point (on the surface in front of it), linear
+            let rgb = |x: f32, y: f32, z: f32| {
                 let c = view_proj * Vec4::new(x, y, z, 1.0);
                 let (px, py) = (((c.x / c.w) * 0.5 + 0.5) * size as f32, (0.5 - (c.y / c.w) * 0.5) * size as f32);
                 let i = (py as usize * size as usize + px as usize) * 4;
                 let lin = |v: u8| (v as f32 / 255.0).powf(2.2);
-                lin(wet[i]) * 0.2126 + lin(wet[i + 1]) * 0.7152 + lin(wet[i + 2]) * 0.0722
+                [lin(wet[i]), lin(wet[i + 1]), lin(wet[i + 2])]
             };
-            let open = at(4.01, -0.1, 8.0);
-            let wall = at(4.01, -1.5, 8.0);
-            assert!(open > 0.02 && open > wall * 0.5, "the water under the rim's edge is water, not a dark line: {open:.3} by the wall under it {wall:.3}");
+            let at = |x: f32, y: f32, z: f32| {
+                let [r, g, b] = rgb(x, y, z);
+                r * 0.2126 + g * 0.7152 + b * 0.0722
+            };
+            // its bevel seen as it's drawn (green rock), over its face and through the surface
+            // over it (the view there meets it a little further on), never a floor painted at
+            // the surface (sand), as its level floor is
+            let green = |[r, g, b]: [f32; 3]| g / (r + b).max(1e-4);
+            let level = green(rgb(2.0, 0.0, 8.0));
+            for (x, y) in [(4.01, -0.1), (4.01, -0.16), (3.9, 0.0)] {
+                let bevel = green(rgb(x, y, 8.0));
+                assert!(bevel > level * 1.3, "the rim's bevel at {x}, {y} seen through the water as drawn: {bevel:.2} against its level floor's {level:.2}");
+            }
+            // its face one shade from its top down to its foot, as deep as the floor there (the
+            // darkest of a few points each, off the rock's bright seams): no band of a
+            // shallower shade at its top, whose foot would move as the view turns
+            let darkest = |ys: &[f32]| ys.iter().map(|&y| at(4.01, y, 8.0)).fold(f32::MAX, f32::min);
+            let top = darkest(&[-0.26, -0.3, -0.34, -0.38]);
+            let wall = darkest(&[-0.6, -0.8, -1.0, -1.2, -1.4, -1.6, -1.8, -2.0, -2.2, -2.4, -2.6, -2.8]);
+            assert!(top > 0.02 && (top - wall).abs() < 0.15 * wall.max(top), "the rim's face one shade down: {top:.3} at its top, {wall:.3} under it");
         }
     }
 

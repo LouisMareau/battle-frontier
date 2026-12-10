@@ -913,7 +913,7 @@ fn is_beach(t: i32) -> bool {
 // first (`absorb`: ABSORB of each a level the view crosses), so a floor goes teal, then dark,
 // then is the water's own colour. That colour is darker and bluer the deeper it is
 // (`depth_shade`: toward DEEP_TINT of itself, each channel, all of it at DEEP_FULL levels down).
-// A water cell right at its surface has no floor drawn under it: its floor is SEABED as if
+// A water cell right at its surface has its floor a hair under it, but it's seen as if
 // SURFACE_DEPTH levels down, deeper toward a deeper cell beside it (`surface_depth`). Which
 // water it is: a water cell's own terrain, else the shore field's fourth
 // (`shore::sea_terrain`), -1 when the map has no water to take it from (then the sea's colours
@@ -1562,14 +1562,33 @@ fn ground_lit(i: MapOut, c: vec3<f32>, n: vec3<f32>, shine: f32, glowing: vec3<f
 // how many steps down the view the water's floor is looked for (as far as FLOOR_GONE levels
 // down: no deeper floor shows)
 const FLOOR_STEPS: i32 = 10;
-// how far down a water cell's face at its surface is open (`world::mesh::CHAMFER`, the bevel
-// left out with its top, and a hair)
-const RIM_OPEN: f32 = 0.25;
+// how far in from a side a cell's floor bevels down to lower ground beside it
+// (`world::mesh::CHAMFER`, `shore::BEVEL`)
+const BEVEL: f32 = 0.22;
+
+// is `fc` (across the cell from its north-west corner, 0 to 1) over the bevel of `own_cell`'s
+// floor down to lower ground: by a side that steps down, or a corner where only the cell across
+// it does, as `world::mesh::Edges` bevels a top (`shore::over_bevel`)
+fn over_bevel(own_cell: vec2<i32>, fc: vec2<f32>) -> bool {
+    let own = cell_at(own_cell).y;
+    let low = vec4<bool>(cell_at(own_cell + vec2<i32>(0, -1)).y < own, cell_at(own_cell + vec2<i32>(0, 1)).y < own, cell_at(own_cell + vec2<i32>(-1, 0)).y < own, cell_at(own_cell + vec2<i32>(1, 0)).y < own);
+    let near = vec4<f32>(fc.y, 1.0 - fc.y, fc.x, 1.0 - fc.x) < vec4<f32>(BEVEL);
+    if (any(low & near)) {
+        return true;
+    }
+    let across = vec4<bool>(cell_at(own_cell + vec2<i32>(-1, -1)).y < own, cell_at(own_cell + vec2<i32>(1, -1)).y < own, cell_at(own_cell + vec2<i32>(-1, 1)).y < own, cell_at(own_cell + vec2<i32>(1, 1)).y < own);
+    let cuts = across & !(low.xxyy | low.zwzw);
+    let corner = vec4<f32>(fc.x + fc.y, 1.0 - fc.x + fc.y, fc.x + 1.0 - fc.y, 2.0 - fc.x - fc.y) < vec4<f32>(BEVEL);
+    return any(cuts & corner);
+}
 
 // how much of the floor's light comes up through the water to `w` on its surface, each
 // channel (`absorb` of how deep the floor is where the view meets it: a top, or a face of a cell
-// higher than the one before it), none from the Abyss (bottomless) or past FLOOR_GONE levels;
-// -1 where it's the open top of a water cell's face at its surface
+// higher than the one before it), none from the Abyss (bottomless) or past FLOOR_GONE levels.
+// A water cell right at its surface (its floor a hair under it, bevelled down to deeper water,
+// its faces down from the surface) is taken as deep as `water_top` takes it, `surface_depth`,
+// floor, bevel and faces alike, so they meet its solid part, and the deeper floor at their foot,
+// with no line, wherever the view comes from
 fn floor_through(w: vec3<f32>) -> vec3<f32> {
     let lh = g.world.z;
     let ray = normalize(w - g.camera.xyz);
@@ -1593,6 +1612,7 @@ fn floor_through(w: vec3<f32>) -> vec3<f32> {
             // cell's face that's met)
             let on_top = top < w.y - 0.001 * lh && (t >= stride * f32(k - 1) || all(at == was));
             var along = t;
+            var shallow = false;
             if (!on_top) {
                 // the face: where the view crosses into the cell from the one before; through
                 // a corner, into the cell beside first if that one's top is already over it
@@ -1612,16 +1632,16 @@ fn floor_through(w: vec3<f32>) -> vec3<f32> {
                     }
                 }
                 along = clamp(along, stride * f32(k - 1), stride * f32(k));
-                // the top of a water cell's face at its surface is open (its top, bevel and all,
-                // left out for the surface): there it's that cell's floor that's seen, never drawn
-                // (-1, `water_layer` shows it as `water_top` does), not what's behind
-                if (water_kind(face.x) > 0 && face_top >= w.y - 0.01 * lh && w.y + ray.y * along > face_top - RIM_OPEN) {
-                    return vec3<f32>(-1.0);
-                }
+                // (a water cell right at its surface: its floor, a hair under it, or its face)
+                shallow = water_kind(face.x) > 0 && face_top >= w.y - 0.01 * lh;
             }
             let hit = w + ray * along;
             // (the hit is on the view's ray, so the water crossed is its depth over `down`)
-            return absorb(max(w.y - hit.y, 0.0) / lh, -ray.y);
+            var depth = max(w.y - hit.y, 0.0) / lh;
+            if (shallow) {
+                depth = max(depth, surface_depth(depth_under(hit.xz - place.offset.xz, w.y)));
+            }
+            return absorb(depth, -ray.y);
         }
         was = at;
     }
@@ -1652,14 +1672,16 @@ fn cell_under(i: MapOut) -> vec2<i32> {
 }
 
 // the water's surface (`world::mesh::Grown::water`) over a water cell right at its surface (its
-// top left out for it)? There it's solid (`fs_water`: nothing is drawn under it), its floor
-// and the water over it worked out in one go as the see-through water does it (`water_top`),
-// the land of the shore reaching into it, its swash, drawn as that top always was; over
-// anything deeper it's see-through (`fs_water_absorb`, `fs_water_add`).
+// floor a hair under it) where that floor is level? There it's solid (`fs_water`: the floor
+// under it loses to it), its floor and the water over it worked out in one go as the
+// see-through water does it (`water_top`), the land of the shore reaching into it, its swash,
+// drawn as that top always was; over anything deeper, the floor's bevel down to lower ground
+// too, it's see-through (`fs_water_absorb`, `fs_water_add`), the floor as it's drawn.
 fn at_surface(i: MapOut) -> bool {
-    let own = cell_at(cell_under(i));
+    let cell = cell_under(i);
+    let own = cell_at(cell);
     let lh = g.world.z;
-    return water_kind(own.x) > 0 && place.offset.y + f32(own.y) * lh >= i.world.y - 0.01 * lh;
+    return water_kind(own.x) > 0 && place.offset.y + f32(own.y) * lh >= i.world.y - 0.01 * lh && !over_bevel(cell, i.world.xz - place.offset.xz - vec2<f32>(cell));
 }
 
 // a water cell right at its surface: the land and swash as `ground_color` draws them; on the
@@ -1680,8 +1702,8 @@ fn water_top(i: MapOut) -> Solid {
     return o;
 }
 
-// how much of the floor of a water cell right at its surface (never drawn: `surface_depth`
-// levels under it, `under` the smoothed depth there) comes up through the water at `i`
+// how much of the floor of a water cell right at its surface (taken as `surface_depth` levels
+// under it, `under` the smoothed depth there) comes up through the water at `i`
 fn bed_through(i: MapOut, under: f32) -> vec3<f32> {
     let ray = normalize(i.world - g.camera.xyz);
     return absorb(surface_depth(under), -ray.y);
@@ -1726,19 +1748,13 @@ fn water_layer(i: MapOut) -> WaterLayer {
     let sh = shore_at(p);
     let under = depth_under(p, i.world.y);
     let gr = water(water_kind_of(sea), sea, pg, min(sh.d + shore_wobble(pg), 0.0), sh.land, depth_shade(painted_depth(under, shore_wobble(pg))), smoothstep(0.0, 1.0, sh.abyss));
-    let seen = floor_through(i.world);
-    // (into the open top of a water cell's face at its surface: that cell's own floor, never
-    // drawn, as `water_top` shows it)
-    if (seen.x < 0.0) {
-        return layered(i, gr, vec3<f32>(0.0), bed_through(i, under), surface_depth(under), sh.abyss, own_cell, fc);
-    }
-    return layered(i, gr, seen, vec3<f32>(0.0), under, sh.abyss, own_cell, fc);
+    return layered(i, gr, floor_through(i.world), vec3<f32>(0.0), under, sh.abyss, own_cell, fc);
 }
 
 // the water `gr` over a floor of which `seen` comes up through it (each channel; what's drawn
 // under it), and `bed` of SEABED, not drawn (`bed_through`: the floor of a water cell right at
-// its surface), `depth` how deep that floor is (levels, for its caustics), `abyss` of the Abyss
-// under it (none of either there)
+// its surface, under its solid part), `depth` how deep that floor is (levels, for its
+// caustics), `abyss` of the Abyss under it (none of either there)
 fn layered(i: MapOut, gr: Ground, seen: vec3<f32>, bed: vec3<f32>, depth: f32, abyss: f32, own_cell: vec2<i32>, fc: vec2<f32>) -> WaterLayer {
     // (its foam and marks hide the floor as its colour does: `shine` is what they leave; and
     // a VEIL of its colour lies over the floor, as a painter washes the shallows: as much as
