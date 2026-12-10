@@ -248,7 +248,7 @@ impl MapEditor {
                     crate::platform::set_hook("uiPostWindStrengthRect", &format!("{:.0},{:.0},{:.0},{:.0}", r.rect.left(), r.rect.top(), r.rect.width(), r.rect.height()));
                     ui.end_row();
                     ui.label("Gusts");
-                    let r = ui.add(egui::Slider::new(&mut w.gusts, 0.0..=1.0)).on_hover_text("0: steady, 1: all in gusts");
+                    let r = ui.add(egui::Slider::new(&mut w.gusts, 0.0..=1.0)).on_hover_text("0: an even wind (grass still sways together in waves rolling downwind), 1: all in gusts (fronts that lean the grass harder and swell the water as they roll downwind)");
                     mark("uiPostWindGusts", &r);
                     ui.end_row();
                 });

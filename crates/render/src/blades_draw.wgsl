@@ -40,8 +40,9 @@ fn unseen() -> MapOut {
 }
 
 // the wind on a blade: how far its tip goes downwind, as a share of its height, by the wind's
-// strength alone (`wind_give`, with its gusts, swaying in its own time; its terrain's
-// rigidity takes its share off in `blown`); and a flutter across
+// strength alone (`wind_give`, leaning with its neighbours as the gusts roll by and a little
+// in its own time, `gust_lean`; its terrain's rigidity takes its share off in `blown`); and a
+// flutter across
 fn blade_wind(at: vec3<f32>, phase: f32) -> vec3<f32> {
     let s = g.wind.z;
     if (s <= 0.0) {
@@ -50,7 +51,7 @@ fn blade_wind(at: vec3<f32>, phase: f32) -> vec3<f32> {
     let way = vec3<f32>(g.wind.x, 0.0, g.wind.y);
     let ph = phase * 6.2832 + dot(at.xz, vec2<f32>(0.11, 0.07));
     let gust = gust_at(at.xz);
-    let push = wind_give(s) * gust * (0.5 + 0.5 * sin(g.wind_b.z + ph));
+    let push = wind_give(s) * gust_lean(at.xz, gust, ph);
     let across = vec3<f32>(-way.z, 0.0, way.x);
     let flutter = (0.25 + 0.75 * s) * gust * 0.08 * sin(g.wind_b.w + ph * 3.1);
     return way * push + across * flutter;

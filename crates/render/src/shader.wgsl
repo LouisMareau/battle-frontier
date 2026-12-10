@@ -49,7 +49,8 @@ struct Globals {
     retro_b: vec4<f32>,
     // the wind: xy the way it blows on the ground (x, z), z how strong (0 to 1), w how gusty;
     // b: xy how far its gusts have gone (cells), z the sway's phase, w the flutter's
-    // (radians); c: x the ripples' phase (turns). Its clocks are added up frame
+    // (radians); c: x the ripples' phase (turns), z how far it has blown (cells, whichever
+    // way: the gusts' fronts go that far downwind). Its clocks are added up frame
     // by frame (a change of the wind turns them, never jumps them).
     wind: vec4<f32>,
     wind_b: vec4<f32>,
@@ -251,11 +252,16 @@ fn look(world: vec3<f32>, n: vec3<f32>, toon: f32) -> vec4<u32> {
 
 // ---------------------------------------------------------------- the wind
 
-// how much stronger the wind is at a point just now, about 1: gusts are broad patches of
-// stronger wind going by with it (as much of it as `g.wind.w` says)
+// how much stronger the wind is at a point just now, about 1: gusts are fronts of stronger
+// wind rolling by with it (as much of it as `g.wind.w` says), long across the wind (some 30
+// cells) and short along it (some 10), going downwind as far as it has blown (`g.wind_c.z`,
+// cells); a finer part of them a little slower, so a front grows and fades as it goes
 fn gust_at(p: vec2<f32>) -> f32 {
-    let q = (p - g.wind_b.xy) * 0.06;
-    let n = noise(q) * 0.65 + noise(q * 2.3 + 7.1) * 0.35;
+    let way = g.wind.xy;
+    let along = dot(p, way) - g.wind_c.z;
+    let across = dot(p, vec2<f32>(-way.y, way.x));
+    let n = noise(vec2<f32>(along * 0.1, across * 0.035)) * 0.65
+        + noise(vec2<f32>((along + 0.3 * g.wind_c.z) * 0.23, across * 0.08) + 7.1) * 0.35;
     return mix(1.0, 0.35 + 1.45 * n, g.wind.w);
 }
 
@@ -297,6 +303,18 @@ fn wind_give(s: f32) -> f32 {
     return 0.9 * pow(max(s, 0.0), 0.6);
 }
 
+// how far the wind leans what gives to it at `p`, as a share of `wind_give`: by the gust
+// where it stands (`gust`, `gust_at`: half way in a steady wind, nearly all the way in a gust,
+// little in a lull), swinging about that with its neighbours in waves rolling downwind with
+// the fronts (as far as it has blown, `g.wind_c.z`; some 29 cells apart, three quarters of its
+// lean each way, even with no gusts), each a little in its own time (`ph` its own phase), so
+// a field sways together, never in step
+fn gust_lean(p: vec2<f32>, gust: f32, ph: f32) -> f32 {
+    let lean = clamp(0.5 + 1.4 * (gust - 1.0), 0.05, 1.1);
+    let wave = sin(0.22 * (g.wind_c.z - dot(p, g.wind.xy)) + 0.15 * ph);
+    return lean * (1.0 + 0.75 * wave) + 0.05 * sin(1.3 * g.wind_b.z + ph);
+}
+
 // a point of something painted for the wind, moved by it: `w` its weights (sway, flutter,
 // phase, its height above its foot over 8 cells). It leans downwind as far as its sway, its
 // height and the wind (with its gust) say, swaying about that, and flutters quickly up and
@@ -321,10 +339,10 @@ fn swayed(p: vec3<f32>, w: vec4<f32>) -> vec3<f32> {
     }
     let way = vec3<f32>(g.wind.x, 0.0, g.wind.y);
     let height = w.w * 8.0;
-    // its own time, and a little of where it stands (a gust goes through a wood, not all at once)
+    // its own time, and a little of where it stands
     let phase = w.z * 6.2832 + dot(p.xz, vec2<f32>(0.11, 0.07));
     let gust = gust_at(p.xz);
-    let lean = wind_give(s) * gust * (0.5 + 0.5 * sin(g.wind_b.z + phase));
+    let lean = wind_give(s) * gust_lean(p.xz, gust, phase);
     let bend = w.x * lean * (0.18 + 0.22 * height);
     var q = out + way * bend;
     // bent over, a tip comes down a little
@@ -1135,6 +1153,13 @@ fn swell(land: vec2<f32>) -> f32 {
     return 0.75 * (1.0 + 0.65 * g.wind.z * dot(g.wind.xy, land));
 }
 
+// how much bigger the water's waves and ripples are under a gust (`gust`, `gust_at`): some a
+// quarter at a front's peak, a little smaller in a lull, never faster (exactly 1 when the
+// wind's steady)
+fn gust_swell(gust: f32) -> f32 {
+    return 1.0 + 0.7 * (gust - 1.0);
+}
+
 // how hard the wind pushes inland water onto this shore: as much as it blows to the land
 fn onshore(land: vec2<f32>) -> f32 {
     return clamp(dot(g.wind.xy, land), 0.0, 1.0) * g.wind.z;
@@ -1179,18 +1204,20 @@ fn water(kind: i32, t: i32, pg: vec2<f32>, d: f32, land_way: vec2<f32>, deep: f3
         // (the waves' speed never changes from place to place: only how big they are)
         let k = mix(0.45, 1.25, smoothstep(9.0, 0.0, depth));
         let strong = swell(land);
+        // bigger under a gust (its crests no faster: the phase never sees it)
+        let gust = gust_swell(gust_at(pg));
         let ph = d * k - time * 0.38 + fbm(pg * 0.22) * 0.8;
         let wave = 0.5 + 0.5 * sin(ph * TAU);
         let crest = smoothstep(0.8, 0.97, wave);
-        col = col * (1.0 - 0.12 * strong * (1.0 - wave));
+        col = col * (1.0 - 0.12 * strong * gust * (1.0 - wave));
         // its crest a stroke of the shallows' colour, a dab of light on its top
-        let crests = smoothstep(0.84, 0.9, wave) * 0.3 * min(strong, 1.2);
+        let crests = smoothstep(0.84, 0.9, wave) * 0.3 * min(strong, 1.2) * gust;
         col = mix(col, c2 * STROKE_LIGHT, crests);
-        let dab = smoothstep(0.95, 0.99, wave) * DAB * min(strong, 1.2);
+        let dab = smoothstep(0.95, 0.99, wave) * DAB * min(strong, 1.2) * gust;
         col = mix(col, vec3<f32>(1.0), dab);
         marks = 1.0 - (1.0 - crests) * (1.0 - dab);
-        slope = land * cos(ph * TAU) * 0.22 * strong;
-        let breaking = smoothstep(2.6, 0.3, depth) * strong;
+        slope = land * cos(ph * TAU) * 0.22 * strong * gust;
+        let breaking = smoothstep(2.6, 0.3, depth) * strong * gust;
         foam = foam + crest * breaking * (0.5 + 0.5 * noise(pg * 2.6 + vec2<f32>(time * 0.4, 0.0)));
         let wash = 0.5 + 0.5 * sin((time * 0.38 - d * k) * TAU);
         foam = foam + smoothstep(0.22 + 0.25 * strong * wash, 0.0, depth) * (0.6 + 0.4 * wash);
@@ -1217,14 +1244,15 @@ fn water(kind: i32, t: i32, pg: vec2<f32>, d: f32, land_way: vec2<f32>, deep: f3
         let wave_shore = 0.5 + 0.5 * sin(ph_shore * TAU);
         let lines = mix(smoothstep(0.8, 0.93, wave), smoothstep(0.8, 0.93, wave_shore), near);
         let broken = mix(smoothstep(0.35, 0.6, noise(vec2<f32>(u * 0.9 - time * 0.4, v * 0.35))), smoothstep(0.35, 0.6, noise(vec2<f32>(-shore_d * 0.9 - time * 0.4, 0.0) + pg * 0.35)), near);
-        // faint in the calm, bold in the wind
-        let bold = (0.25 + 0.75 * s) * gust_at(pg) * off;
+        // faint in the calm, bold in the wind, bolder and steeper under a gust
+        let gust = gust_at(pg);
+        let bold = (0.25 + 0.75 * s) * gust * off;
         let ripples = lines * broken * bold * 0.5;
         col = mix(col, c2 * STROKE_LIGHT, ripples);
         // a dab of light along each stroke's middle
         let dab = mix(smoothstep(0.97, 0.995, wave), smoothstep(0.97, 0.995, wave_shore), near) * broken * bold * DAB;
         col = mix(col, vec3<f32>(1.0), dab);
-        slope = mix(go * cos(ph * TAU), land * cos(ph_shore * TAU), near) * 0.12 * (0.15 + 0.85 * s) * off;
+        slope = mix(go * cos(ph * TAU), land * cos(ph_shore * TAU), near) * 0.12 * (0.15 + 0.85 * s) * gust_swell(gust) * off;
         let w = noise(pg * 1.2 + vec2<f32>(time * 0.25, time * 0.1)) + noise(pg * 2.1 - vec2<f32>(time * 0.15, time * 0.3));
         let glints = smoothstep(1.3, 1.4, w) * 0.4 * (1.0 - 0.6 * s) * off;
         col = mix(col, c2, glints);

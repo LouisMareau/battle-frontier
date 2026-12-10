@@ -257,7 +257,7 @@ struct Globals {
     retro_b: [f32; 4],
     /// the wind: xy the way it blows (x, z), z how strong, w how gusty; b: xy how far its gusts
     /// have gone (cells), z the sway's phase, w the flutter's (radians); c: x the ripples'
-    /// phase (turns)
+    /// phase (turns), z how far it has blown (cells, whichever way)
     wind: [f32; 4],
     wind_b: [f32; 4],
     wind_c: [f32; 4],
@@ -308,13 +308,15 @@ pub struct Pusher {
 const CLOUD_WIND: glam::Vec2 = glam::Vec2::new(0.928, 0.371);
 
 /// What moves with the wind at the wind's speed, added up frame by frame: where its gusts and
-/// the clouds have got to, the phases of the sway, the flutter and the ripples, how
+/// the clouds have got to, how far it has blown whichever way (the gusts' fronts, drawn along
+/// its way, go that far), the phases of the sway, the flutter and the ripples, how
 /// far the clouds have morphed. A change of the wind's way or strength turns them or speeds
 /// them up from where they are; were they its speed times the time, they'd jump.
 #[derive(Clone, Copy, Debug, Default)]
 struct WindClock {
     last: Option<f32>,
     gusts: Vec2,
+    blown: f64,
     clouds: Vec2,
     sway: f64,
     flutter: f64,
@@ -336,6 +338,7 @@ impl WindClock {
         self.clouds += way * cloud_speed.max(0.0) * dt;
         let dt = dt as f64;
         let s = s as f64;
+        self.blown += (4.2 + 10.0 * s) * dt;
         self.sway = (self.sway + (1.1 + 1.6 * s) * dt) % std::f64::consts::TAU;
         self.flutter = (self.flutter + (7.0 + 9.0 * s) * dt) % std::f64::consts::TAU;
         self.ripple = (self.ripple + (0.7 + 1.6 * s) * dt) % 1.0;
@@ -2091,7 +2094,7 @@ impl SceneRenderer {
                 [way.x, way.y, frame.wind.strength.clamp(0.0, 1.0), frame.wind.gusts.clamp(0.0, 1.0)]
             },
             wind_b: [clock.gusts.x, clock.gusts.y, clock.sway as f32, clock.flutter as f32],
-            wind_c: [clock.ripple as f32, 0.0, 0.0, 0.0],
+            wind_c: [clock.ripple as f32, 0.0, clock.blown as f32, 0.0],
             see_through: frame.see_through.map_or([0.0; 4], |(p, r)| [p.x, p.y, p.z, r.max(0.0)]),
             cut: frame.ceiling.map_or([0.0; 4], |c| [c.at.x, c.at.y, c.at.z, c.radius.max(0.0)]),
             cut_b: frame.ceiling.map_or([0.0; 4], |c| [c.top, c.feet, c.amount.clamp(0.0, 1.0), c.tube.max(0.0)]),
@@ -2991,6 +2994,12 @@ mod tests {
             assert!(SHADER.contains(line), "the swash and the shore's foam as shore's tests take them: {line}");
         }
         assert!(!SHADER.contains("g.wind_c.y"), "no shore foam on the wind's quick laps");
+        // the waves bigger under a gust, never faster: the sea's phase never sees it, the factor
+        // exactly 1 in a steady wind (`gust_at` 1), the shore's wash as it was
+        assert!(SHADER.contains("return 1.0 + 0.7 * (gust - 1.0);") && SHADER.contains("let gust = gust_swell(gust_at(pg));"), "the sea's gust");
+        assert!(SHADER.contains("let ph = d * k - time * 0.38 + fbm(pg * 0.22) * 0.8;"), "the sea's phase, no gust in it");
+        assert!(SHADER.contains("foam = foam + smoothstep(0.22 + 0.25 * strong * wash, 0.0, depth)"), "the shore's wash on the un-gusted swell");
+        assert!(SHADER.contains("* 0.12 * (0.15 + 0.85 * s) * gust_swell(gust) * off;"), "the inland ripples' slope under a gust");
     }
 
     #[test]
@@ -3204,10 +3213,11 @@ mod tests {
             c.step(t, east, 0.2);
             t += 1.0 / 60.0;
         }
-        let (clouds, gusts) = (c.clouds, c.gusts);
+        let (clouds, gusts, blown) = (c.clouds, c.gusts, c.blown);
         assert!((clouds.x - 120.0).abs() < 0.5 && clouds.y.abs() < 1e-3, "ten minutes at 0.2 cells a second, east: {clouds}");
+        assert!((blown - 600.0 * 9.2).abs() < 10.0 && (blown - gusts.length() as f64).abs() < 1.0, "the gusts' fronts as far as the wind has blown: {blown}");
         c.step(t, north, 0.2);
-        assert!((c.clouds - clouds).length() < 0.01 && (c.gusts - gusts).length() < 0.3, "turned, not jumped");
+        assert!((c.clouds - clouds).length() < 0.01 && (c.gusts - gusts).length() < 0.3 && (c.blown - blown).abs() < 0.3, "turned, not jumped");
         for _ in 0..60 {
             t += 1.0 / 60.0;
             c.step(t, north, 0.2);

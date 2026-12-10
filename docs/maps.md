@@ -329,8 +329,10 @@ map with no `format` 2.
   (as a blade painted for the wind would: no weight at its root, the most at its tip), as far
   as the wind's strength and its gusts say (`wind_give`: a breeze shows, a fifth of the
   height at 0.1 and a third at 0.2, a gale lays it nearly flat; what's painted for the wind
-  goes by the same), less by its terrain's Rigidity: no plant has a sway setting of its own,
-  how much anything sways being the wind's and the rigidity's to say;
+  goes by the same; neighbouring blades lean together as a gust front rolls through, each
+  keeping only a small sway of its own: see The wind below), less by its terrain's
+  Rigidity: no plant has a sway setting of its own, how much anything sways being the
+  wind's and the rigidity's to say;
   and whoever walks through it pushes it aside (`trampled`: the frame's `pushers`, the walker,
   the actors where they stand or step and the creatures roaming as much as they're there, the
   nearest the camera first, up to `MAX_PUSHERS` with the ghosts of where each has just been;
@@ -384,11 +386,25 @@ map with no `format` 2.
   Wind sliders; the trees, bushes and flowers that come with it have one), the tall grass.
   It leans downwind, sways about that and flutters (up and down and across the wind, never
   by the way a point faces: the faces meeting at a mesh's edges, as round a leaf made thick,
-  move as one), the taller the further, in gusts that go by in broad patches (a wood moves as
-  one, a wave going through it), shadows included, on the GPU (`swayed` in the vertex
-  shaders). The water ripples and rolls with it, and the
-  clouds' shadows drift its way. How far each of these has gone is added up frame by frame,
-  so a change of wind (its way, its strength) turns them smoothly, nothing jumping.
+  move as one), the taller the further, shadows included, on the GPU (`swayed` in the vertex
+  shaders). **Gusts** are fronts of stronger wind rolling downwind (`gust_at`): long across
+  the wind (some 30 cells) and short along it (some 10), going as fast as the wind has blown
+  (about 4 cells a second in a light breeze, 10 at strength 0.6), a finer part of them a
+  little slower so a front grows and fades as it goes. Grass and what's painted for the wind
+  lean by the gust where they stand (`gust_lean`): half way in a steady wind, nearly all the
+  way in a front, little in a lull. On top of that they sway in waves that roll downwind with
+  the fronts (some 29 cells apart, a lean of up to three quarters more or less than the
+  gust's), each blade keeping a small sway of its own, so a field sways together, a wave
+  going through it (a wood moves as one), and never every blade in step. The water's waves
+  and ripples grow under a gust (`gust_swell`: about a quarter bigger at a front's peak at
+  gusts 0.5, up to half at 1, a little smaller in a lull; their speed and where their crests
+  are never change). **Gusts 0** has no fronts: the wind is even, and the grass and props
+  still sway, together, in those waves rolling downwind (and flutter), around a lean of half
+  the wind's give; the water is as in a steady wind. **Gusts 1** adds the fronts: lulls where
+  the grass leans little, and peaks that lay it nearly flat. Strength 0 stays still whatever
+  the gusts. The clouds' shadows drift the wind's way too. How far each of these has gone is
+  added up frame by frame, so a change of wind (its way, its strength) turns them smoothly,
+  nothing jumping.
 - **Abilities** (`moves`) hold what an ability does in battle, its level-ups, what it
   becomes and its timeline; **FX** records hold hand-drawn flipbooks on simple meshes
   (sheets under `assets/fx/`), made in the editor's FX editor.

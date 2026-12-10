@@ -182,7 +182,9 @@ bands, the colours kept; the interface untouched); and the clouds' shadows drift
 the world (how dark, how big, how fast, how much of the sky; cast along the sun's way from
 the clouds' own height, so they run on unbroken up a cliff, faint by moonlight; slowly
 changing shape as they go, layers of noise each drifting its own way); and the wind (the way it blows, a compass showing it, its strength and its
-gusts). Changes show at once; Save (or Ctrl+S)
+gusts: at 0 the wind is even, the grass and props still sway together in waves rolling
+downwind; at 1 fronts of stronger wind roll by too, leaning them harder and making the
+water's waves and ripples bigger as they pass). Changes show at once; Save (or Ctrl+S)
 writes them into the world settings record, Revert drops them, Defaults starts over.
 
 ## Abilities, the Timeline, the FX editor and the World view

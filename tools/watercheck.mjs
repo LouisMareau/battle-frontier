@@ -14,7 +14,9 @@
 // (water-floor-*.png); the inland ripples round a lake's island as fine 180 cells from the
 // world's middle as near it (water-ripples-*.png); at a beach in the default breeze, the
 // shore's broken foam line going out and back slowly (never jittering), the water's edge drawn
-// back down the beach and coming up it, wetting the sand well up it (water-shore-swash-*.png). With --webgl, the page without WebGPU (WebGL 2; the menu waited for
+// back down the beach and coming up it, wetting the sand well up it (water-shore-swash-*.png); the
+// sea's waves and the inland ripples bigger where a gust goes by, near the world's middle and 180
+// cells off, barely changing with no gusts, the waves no faster for it (water-gusts-*.png). With --webgl, the page without WebGPU (WebGL 2; the menu waited for
 // longer). Screenshots to screenshots/water-*.png (the pick's water-pick-*.png,
 // water-webgl-pick-*.png). Exits 1 when something fails.
 //     node tools/watercheck.mjs [--webgl]
@@ -124,6 +126,16 @@ for (let z = 0; z < rippleMap.height; z++) {
   rippleMap.terrain.push(t);
   rippleMap.levels.push(l);
 }
+// for the water under the gusts: the sea (oceanic, 8 down: no floor showing) to a straight
+// beach at z 40, grass, a lake (inland, 8 down) at z 48-67 and the same lake 180 cells further
+// (z 228-247), 110 cells wide (a few gust fronts across it)
+const GUST_LAKES = [48, 228];
+const gustMap = { id: 'gust_test', name: 'Gust test', width: 110, height: 252, legend: { g: 'grass', s: 'sand', o: 'ocean', w: 'water' }, terrain: [], levels: [] };
+for (let z = 0; z < gustMap.height; z++) {
+  const [c, l] = z < 40 ? ['o', '*'] : z < 43 ? ['s', '0'] : GUST_LAKES.some((z0) => z >= z0 && z < z0 + 20) ? ['w', '*'] : ['g', '0'];
+  gustMap.terrain.push(c.repeat(gustMap.width));
+  gustMap.levels.push(l.repeat(gustMap.width));
+}
 // a level's height, as the world says
 let levelHeight = 1;
 const rewrite = (path, body) => {
@@ -135,6 +147,7 @@ const rewrite = (path, body) => {
   bundle.files['maps/pick_test.json'] = pickMap;
   bundle.files['maps/floor_test.json'] = floorMap;
   bundle.files['maps/ripple_test.json'] = rippleMap;
+  bundle.files['maps/gust_test.json'] = gustMap;
   bundle.files['props/leaf_sheet.json'] = leafSheet;
   const world = bundle.files['settings/world.json'];
   // a level of ground: half a floor (a character and room above it)
@@ -691,6 +704,116 @@ try {
   const reachUp = Math.max(...lines.map((l) => l[2][1])) - lowest;
   check('the water\'s edge draws back down the beach and comes up it', lines.length >= 12 && travel >= 0.5, `the waterline moved ${travel.toFixed(2)} cells over ${lines.length} frames`);
   check('  wetting the sand well up the beach', reachUp >= 0.6, `water and wet sand ${reachUp.toFixed(2)} cells up from the lowest waterline`);
+
+  // 5e. the water under the gusts (the wind east, strong; seen from straight above): with gusts
+  // its waves and ripples bigger where a front goes by, so a column's contrast (32-px blocks'
+  // light's spread, averaged across the wind, where a front is long) comes and goes over 12
+  // moments 0.6 s apart (the fronts go by at some 11 cells a second) at least a quarter more
+  // than with none, on the sea, on a lake and on the same lake 180 cells further; with none
+  // it barely comes and goes; and the sea's waves roll in as fast either way (how far they
+  // went down the picture between moments 0.2 s apart, each less the moments' mean: what
+  // stays, the bands, never matched)
+  const GB = 32;
+  const columns = (img, [x0, y0, x1, y1]) => {
+    const w = Math.floor((x1 - x0) / GB);
+    const h = Math.floor((y1 - y0) / GB);
+    const cols = new Float64Array(w);
+    for (let bx = 0; bx < w; bx++) {
+      for (let by = 0; by < h; by++) {
+        let s = 0;
+        let s2 = 0;
+        for (let y = 0; y < GB; y++) {
+          for (let x = 0; x < GB; x++) {
+            const i = ((y0 + by * GB + y) * img.width + x0 + bx * GB + x) * 4;
+            const v = img.rgba[i] * 0.3 + img.rgba[i + 1] * 0.59 + img.rgba[i + 2] * 0.11;
+            s += v;
+            s2 += v * v;
+          }
+        }
+        const m = s / (GB * GB);
+        cols[bx] += Math.sqrt(Math.max(s2 / (GB * GB) - m * m, 0)) / h;
+      }
+    }
+    return cols;
+  };
+  const comesAndGoes = (series) => {
+    let sum = 0;
+    for (let x = 0; x < series[0].length; x++) {
+      const v = series.map((c) => c[x]);
+      const m = v.reduce((s, a) => s + a, 0) / v.length;
+      sum += Math.sqrt(v.reduce((s, a) => s + (a - m) ** 2, 0) / v.length) / m;
+    }
+    return sum / series[0].length;
+  };
+  // how far (pixels, down) the light moved down columns of pixels between two moments
+  const downBy = (a, b, xs, y0, y1, reach = 40) => {
+    const col = (img, x) => {
+      const v = [];
+      for (let y = y0 - reach; y < y1 + reach; y++) {
+        const i = (y * img.width + x) * 4;
+        v.push(img.rgba[i] * 0.3 + img.rgba[i + 1] * 0.59 + img.rgba[i + 2] * 0.11);
+      }
+      const m = v.reduce((s, q) => s + q, 0) / v.length;
+      const sd = Math.sqrt(v.reduce((s, q) => s + (q - m) ** 2, 0) / v.length) || 1;
+      return v.map((q) => (q - m) / sd);
+    };
+    const pairs = xs.map((x) => [col(a, x), col(b, x)]);
+    let best = [0, Infinity];
+    for (let d = -reach; d <= reach; d++) {
+      let s = 0;
+      let n = 0;
+      for (const [p, q] of pairs) {
+        for (let y = reach; y < p.length - reach; y++) {
+          s += (p[y] - q[y + d]) ** 2;
+          n++;
+        }
+      }
+      if (s / n < best[1]) best = [d, s / n];
+    }
+    return best[0];
+  };
+  const median = (v) => [...v].sort((a, b) => a - b)[Math.floor(v.length / 2)];
+  const gusty = {};
+  for (const gusts of [0, 1]) {
+    await open({ direction: 90, strength: 0.7, gusts }, { cloud_shadow: 0 }, 'gust_test');
+    await browser.move(1250, 700);
+    for (const [name, cz, z0, z1] of [['sea', 30, 24, 37], ['lake', GUST_LAKES[0] + 10, GUST_LAKES[0] + 3, GUST_LAKES[0] + 17], ['far lake', GUST_LAKES[1] + 10, GUST_LAKES[1] + 3, GUST_LAKES[1] + 17]]) {
+      await cmd(`view:55,${cz},110,0,89`);
+      await sleep(2500);
+      const [ax, ay] = await screen(0, z0);
+      const [bx, by] = await screen(gustMap.width, z1);
+      const rect = [Math.round(Math.max(ax, view.x0)), Math.round(Math.min(ay, by)), Math.round(Math.min(bx, view.x1)), Math.round(Math.max(ay, by))];
+      const series = [];
+      for (let k = 0; k < 12; k++) {
+        series.push(columns(await browser.pixels(k === 0 ? join(shots, `water-${webgl ? 'webgl-' : ''}gusts-${gusts}-${name.replace(' ', '-')}.png`) : undefined), rect));
+        await sleep(600);
+      }
+      gusty[`${name} ${gusts}`] = comesAndGoes(series);
+    }
+    await cmd('view:55,32,16,0,89');
+    await sleep(2000);
+    const [, ya] = await screen(55, 28);
+    const [, yb] = await screen(55, 36);
+    const moments = [];
+    for (let k = 0; k < 6; k++) {
+      moments.push(await browser.pixels());
+      await sleep(200);
+    }
+    const mean = new Float64Array(moments[0].rgba.length);
+    for (const m of moments) for (let i = 0; i < mean.length; i++) mean[i] += m.rgba[i] / moments.length;
+    const moving = moments.map((m) => ({ width: m.width, rgba: Float64Array.from(m.rgba, (v, i) => v - mean[i]) }));
+    const xs = [];
+    for (let x = view.x0 + 40; x < view.x1 - 40; x += 13) xs.push(x);
+    const went = [];
+    for (let k = 0; k + 1 < moving.length; k++) went.push(downBy(moving[k], moving[k + 1], xs, Math.round(Math.min(ya, yb)), Math.round(Math.max(ya, yb))));
+    gusty[`speed ${gusts}`] = went;
+  }
+  for (const name of ['sea', 'lake', 'far lake']) {
+    const [calm, gust] = [gusty[`${name} 0`], gusty[`${name} 1`]];
+    check(`the ${name}'s waves bigger where a gust goes by`, gust >= calm * 1.25 && calm <= 0.15, `a column's contrast coming and going ${(gust * 100).toFixed(1)}% with gusts 1, ${(calm * 100).toFixed(1)}% with none (${(gust / calm).toFixed(2)}x, at least 1.25x; with none at most 15%)`);
+  }
+  const [calmSpeed, gustSpeed] = [median(gusty['speed 0']), median(gusty['speed 1'])];
+  check('  the sea\'s waves no faster under the gusts', calmSpeed > 0 && Math.abs(gustSpeed - calmSpeed) <= 4, `${gustSpeed} px down between moments with gusts 1, ${calmSpeed} px with none (${gusty['speed 1'].join(' ')} / ${gusty['speed 0'].join(' ')})`);
 
   // 6. the Post-processing window's Wind: its way, strength and gusts; calm at the strength's
   // left end; back to the defaults

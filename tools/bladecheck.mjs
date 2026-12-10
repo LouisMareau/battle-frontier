@@ -5,7 +5,10 @@
 // finest templates, far off the simplest; what they cost in vertices within what the picture
 // can show; flowers among them; the frame rate; no error. Then the wind: up close, the blades
 // sway (the picture changes from one moment to the next), still when the wind is calm, and
-// still in the wind when the plants are rigid (their terrain's Rigidity 1). With --webgl, the page without
+// still in the wind when the plants are rigid (their terrain's Rigidity 1), swaying in the
+// shipped world's breeze (strength 0.2, no gusts) about as much as before the gusts drove it;
+// in gusts, neighbouring blades lean together and the gusts' fronts roll downwind (east, then
+// west), and together in a steady wind (gusts 0) too. With --webgl, the page without
 // WebGPU (WebGL 2: no compute shaders, the CPU culling patch by patch). Screenshots to
 // screenshots/blades-*.png (blades-webgl-*.png). Exits 1 when something fails.
 //     node tools/bladecheck.mjs [--webgl]
@@ -53,6 +56,9 @@ const plants = [
 // (their terrain's Rigidity: 0, or 1 for plants that never move)
 let wind = { direction: 90, strength: 0.7, gusts: 0.3 };
 let giving = true;
+// how many pixels the shipped breeze moved up close before the gusts drove the sway (the build
+// at be11a66, two runs; `moving`)
+const BREEZE = 14200;
 const rewrite = (path, body) => {
   if (path !== 'content/bundle.json') return body;
   const bundle = JSON.parse(body.toString('utf8'));
@@ -98,7 +104,7 @@ const open = async (w, gives = true) => {
   wind = w;
   giving = gives;
   await browser.goto(url);
-  await browser.waitFor('document.body.dataset.state === "menu"', { timeout: 90000, what: 'the menu' });
+  await browser.waitFor('document.body.dataset.state === "menu"', { timeout: webgl ? 240000 : 90000, what: 'the menu' });
   await cmd('map:meadow_check');
   await browser.waitFor('document.body.dataset.state === "maps" && document.body.dataset.map === "meadow_check"', { timeout: 60000, what: 'the test map' });
   await sleep(1500);
@@ -123,6 +129,123 @@ const moving = async (name) => {
     }
   }
   return n;
+};
+
+// the gusts, seen in how the blades move: from two frames, how far each block of 24 pixels of
+// the view's middle moved (the move within 6 pixels matching it best) along the way the wind
+// blows on the screen. Neighbouring blades leaning together show as neighbouring blocks moving
+// alike (`together`: the correlation of the moves of blocks side by side, 1 all alike, 0 each
+// its own); a front rolling downwind as that pattern of moves gone on from one pair of frames
+// to the next (`shifted`: the move downwind matching it best, in pixels, as watercheck's
+// `shift`)
+const B = 24;
+const R = 6;
+const grey = (img, [l, t, r, b]) => {
+  const w = r - l;
+  const h = b - t;
+  const out = new Float32Array(w * h);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const i = ((t + y) * img.width + l + x) * 4;
+      out[y * w + x] = img.rgba[i] * 0.3 + img.rgba[i + 1] * 0.59 + img.rgba[i + 2] * 0.11;
+    }
+  }
+  return { w, h, l: out };
+};
+const moves = (a, b, [wx, wy]) => {
+  const w = Math.floor((a.w - 2 * R) / B);
+  const h = Math.floor((a.h - 2 * R) / B);
+  const out = new Float64Array(w * h);
+  for (let by = 0; by < h; by++) {
+    for (let bx = 0; bx < w; bx++) {
+      const x0 = R + bx * B;
+      const y0 = R + by * B;
+      let best = [0, 0, Infinity];
+      for (let dy = -R; dy <= R; dy++) {
+        for (let dx = -R; dx <= R; dx++) {
+          let sum = 0;
+          for (let y = y0; y < y0 + B; y += 2) {
+            for (let x = x0; x < x0 + B; x += 2) sum += Math.abs(a.l[y * a.w + x] - b.l[(y + dy) * a.w + x + dx]);
+          }
+          if (sum < best[2] || (sum === best[2] && Math.abs(dx) + Math.abs(dy) < Math.abs(best[0]) + Math.abs(best[1]))) best = [dx, dy, sum];
+        }
+      }
+      out[by * w + bx] = best[0] * wx + best[1] * wy;
+    }
+  }
+  return { w, h, l: out };
+};
+const together = (d) => {
+  const m = d.l.reduce((s, v) => s + v, 0) / d.l.length;
+  let num = 0;
+  let den = 0;
+  let n = 0;
+  for (let y = 0; y < d.h; y++) {
+    for (let x = 0; x < d.w; x++) {
+      const v = d.l[y * d.w + x] - m;
+      den += v * v;
+      if (x + 1 < d.w) { num += v * (d.l[y * d.w + x + 1] - m); n++; }
+      if (y + 1 < d.h) { num += v * (d.l[(y + 1) * d.w + x] - m); n++; }
+    }
+  }
+  return den > 0 ? (num / n) / (den / d.l.length) : 0;
+};
+// (along the wind's way on the screen only, `way`, up to `reach` blocks either way: a front is
+// long across the wind, so a move across it would match about as well)
+const shifted = (a, b, way, reach) => {
+  let best = [0, Infinity];
+  for (let s = -reach; s <= reach; s++) {
+    const dx = Math.round(s * way[0]);
+    const dy = Math.round(s * way[1]);
+    let sum = 0;
+    let n = 0;
+    for (let y = Math.max(0, -dy); y < Math.min(a.h, a.h - dy); y++) {
+      for (let x = Math.max(0, -dx); x < Math.min(a.w, a.w - dx); x++) {
+        sum += Math.abs(a.l[y * a.w + x] - b.l[(y + dy) * a.w + x + dx]);
+        n++;
+      }
+    }
+    // (half the blocks overlapping at least)
+    if (n >= (a.w * a.h) / 2 && sum / n < best[1]) best = [s * B, sum / n];
+  }
+  return best[0];
+};
+// the field in a wind of strength 0.6 blowing `direction` with `gusts`, from above at a slant:
+// how alike neighbouring blocks move (averaged over seven pairs of frames), and how far the
+// pattern of their moves went on downwind from one pair to the next (pixels, summed over six),
+// against how far the wind's gusts go in that time
+const gusty = async (direction, gusts, name) => {
+  await open({ direction, strength: 0.6, gusts });
+  await cmd('view:14,14,28,0,40');
+  await sleep(3500);
+  const [l, t, r, b] = (await data('viewrect')).split(',').map(Number);
+  const box = [Math.round(l + 40), Math.round(t + 60), Math.round(r - 40), Math.round(b - 40)];
+  // the way the wind blows on the screen, and a cell's pixels that way
+  await cmd('point:14,0,14');
+  await sleep(150);
+  const [ax, ay] = (await data('point')).split(',').map(Number);
+  const rad = (direction * Math.PI) / 180;
+  await cmd(`point:${14 + 2 * Math.sin(rad)},0,${14 - 2 * Math.cos(rad)}`);
+  await sleep(150);
+  const [bx, by] = (await data('point')).split(',').map(Number);
+  const cell = Math.hypot(bx - ax, by - ay) / 2;
+  const way = [(bx - ax) / (2 * cell), (by - ay) / (2 * cell)];
+  const frames = [];
+  const times = [];
+  const N = 8;
+  for (let k = 0; k < N; k++) {
+    times.push(Date.now());
+    frames.push(grey(await browser.pixels(k === 0 ? join(shots, `blades-${webgl ? 'webgl-' : ''}${name}.png`) : undefined), box));
+  }
+  const fields = frames.slice(1).map((f, k) => moves(frames[k], f, way));
+  const alike = fields.reduce((s, d) => s + together(d), 0) / fields.length;
+  // the gusts go 4.2 + 10 x 0.6 cells a second
+  const gap = (times[N - 1] - times[0]) / (N - 1) / 1000;
+  const expect = 10.2 * gap * cell * (N - 2);
+  let along = 0;
+  for (let k = 0; k + 1 < fields.length; k++) along += shifted(fields[k], fields[k + 1], way, Math.ceil((2 * expect) / (N - 2) / B));
+  console.log(`  gusts ${gusts}, wind ${direction}: neighbours move alike ${alike.toFixed(2)}; their pattern went ${along} px downwind in ${N - 2} pairs (the gusts ${expect.toFixed(0)}; ${cell.toFixed(0)} px a cell, ${(gap * 1000).toFixed(0)} ms a frame)`);
+  return { alike, along, expect };
 };
 
 try {
@@ -200,10 +323,25 @@ try {
   await press('uiWalk', 400);
   await open(wind, false);
   const rigid = await moving('rigid');
-  console.log(`  moving: ${windy} pixels in the wind, ${calm} calm, ${rigid} rigid in the wind`);
+  // the shipped world's own wind (content/data/settings/world.json: a breeze, no gusts)
+  await open({ direction: 150, strength: 0.2, gusts: 0 });
+  const breeze = await moving('breeze');
+  console.log(`  moving: ${windy} pixels in the wind, ${calm} calm, ${rigid} rigid in the wind, ${breeze} in the shipped breeze`);
   check('the blades sway in the wind', windy > 1500 && windy > 10 * Math.max(calm, 1), `${windy} pixels change, ${calm} when calm`);
   check('  still when the wind is calm', calm < 150, `${calm} pixels`);
   check("  a rigid terrain's plants (its Rigidity 1) stand still in the wind", rigid < 150, `${rigid} pixels`);
+  // (the build before the gusts moved BREEZE pixels here: at least half that)
+  check('  they sway in the shipped breeze (strength 0.2, no gusts)', breeze >= BREEZE / 2, `${breeze} pixels change, ${BREEZE} before the gusts`);
+  // the gusts: neighbouring blades lean together as a front rolls by (not each in its own
+  // time: about 0 before the gusts drove the sway), swaying together in a steady wind too
+  // (gusts 0), and the fronts go downwind, whichever way
+  const east = await gusty(90, 0.5, 'gusts');
+  const west = await gusty(270, 0.5, 'gusts-west');
+  const steady = await gusty(90, 0, 'steady');
+  check('neighbouring blades lean together as the gusts roll by', east.alike >= 0.2 && west.alike >= 0.2, `east ${east.alike.toFixed(2)} alike, west ${west.alike.toFixed(2)}`);
+  check('  and sway together in a steady wind (gusts 0)', steady.alike >= 0.15, `${steady.alike.toFixed(2)} alike`);
+  const downwind = (m) => m.along > 0.25 * m.expect && m.along < 2 * m.expect;
+  check('  the gusts roll downwind (east, and west)', downwind(east) && downwind(west), `east ${east.along} px on (the gusts ${east.expect.toFixed(0)}), west ${west.along} (${west.expect.toFixed(0)})`);
   check('no error in the page', browser.errors.length === 0, browser.errors.slice(0, 3).join(' | '));
 } catch (e) {
   check('ran to its end', false, e.message);
