@@ -131,7 +131,7 @@ impl Tool {
         (Tool::Build, "Build", "Draw a building's footprint, then its floors, doors, windows, inside, walls and roof, and confirm it."),
         (Tool::Zones, "Zones", "Paint the areas creatures roam, say who lives there by time of day, and drag links from treelines to zones."),
         (Tool::Events, "Events", "Put actors on the map (people, creatures, things with ways of their own) and events on cells, each with a script: dialog, choices, moves, the camera, sounds, flags, warps, battles."),
-        (Tool::Dig, "Dig", "Take out the tile of ground under the pointer, then dig on at its floor's level: holes, tunnels and caverns in hills. Alt+click: another level."),
+        (Tool::Dig, "Dig", "Take out the block of ground under the pointer: a top lowers the cell a level, a cliff face or a hollow's wall opens a hollow. Drag: one block from each cell crossed."),
     ];
 
     fn key(self) -> &'static str {
@@ -226,7 +226,7 @@ pub struct MapEditor {
     floorer: floors::Floorer,
     /// the Ground tool's Jumps tab: jumps between two cells, over the one between
     jump: jumps::JumpTool,
-    /// the Dig tool's level and the tile under the pointer
+    /// the Dig tool: the block under the pointer and its stroke
     dig: dig::DigTool,
     /// where new games start, being picked on the map (the map panel's New game)
     start_pick: welcome::StartPick,
@@ -2078,8 +2078,7 @@ impl MapEditor {
             crate::platform::set_hook("anchors", &b.anchors.len().to_string());
         }
         crate::platform::set_hook("tool", self.tool.key());
-        // the Dig tool (the checks): the level it digs at, the tile under the pointer, the hollows
-        crate::platform::set_hook("diglevel", &self.dig.level.map(|l| l.to_string()).unwrap_or_default());
+        // the Dig tool (the checks): the block under the pointer, the hollows
         crate::platform::set_hook("dighit", &self.dig.hit.map(|(x, z, s)| format!("{x},{z},{s}")).unwrap_or_default());
         crate::platform::set_hook("voids", &self.map.voids.iter().map(|v| format!("{},{},{},{}", v.at[0], v.at[1], v.from, v.to)).collect::<Vec<_>>().join(";"));
         self.ramp_hooks();
@@ -2905,13 +2904,11 @@ impl MapEditor {
                 self.tool = t;
             }
         }
-        // (the Dig tool, with a level picked: that level)
-        let digging = self.tool == Tool::Dig && self.dig.level.is_some();
         if pressed(egui::Key::PageUp) || pressed(egui::Key::Plus) || pressed(egui::Key::Equals) {
-            if digging { self.step_dig_level(true) } else { self.level = self.step_level(true) }
+            self.level = self.step_level(true);
         }
         if pressed(egui::Key::PageDown) || pressed(egui::Key::Minus) {
-            if digging { self.step_dig_level(false) } else { self.level = self.step_level(false) }
+            self.level = self.step_level(false);
         }
         if pressed(egui::Key::G) {
             self.grid = !self.grid;
@@ -2941,8 +2938,6 @@ impl MapEditor {
                 if self.jump.first.take().is_none() {
                     self.jump.selected = None;
                 }
-            } else if digging {
-                self.forget_dig_level();
             } else {
                 self.selected = None;
             }
@@ -3026,9 +3021,8 @@ impl MapEditor {
             self.cam.yaw = (self.cam.yaw - delta.x * 0.3).rem_euclid(360.0);
             self.cam.pitch = (self.cam.pitch + delta.y * 0.2).clamp(15.0, 89.0);
         }
-        // the Dig tool's level is forgotten once it's left
+        // the Dig tool's outline goes once it's left
         if self.tool != Tool::Dig {
-            self.dig.level = None;
             self.dig.hit = None;
         }
         // what's under the pointer
@@ -3189,7 +3183,7 @@ impl MapEditor {
                 self.events_view(primary_pressed && response.hovered(), primary_down, primary_released, response.hovered(), secondary_clicked);
             }
             Tool::Dig => {
-                self.dig_input(origin, dir, response.hovered(), mods.alt, primary_pressed, primary_down, secondary_clicked);
+                self.dig_input(origin, dir, response.hovered(), primary_pressed, primary_down);
             }
             Tool::Select if self.tpl.capturing => {
                 self.capture_view(primary_pressed && response.hovered(), primary_down, primary_released);

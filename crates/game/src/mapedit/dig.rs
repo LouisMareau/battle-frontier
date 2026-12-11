@@ -1,25 +1,23 @@
-//! The Dig tool: a click takes out the tile of ground under the pointer (one level of it, a
-//! slab: `WorldMap::dig`), and the level of the tile taken, its floor, is the one the tool
-//! digs at from then on: dragging digs every cell the pointer crosses at that level, which is
-//! how tunnels and caverns are made in a hill. The top tile of a cell lowers it a level; one
-//! under it opens a hollow there. Alt+click picks the level again, Escape or a right click
-//! forgets it, `+` / `-` move it a level. A stroke is one undo step.
+//! The Dig tool: a click takes out the block of ground under the pointer (one slab of one
+//! cell: `WorldMap::dig`). The top block of a cell lowers it a level; a block under the top (a
+//! cliff face, the wall, floor or ceiling of a hollow) opens a hollow there and leaves the
+//! ground above as a roof. Dragging takes one block from each cell the pointer crosses, at the
+//! height the pointer is on. The tool remembers nothing between clicks; a stroke is one undo
+//! step.
 
 use std::collections::HashSet;
 
 use content::Level;
 use glam::Vec3;
 use render::scene::{Shape, ShapeKind};
-use world::{Dug, NoDig, WorldMap};
+use world::{Dug, WorldMap};
 
 use super::{hint, section, MapEditor};
 
 /// The Dig tool's state.
 #[derive(Default)]
 pub(super) struct DigTool {
-    /// the level dug at (the floor of the tile first taken), till it's forgotten
-    pub level: Option<Level>,
-    /// the tile under the pointer: its cell and its slab
+    /// the block under the pointer: its cell and its slab
     pub hit: Option<(i32, i32, Level)>,
     /// something was dug in this stroke (else its undo step is taken back)
     dug: bool,
@@ -58,37 +56,21 @@ pub(super) fn pick(map: &WorldMap, lh: f32, origin: Vec3, dir: Vec3) -> Option<(
 }
 
 impl MapEditor {
-    /// The Dig panel: what it does, and the level it digs at.
+    /// The Dig panel: what it does.
     pub(super) fn dig_panel(&mut self, ui: &mut egui::Ui) {
         section(ui, "Dig");
-        hint(ui, "Click the ground to take out the tile under the pointer: the level of its floor is the one the tool digs at from then on. Drag to dig on at that level, through hills: holes, tunnels and caverns. The top tile of a cell lowers it a level; one under it leaves the ground above as a roof.");
-        hint(ui, "Alt+click: pick the level again. Escape or a right click: forget it. + / -: dig a level up or down. Water, ramps, buildings and the Abyss aren't dug; a top with something on it isn't lowered.");
-        match self.dig.level {
-            Some(l) => {
-                ui.label(egui::RichText::new(format!("Digging at level {l}")).strong());
-                if ui.button("Pick another level").on_hover_text("The next click picks the level again (Escape)").clicked() {
-                    self.forget_dig_level();
-                }
-            }
-            None => hint(ui, "No level yet: the first click picks it."),
-        }
+        hint(ui, "Click the ground to take out the block under the pointer. The top of a cell lowers it a level; a block under the top (a cliff face, the wall, floor or ceiling of a hollow) opens a hollow there and leaves the ground above as a roof. Drag to take one block from each cell crossed. A stroke is one undo step.");
+        hint(ui, "To tunnel into a hill, click its face, then the wall at the back of the hole, and on. Water, ramps, buildings and the Abyss aren't dug; a top with something on it isn't lowered.");
     }
 
     /// The pointer on the map with the Dig tool.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn dig_input(&mut self, origin: Vec3, dir: Vec3, hovered: bool, alt: bool, pressed: bool, down: bool, secondary: bool) {
-        if secondary {
-            self.forget_dig_level();
-        }
+    pub(super) fn dig_input(&mut self, origin: Vec3, dir: Vec3, hovered: bool, pressed: bool, down: bool) {
         // a stroke goes by the ground as it was when it began (its undo step): what it dug
         // isn't what the pointer is over
         let was = if self.stroke { self.undo.last().unwrap_or(&self.map) } else { &self.map };
         self.dig.hit = pick(was, self.level_height, origin, dir).filter(|h| self.map.inside(h.0, h.1));
         let Some((x, z, s)) = self.dig.hit else { return };
         if pressed && hovered {
-            if self.dig.level.is_none() || alt {
-                self.dig.level = Some(s);
-            }
             self.dig.was_dirty = self.dirty;
             self.dig.dug = false;
             self.dig.dug_cells.clear();
@@ -97,19 +79,22 @@ impl MapEditor {
         }
         if self.stroke && down {
             for c in self.line_to((x, z)) {
-                self.dig_cell(c);
+                self.dig_cell(c, s);
             }
         }
     }
 
-    /// Digs a cell at the tool's level, and says what came of it.
-    pub(super) fn dig_cell(&mut self, (x, z): (i32, i32)) {
-        let Some(l) = self.dig.level else { return };
+    /// Digs a cell's block at the slab the pointer is on, and says what came of it. A cell the
+    /// pointer passed over between two frames has no pick of its own: it loses the block at that
+    /// slab when there's one, else its top.
+    pub(super) fn dig_cell(&mut self, (x, z): (i32, i32), s: Level) {
         // held over a cell it dug, or back over it: the stroke's done with it
         if self.dig.dug_cells.contains(&(x, z)) {
             return;
         }
-        match self.map.dig(x, z, l, self.min_level, &self.content) {
+        let was = if self.stroke { self.undo.last().unwrap_or(&self.map) } else { &self.map };
+        let s = if was.solid(x, z, s) { s } else { was.ground_at(x, z).map_or(s, |top| top - 1) };
+        match self.map.dig(x, z, s, self.min_level, &self.content) {
             Ok(dug) => {
                 self.dig.dug = true;
                 self.dig.dug_cells.insert((x, z));
@@ -118,13 +103,14 @@ impl MapEditor {
                 self.stroke_ground = true;
                 if dug == Dug::Lowered {
                     self.need_trees = true;
+                    self.status = format!("Dig: {x}, {z} lowered a level");
+                } else {
+                    self.status = format!("Dig: {x}, {z} hollowed at level {s}");
                 }
-                let what = if dug == Dug::Lowered { "lowered a level" } else { "hollowed" };
-                self.status = format!("Digging at level {l}: {x}, {z} {what}");
             }
             // gone over again in the same stroke: nothing to say
-            Err(NoDig::Open) if self.dig.dug => {}
-            Err(why) => self.status = format!("Digging at level {l}: {x}, {z} not dug, {}", why.why()),
+            Err(world::NoDig::Open) if self.dig.dug => {}
+            Err(why) => self.status = format!("Dig: {x}, {z} not dug, {}", why.why()),
         }
     }
 
@@ -137,29 +123,12 @@ impl MapEditor {
         self.dig.dug_cells.clear();
     }
 
-    /// The next click picks the level again.
-    pub(super) fn forget_dig_level(&mut self) {
-        if self.dig.level.take().is_some() {
-            self.status = "Dig: the next click picks the level".into();
-        }
-    }
-
-    /// `+` / `-` with a level picked: dig a level up or down (under the world's highest).
-    pub(super) fn step_dig_level(&mut self, up: bool) {
-        if let Some(l) = self.dig.level {
-            let l = (l as i32 + if up { 1 } else { -1 }).clamp(self.min_level as i32, self.max_level as i32 - 1) as Level;
-            self.dig.level = Some(l);
-            self.status = format!("Digging at level {l}");
-        }
-    }
-
-    /// The tile under the pointer, outlined at the level it'd be dug at.
+    /// The block under the pointer, outlined at its slab.
     pub(super) fn dig_shapes(&self, shapes: &mut Vec<Shape>) {
         let Some((x, z, s)) = self.dig.hit else { return };
-        let l = self.dig.level.unwrap_or(s);
-        let ok = self.map.solid(x, z, l) && self.map.diggable(x, z, &self.content).is_ok() && l >= self.min_level;
+        let ok = self.map.solid(x, z, s) && self.map.diggable(x, z, &self.content).is_ok() && s >= self.min_level;
         let color = if ok { [1.0, 0.8, 0.4, 0.45] } else { [1.0, 0.35, 0.3, 0.45] };
-        let (cx, cz, y, t) = (x as f32 + 0.5, z as f32 + 0.5, (l + 1) as f32 * self.level_height + 0.04, 0.08);
+        let (cx, cz, y, t) = (x as f32 + 0.5, z as f32 + 0.5, (s + 1) as f32 * self.level_height + 0.04, 0.08);
         for (ox, oz, w, d) in [(0.0, -0.5, 1.0 + t, t), (0.0, 0.5, 1.0 + t, t), (-0.5, 0.0, t, 1.0 - t), (0.5, 0.0, t, 1.0 - t)] {
             shapes.push(Shape { kind: ShapeKind::Rect { width: w, depth: d }, center: Vec3::new(cx + ox, y, cz + oz), color, additive: false });
         }
@@ -177,11 +146,19 @@ mod tests {
     }
 
     /// A press on the map, a drag over the cells given, and the release, as the view gives them.
-    fn stroke(ed: &mut MapEditor, cells: &[(i32, i32)], alt: bool) {
+    fn stroke(ed: &mut MapEditor, cells: &[(i32, i32)]) {
         for (k, &(x, z)) in cells.iter().enumerate() {
             let (o, d) = down(x, z);
-            ed.dig_input(o, d, true, alt && k == 0, k == 0, true, false);
+            ed.dig_input(o, d, true, k == 0, true);
         }
+        ed.dig_stroke_ends();
+        ed.stroke = false;
+        ed.last_cell = None;
+    }
+
+    /// A click along a ray (into a face, or inside a hollow), and the release.
+    fn click(ed: &mut MapEditor, origin: Vec3, dir: Vec3) {
+        ed.dig_input(origin, dir, true, true, true);
         ed.dig_stroke_ends();
         ed.stroke = false;
         ed.last_cell = None;
@@ -191,7 +168,7 @@ mod tests {
     fn hold(ed: &mut MapEditor, (x, z): (i32, i32), frames: usize) {
         let (o, d) = down(x, z);
         for k in 0..frames {
-            ed.dig_input(o, d, true, false, k == 0, true, false);
+            ed.dig_input(o, d, true, k == 0, true);
         }
         ed.dig_stroke_ends();
         ed.stroke = false;
@@ -204,18 +181,18 @@ mod tests {
     fn a_held_click_still_says_the_cell_was_lowered() {
         let mut ed = editor();
         hold(&mut ed, (2, 2), 2);
-        assert_eq!((ed.dig.level, ed.map.level_at(2, 2), ed.undo.len()), (Some(0), Some(0), 1));
+        assert_eq!((ed.map.level_at(2, 2), ed.undo.len()), (Some(0), 1));
         assert!(ed.status.ends_with("2, 2 lowered a level"), "{}", ed.status);
     }
 
     /// A cell the stroke never dug still says why it wasn't: dragged from a cell it lowered
-    /// onto one whose top is already at the level dug at.
+    /// onto water.
     #[test]
     fn a_cell_the_stroke_did_not_dig_says_why() {
         let mut ed = editor();
-        stroke(&mut ed, &[(4, 4), (5, 4)], false);
-        assert_eq!((ed.dig.level, ed.map.level_at(4, 4), ed.map.level_at(5, 4), ed.undo.len()), (Some(0), Some(0), Some(0), 1));
-        assert!(ed.status.ends_with("5, 4 not dug, above the ground"), "{}", ed.status);
+        stroke(&mut ed, &[(7, 2), (8, 2)]);
+        assert_eq!((ed.map.level_at(7, 2), ed.map.level_at(8, 2), ed.undo.len()), (Some(0), Some(1), 1));
+        assert!(ed.status.ends_with("8, 2 not dug, water can't be dug"), "{}", ed.status);
     }
 
     /// The pointer finds the top's tile, a cliff face's, a hollow's floor and ceiling.
@@ -237,54 +214,55 @@ mod tests {
         assert_eq!(pick(&ed.map, lh, inside, Vec3::Y), Some((3, 3, 3)));
     }
 
-    /// The first click takes the top tile and sets the level to its floor; the drag digs on at
-    /// that level, under the cells that are higher (a tunnel) and lowers those level with it;
-    /// each stroke is one undo step, and a stroke that digs nothing makes none.
+    /// Each click takes out the block under the pointer and nothing more: a top lowers the cell,
+    /// a face opens a hollow, the wall at the back of that hollow carries the tunnel on; a drag
+    /// takes one block from every cell crossed and is one undo step; a stroke that digs nothing
+    /// makes none; undo and redo go a stroke at a time.
     #[test]
-    fn a_stroke_digs_at_the_level_of_the_first_tile() {
+    fn a_click_takes_the_block_under_the_pointer() {
         let mut ed = editor();
+        let lh = ed.level_height;
         // a hill five levels up in the east
         for z in 0..10 {
             for x in 7..12 {
                 ed.map.level[z * 12 + x] = 5;
             }
         }
-        // the first tile: the top of 7, 4 (slab 4): it goes down a level, the level is 4
-        stroke(&mut ed, &[(7, 4)], false);
-        assert_eq!((ed.dig.level, ed.map.level_at(7, 4), ed.undo.len()), (Some(4), Some(4), 1));
-        // three levels down (the level keys), then a drag east under the hill's top
-        for _ in 0..3 {
-            ed.step_dig_level(false);
-        }
-        stroke(&mut ed, &[(7, 4), (8, 4), (9, 4)], false);
-        assert_eq!(ed.dig.level, Some(1));
-        assert_eq!((ed.map.level_at(7, 4), ed.map.voids_at(7, 4).len()), (Some(4), 1), "under its top this time");
-        assert_eq!((ed.map.level_at(8, 4), ed.map.voids_at(8, 4)), (Some(5), &[content::Void { at: [8, 4], from: 1, to: 2 }][..]));
-        assert_eq!(ed.map.voids_at(9, 4).len(), 1);
-        assert_eq!(ed.undo.len(), 2, "one undo step for the stroke");
-        assert!(ed.status.contains("9, 4 hollowed"), "{}", ed.status);
-        // a level up over the same cells: the tunnel grows to two levels high
-        ed.step_dig_level(true);
-        stroke(&mut ed, &[(8, 4), (9, 4)], false);
-        assert_eq!(ed.map.voids_at(8, 4), &[content::Void { at: [8, 4], from: 1, to: 3 }][..]);
-        // water isn't dug, nor anything already open: no undo step
-        let before = ed.undo.len();
-        ed.dig.level = Some(0);
-        stroke(&mut ed, &[(8, 2)], false);
-        assert_eq!(ed.undo.len(), before);
+        // the hill's top at 7, 4: down a level, and no level is remembered anywhere
+        stroke(&mut ed, &[(7, 4)]);
+        assert_eq!((ed.map.level_at(7, 4), ed.undo.len()), (Some(4), 1));
+        // its west face, on slab 1: a hollow a level high under the top, which stays
+        click(&mut ed, Vec3::new(6.5, 1.5 * lh, 4.5), Vec3::X);
+        assert_eq!((ed.map.level_at(7, 4), ed.map.voids_at(7, 4)), (Some(4), &[content::Void { at: [7, 4], from: 1, to: 2 }][..]));
+        assert!(ed.status.ends_with("7, 4 hollowed at level 1"), "{}", ed.status);
+        // from inside that hole, the wall at its back: the tunnel grows a cell
+        click(&mut ed, Vec3::new(7.5, 1.5 * lh, 4.5), Vec3::X);
+        assert_eq!(ed.map.voids_at(8, 4), &[content::Void { at: [8, 4], from: 1, to: 2 }][..]);
+        assert_eq!(ed.undo.len(), 3, "one undo step per click");
+        // a drag over the hill's top: each cell crossed loses its top, in one undo step
+        stroke(&mut ed, &[(9, 2), (10, 2), (11, 2)]);
+        assert_eq!((ed.map.level_at(9, 2), ed.map.level_at(10, 2), ed.map.level_at(11, 2)), (Some(4), Some(4), Some(4)));
+        assert_eq!(ed.undo.len(), 4);
+        assert!(ed.status.ends_with("11, 2 lowered a level"), "{}", ed.status);
+        // a fast drag: the cells the pointer skipped are dug too, at the pointer's slab where
+        // there's ground there, else at their own top (the ditch at x 5 goes down with the rest)
+        stroke(&mut ed, &[(7, 0), (3, 0)]);
+        assert_eq!(ed.map.level_at(7, 0), Some(4));
+        assert_eq!([6, 5, 4, 3].map(|x| ed.map.level_at(x, 0)), [Some(0), Some(-1), Some(0), Some(0)]);
+        assert_eq!(ed.undo.len(), 5);
+        // water isn't dug: no undo step
+        stroke(&mut ed, &[(8, 2)]);
+        assert_eq!(ed.undo.len(), 5);
         assert!(ed.status.contains("water"), "{}", ed.status);
-        // undo takes the whole stroke back, redo brings it again
+        // undo takes a stroke back at a time, redo brings it again
         ed.undo();
-        assert_eq!(ed.map.voids_at(8, 4)[0].to, 2);
+        assert_eq!(ed.map.level_at(5, 0), Some(0));
+        ed.undo();
+        assert_eq!(ed.map.level_at(10, 2), Some(5));
         ed.undo();
         assert!(ed.map.voids_at(8, 4).is_empty());
-        assert_eq!((ed.map.level_at(7, 4), ed.map.voids_at(7, 4).len()), (Some(4), 0));
+        assert_eq!(ed.map.voids_at(7, 4).len(), 1);
         ed.redo();
-        assert_eq!(ed.map.voids_at(9, 4).len(), 1);
-        // Alt+click picks the level again, Escape-like forgetting clears it
-        stroke(&mut ed, &[(10, 7)], true);
-        assert_eq!((ed.dig.level, ed.map.level_at(10, 7)), (Some(4), Some(4)));
-        ed.forget_dig_level();
-        assert_eq!(ed.dig.level, None);
+        assert_eq!(ed.map.voids_at(8, 4).len(), 1);
     }
 }

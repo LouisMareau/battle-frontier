@@ -99,17 +99,19 @@ level, each press moving exactly one level; they do nothing on land. The rules:
 ## Dug ground: holes, tunnels and caverns
 
 **Dug ground: holes, tunnels and caverns.** The **Dig** tool (last in the toolbar, key 8) takes
-the tile of ground under the pointer out of a hill. The first click remembers the level of that
-tile's floor (the status line says "Digging at level N"); from then on every cell you click or
-drag across is dug at that level, so a drag is a tunnel. Digging the top tile of a cell just
-lowers the cell a level; digging a tile under the top opens a **void** there and leaves the
-ground above as a roof (a void always keeps at least one level of roof: one that reaches the top
-is a lower top). Voids that touch merge. Alt+click picks the level again; Escape, a right click,
-the panel's "Pick another level", leaving the tool or loading another map forget it; `+` and `-`
-(or Page Up and Page Down) move the level by one while it is picked. Water, ramps, buildings and
-the Abyss aren't dug, and a top with a prop, an actor, a flooring or a jump's end on it isn't
-lowered (a tunnel may still pass under it); the bottom bar says why a cell wasn't dug. A stroke
-is one undo step. What the tool remembers (its level) is not part of the undo.
+the block of ground under the pointer out of a hill, and nothing else: it remembers nothing
+between clicks. A click removes the block the pointer is on, a top, a cliff's face or the wall,
+floor or ceiling of a hollow. Digging the top block of a cell just lowers the cell a level;
+digging a block under the top opens a **void** there and leaves the ground above as a roof (a
+void always keeps at least one level of roof: one that reaches the top is a lower top). Voids
+that touch merge. A drag takes one block from each cell the pointer crosses, the one it is on
+when it gets there; the ground is read as it was when the stroke began, so a cell is never dug
+twice in one stroke. To make a tunnel, click a cliff's face to open a hole, then click the back
+wall of that hole, and so on, a cell deeper each time. The bottom bar says what was dug ("lowered
+a level", "hollowed at level N") or why a cell wasn't. Water, ramps, buildings and the Abyss
+aren't dug, and a top with a prop, an actor, a flooring or a jump's end on it isn't lowered (a
+tunnel may still pass under it). A click or a drag stroke is one undo step; one that digs
+nothing leaves none.
 
 A column is stored as before, its top level, plus a sparse sorted list of voids (`at`, `from`,
 `to`: the floor and ceiling of the open space, in levels). Everything on the surface (grass,
@@ -162,9 +164,9 @@ underground ramp can't be lowered.
 
 *Linking a tunnel to the surface.* Two ways, as the ground outside the mouth lies:
 
-1. **Level with the floor.** Dig the tunnel at the level of the ground outside (the Dig tool's
-   level is the tile's floor, so pick the tile whose floor is the outside ground's level, and
-   drag into the hill). The mouth is open ground: nothing to place, you walk in.
+1. **Level with the floor.** Dig the tunnel at the level of the ground outside: click the
+   cliff's face at the block whose floor is the outside ground's level, then click into the
+   hole, cell by cell. The mouth is open ground: nothing to place, you walk in.
 2. **A level under the floor.** Dig the tunnel one level above the ground outside and lay a ramp
    from its mouth: Ground tool, **Ramps** tab, a drag along the tunnel's last cell with the
    pointer on its floor. The ramp's foot is the ground outside; the cell past it must be ground a
@@ -176,8 +178,8 @@ cavern, chain them (tunnel, ramp, a landing, ramp). A cavern reaches a tunnel th
 cavern with no way in is allowed (sealed), if you want one for a quest.
 
 *Making one in the editor.* Dig first, so the floors exist. With the Ramps tab open, the pointer
-picks the floor under it: a tunnel's floor seen through its mouth, or, over the hill, the Dig
-tool's level where the cell is dug on it. The bottom bar says "A ramp dug on level N, 2 cells
+picks the floor under it: a tunnel's floor seen through its mouth, or, over the hill, the
+working level where the cell is dug on it. The bottom bar says "A ramp dug on level N, 2 cells
 long, its foot to the east". Picking, "Another look", Remove and Delete work as on the ground,
 one undo step each. Where it can't be, the bar says why (the list above). The ramp tab hints
 the same under ground.
