@@ -57,13 +57,55 @@ fn blade_wind(at: vec3<f32>, phase: f32) -> vec3<f32> {
     return way * push + across * flutter;
 }
 
-// the length of a quadratic Bézier from `a` through towards `c` to `b` (its speed, a line's
-// length between its two edges, summed at Gauss-Legendre's three points)
+// ln(x + r), r = sqrt(x² + h2), less ln(h2) where x is negative (there x + r is h2 / (r - x),
+// which keeps its digits when x + r alone would lose them)
+fn ln_reach(x: f32, r: f32, h2: f32) -> f32 {
+    if (x >= 0.0) {
+        return log(x + r);
+    }
+    return log(h2) - log(r - x);
+}
+
+// the length of a quadratic Bézier from `a` through towards `c` to `b`, exactly: its speed is
+// twice the length of a point running along a line (from `c - a` to `b - c`), whose integral
+// has a closed form (x along the line, h2 its distance from the origin squared); nearly
+// straight and even (the line's run short beside its ends), Gauss-Legendre's three points
+// instead (as good there, and the closed form would lose its digits)
 fn bezier_length(a: vec3<f32>, c: vec3<f32>, b: vec3<f32>) -> f32 {
     let d0 = c - a;
     let d1 = b - c;
-    let k = 0.1127017;
-    return (5.0 * (length(mix(d0, d1, k)) + length(mix(d0, d1, 1.0 - k))) + 8.0 * length(mix(d0, d1, 0.5))) / 9.0;
+    let e = d1 - d0;
+    let r0 = length(d0);
+    let r1 = length(d1);
+    let run = length(e);
+    if (run <= 0.01 * (r0 + r1)) {
+        let k = 0.1127017;
+        return (5.0 * (length(mix(d0, d1, k)) + length(mix(d0, d1, 1.0 - k))) + 8.0 * length(mix(d0, d1, 0.5))) / 9.0;
+    }
+    let x0 = dot(e, d0) / run;
+    let x1 = dot(e, d1) / run;
+    let off = cross(e, d0);
+    let h2 = dot(off, off) / (run * run);
+    var logs = 0.0;
+    if (h2 > 1e-10 * (r0 * r0 + r1 * r1)) {
+        logs = h2 * (ln_reach(x1, r1, h2) - ln_reach(x0, r0, h2));
+    }
+    return (x1 * r1 - x0 * r0 + logs) / run;
+}
+
+// how far a quadratic Bézier reaches along a way (its points' `y0`, `y1`, `y2` along it, foot,
+// control, tip): its least and its most
+fn reach(y0: f32, y1: f32, y2: f32) -> vec2<f32> {
+    var out = vec2<f32>(min(y0, y2), max(y0, y2));
+    let den = y0 - 2.0 * y1 + y2;
+    if (abs(den) > 1e-8) {
+        let t = (y0 - y1) / den;
+        if (t > 0.0 && t < 1.0) {
+            let y = y0 * (1.0 - t) * (1.0 - t) + y1 * 2.0 * t * (1.0 - t) + y2 * t * t;
+            out = vec2<f32>(min(out.x, y), max(out.y, y));
+        }
+    }
+    return out;
 }
 
 // a point of a blade's curve (from its foot `a` through towards `c` to its tip `b`: its point
@@ -74,13 +116,14 @@ fn bezier_length(a: vec3<f32>, c: vec3<f32>, b: vec3<f32>) -> f32 {
 // from there, its tip giving that much less (as the rigidity comes off a painted blade's
 // weights); then brought down until it's as long as it was, so its tip goes as far downwind and
 // lower as it bends over (never past about 80 degrees, however hard the wind: then drawn in
-// towards where it bends too), its length kept whatever the wind
-fn blown(a: vec3<f32>, c: vec3<f32>, b: vec3<f32>, wind: vec3<f32>, t: f32, rigid: f32) -> array<vec3<f32>, 2> {
+// towards where it bends too), its length kept whatever the wind, and never under its foot
+// (a blade curving down past where it bends, pushed back, comes down less and is drawn in
+// more). Last, seen from the eye (`eye`: the way up the screen, in the world, at its foot;
+// none, no such check) it never looks taller than it stands calm: a blade bent away from the
+// eye shows more of its curve, so it's drawn in towards its foot as much as it would.
+fn blown(a: vec3<f32>, c: vec3<f32>, b: vec3<f32>, wind: vec3<f32>, t: f32, rigid: f32, eye: vec3<f32>) -> array<vec3<f32>, 2> {
     let at = bezier(a, c, b, t);
     let r = clamp(rigid, 0.0, 0.95);
-    if (t <= r) {
-        return at;
-    }
     let give = 1.0 - r;
     let te = (t - r) / give;
     let push = wind * give;
@@ -95,10 +138,39 @@ fn blown(a: vec3<f32>, c: vec3<f32>, b: vec3<f32>, wind: vec3<f32>, t: f32, rigi
     let lying = bezier_length(vec3<f32>(0.0), towards * flat, tip * flat);
     // how far down it comes (as a line would, its length the flat part's and the upright's
     // together), and what's left drawn in
-    let low = clamp(sqrt(max(was * was - lying * lying, 0.0) / max(bent * bent - lying * lying, 0.000001)), 0.3, 2.0);
-    let lowered = vec3<f32>(1.0, low, 1.0);
-    let kept = was / max(bezier_length(vec3<f32>(0.0), towards * lowered, tip * lowered), 0.0001);
-    return array<vec3<f32>, 2>(root + (at[0] + push * te * te - root) * lowered * kept, (at[1] + wind * 2.0 * te) * lowered * kept);
+    var low = clamp(sqrt(max(was * was - lying * lying, 0.0) / max(bent * bent - lying * lying, 0.000001)), 0.3, 2.0);
+    var kept = was / max(bezier_length(vec3<f32>(0.0), towards * vec3<f32>(1.0, low, 1.0), tip * vec3<f32>(1.0, low, 1.0)), 0.0001);
+    // its lowest point under where it bends (its height there `above` the foot) brought up to
+    // the foot: its height times `low` and `kept` no more than `most`; solved as a line would
+    // be (its length the flat part's, `lying`, and the upright's, `upright` squared, together:
+    // that taken from the curve as it is each step, so each step nearer)
+    let under = reach(0.0, towards.y, tip.y).x;
+    let above = root.y - a.y;
+    if (under * low * kept < -above) {
+        let most = above / -under;
+        for (var i = 0; i < 3; i = i + 1) {
+            let upright = max((was / kept) * (was / kept) - lying * lying, 0.0) / (low * low);
+            low = most * lying / sqrt(max(was * was - most * most * upright, 1e-10));
+            kept = was / max(bezier_length(vec3<f32>(0.0), towards * vec3<f32>(1.0, low, 1.0), tip * vec3<f32>(1.0, low, 1.0)), 0.0001);
+        }
+    }
+    let lowered = vec3<f32>(1.0, low, 1.0) * kept;
+    // how tall it looks calm and bent (its part under where it bends as it was, the rest as
+    // bent), up the screen
+    let calm = reach(dot(a, eye), dot(c, eye), dot(b, eye));
+    let below = reach(dot(a, eye), dot(mix(a, c, r), eye), dot(root, eye));
+    let over = reach(dot(root, eye), dot(root + towards * lowered, eye), dot(root + tip * lowered, eye));
+    let seen = max(below.y, over.y) - min(below.x, over.x);
+    let shown = select(1.0, min(1.0, (calm.y - calm.x) / max(seen, 1e-6)), seen > 1e-6);
+    var p = at[0];
+    var way = at[1];
+    if (t > r) {
+        p = root + (at[0] + push * te * te - root) * lowered;
+        way = (at[1] + wind * 2.0 * te) * lowered;
+    }
+    p = a + (p - a) * shown;
+    p.y = max(p.y, a.y);
+    return array<vec3<f32>, 2>(p, way * shown);
 }
 
 // a point of a template: its part (0 a blade's rows, 1 a flower's stem, 2 a petal, 3 its
@@ -221,12 +293,17 @@ fn made(b: Blade, id: u32) -> Made {
     // bit, whatever its give)
     let trample = trampled(b.at, 1.0);
     let wind = blade_wind(b.at, r3) * tall + trample * min(1.0, 1.2 * tall / max(length(trample), 0.001));
+    // the way up the eye's screen at its foot, in the world (how the screen's height changes
+    // as a point moves, times its depth squared: the same in the sun's pass)
+    let vp = g.view_proj;
+    let foot = vp * vec4<f32>(b.at, 1.0);
+    let eye = vec3<f32>(vp[0].y, vp[1].y, vp[2].y) * foot.w - vec3<f32>(vp[0].w, vp[1].w, vp[2].w) * foot.y;
     let dimmed = 1.0 - b.dim;
     m.toon = k.tip.w;
     if (p.part <= 1u) {
         // a blade's rows, or a flower's stem: two points a row across it, its tip one
         let t = f32(p.row) / f32(p.rows);
-        let at = blown(b.at, ctrl, tip, wind, t, k.petal.w);
+        let at = blown(b.at, ctrl, tip, wind, t, k.petal.w, eye);
         var half = 0.5 * k.form.w * (0.8 + 0.4 * r4) * wide;
         if (flower) {
             half = half * (1.0 - 0.5 * t);
@@ -253,7 +330,7 @@ fn made(b: Blade, id: u32) -> Made {
         // a flower's head at its stem's tip, facing up and nodding the way it leans (and the
         // wind bends it): its petals round its heart (fewer than eight: the rest none), or far
         // off a dot of its colour
-        let top = blown(b.at, ctrl, tip, wind, 1.0, k.petal.w);
+        let top = blown(b.at, ctrl, tip, wind, 1.0, k.petal.w, eye);
         let face = normalize(mix(up, normalize(top[1]), 0.35));
         let e1 = normalize(cross(face, side));
         let e2 = cross(face, e1);

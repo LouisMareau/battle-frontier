@@ -323,38 +323,61 @@ fn gust_lean(p: vec2<f32>, gust: f32, ph: f32) -> f32 {
 // leaf made thick, its two faces and its rim) carry the same paint, so they move as one and
 // the mesh never comes apart. And whoever walks through it pushes it aside (`trampled`), as
 // far as its sway weight gives.
+// It bends about its foot (straight under it, its height down), never stretched: pushed
+// across as far as the wind and whoever tramples it say, it swings over that far on its
+// height's circle (never past about 80 degrees), so it comes down as it goes over; its
+// flutter added, it never goes under its foot nor further from it than it stands. Last, seen
+// from the eye (the way up the screen at its foot, as `blown`'s) it never looks further up or
+// down the screen from its foot than it does calm: drawn in towards its foot as much as it
+// would.
 fn swayed(p: vec3<f32>, w: vec4<f32>) -> vec3<f32> {
     if (w.x <= 0.0 && w.y <= 0.0) {
         return p;
     }
-    var out = p;
+    let height = w.w * 8.0;
+    var push = vec3<f32>(0.0);
+    var f = vec3<f32>(0.0);
     if (g.push.x > 0.0 && w.x > 0.0) {
-        let t = trampled(p, w.x);
-        // bent over, a tip comes down a little
-        out = out + t - vec3<f32>(0.0, dot(t, t) * 0.5 / max(w.w * 8.0, 0.3), 0.0);
+        push = trampled(p, w.x);
     }
     let s = g.wind.z;
-    if (s <= 0.0) {
-        return out;
+    if (s > 0.0) {
+        let way = vec3<f32>(g.wind.x, 0.0, g.wind.y);
+        // its own time, and a little of where it stands
+        let phase = w.z * 6.2832 + dot(p.xz, vec2<f32>(0.11, 0.07));
+        let gust = gust_at(p.xz);
+        let lean = wind_give(s) * gust_lean(p.xz, gust, phase);
+        let bend = w.x * lean * (0.18 + 0.22 * height);
+        push = push + way * bend;
+        let across = vec3<f32>(-way.z, 0.0, way.x);
+        let wave = w.y * (0.25 + 0.75 * s) * gust * 0.07 * sin(g.wind_b.w + phase * 3.1 + dot(p, vec3<f32>(2.9, 2.1, 3.3)));
+        // up and down and across the wind, each piece a little its own way round (by its
+        // phase): the same for both faces of what's made two-sided (a leaf with a back a hair
+        // behind it), the front staying in front
+        let turn = w.z * 37.7;
+        f = normalize(vec3<f32>(0.0, 0.8, 0.0) + across * (0.6 + 0.3 * cos(turn)) + way * (0.3 * sin(turn))) * wave;
     }
-    let way = vec3<f32>(g.wind.x, 0.0, g.wind.y);
-    let height = w.w * 8.0;
-    // its own time, and a little of where it stands
-    let phase = w.z * 6.2832 + dot(p.xz, vec2<f32>(0.11, 0.07));
-    let gust = gust_at(p.xz);
-    let lean = wind_give(s) * gust_lean(p.xz, gust, phase);
-    let bend = w.x * lean * (0.18 + 0.22 * height);
-    var q = out + way * bend;
-    // bent over, a tip comes down a little
-    q.y = q.y - w.x * bend * bend * 0.35 / max(height, 0.3);
-    let across = vec3<f32>(-way.z, 0.0, way.x);
-    let f = w.y * (0.25 + 0.75 * s) * gust * 0.07 * sin(g.wind_b.w + phase * 3.1 + dot(p, vec3<f32>(2.9, 2.1, 3.3)));
-    // up and down and across the wind, each piece a little its own way round (by its phase):
-    // the same for both faces of what's made two-sided (a leaf with a back a hair behind it),
-    // the front staying in front
-    let turn = w.z * 37.7;
-    let flap = normalize(vec3<f32>(0.0, 0.8, 0.0) + across * (0.6 + 0.3 * cos(turn)) + way * (0.3 * sin(turn)));
-    return q + flap * f;
+    let foot = p - vec3<f32>(0.0, height, 0.0);
+    var q = p;
+    let over = length(push);
+    if (over > 0.0) {
+        let lean = min(over / max(height, 0.0001), 0.985);
+        q = foot + push * (height * lean / over) + vec3<f32>(0.0, height * sqrt(1.0 - lean * lean), 0.0);
+    }
+    q = q + f;
+    q.y = max(q.y, foot.y);
+    let off = q - foot;
+    let far = length(off);
+    var keep = select(1.0, height / far, far > height);
+    let vp = g.view_proj;
+    let at = vp * vec4<f32>(foot, 1.0);
+    let eye = vec3<f32>(vp[0].y, vp[1].y, vp[2].y) * at.w - vec3<f32>(vp[0].w, vp[1].w, vp[2].w) * at.y;
+    let calm = abs(height * eye.y);
+    let seen = abs(dot(off, eye)) * keep;
+    if (seen > calm) {
+        keep = keep * calm / seen;
+    }
+    return foot + off * keep;
 }
 
 @vertex

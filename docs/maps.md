@@ -387,7 +387,9 @@ map with no `format` 2.
   It leans downwind, sways about that and flutters (up and down and across the wind, never
   by the way a point faces: the faces meeting at a mesh's edges, as round a leaf made thick,
   move as one), the taller the further, shadows included, on the GPU (`swayed` in the vertex
-  shaders). **Gusts** are fronts of stronger wind rolling downwind (`gust_at`): long across
+  shaders). It bends about its foot, never stretched: however hard the wind, a point never
+  goes further from its foot than it stands, never under it, and never looks taller from the
+  camera than it does calm. **Gusts** are fronts of stronger wind rolling downwind (`gust_at`): long across
   the wind (some 30 cells) and short along it (some 10), going as fast as the wind has blown
   (about 4 cells a second in a light breeze, 10 at strength 0.6), a finer part of them a
   little slower so a front grows and fades as it goes. Grass and what's painted for the wind

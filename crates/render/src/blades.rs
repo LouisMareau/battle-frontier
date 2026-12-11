@@ -901,15 +901,28 @@ mod tests {
     mod wind {
         use glam::Vec3;
 
-        pub const MIRRORED: [&str; 8] = [
+        pub const MIRRORED: [&str; 21] = [
+            "return mix(1.0, 0.35 + 1.45 * n, g.wind.w);",
+            "let bend = w.x * lean * (0.18 + 0.22 * height);",
+            "let lean = min(over / max(height, 0.0001), 0.985);",
+            "q = foot + push * (height * lean / over) + vec3<f32>(0.0, height * sqrt(1.0 - lean * lean), 0.0);",
+            "var keep = select(1.0, height / far, far > height);",
+            "let calm = abs(height * eye.y);",
+            "keep = keep * calm / seen;",
             "let wind = blade_wind(b.at, r3) * tall + trample * min(1.0, 1.2 * tall / max(length(trample), 0.001));",
             "return 0.9 * pow(max(s, 0.0), 0.6);",
             "let lean = clamp(0.5 + 1.4 * (gust - 1.0), 0.05, 1.1);",
             "let flutter = (0.25 + 0.75 * s) * gust * 0.08 * sin(g.wind_b.w + ph * 3.1);",
             "return (5.0 * (length(mix(d0, d1, k)) + length(mix(d0, d1, 1.0 - k))) + 8.0 * length(mix(d0, d1, 0.5))) / 9.0;",
-            "let low = clamp(sqrt(max(was * was - lying * lying, 0.0) / max(bent * bent - lying * lying, 0.000001)), 0.3, 2.0);",
-            "let kept = was / max(bezier_length(vec3<f32>(0.0), towards * lowered, tip * lowered), 0.0001);",
-            "return array<vec3<f32>, 2>(root + (at[0] + push * te * te - root) * lowered * kept, (at[1] + wind * 2.0 * te) * lowered * kept);",
+            "return (x1 * r1 - x0 * r0 + logs) / run;",
+            "logs = h2 * (ln_reach(x1, r1, h2) - ln_reach(x0, r0, h2));",
+            "var low = clamp(sqrt(max(was * was - lying * lying, 0.0) / max(bent * bent - lying * lying, 0.000001)), 0.3, 2.0);",
+            "low = most * lying / sqrt(max(was * was - most * most * upright, 1e-10));",
+            "let below = reach(dot(a, eye), dot(mix(a, c, r), eye), dot(root, eye));",
+            "let over = reach(dot(root, eye), dot(root + towards * lowered, eye), dot(root + tip * lowered, eye));",
+            "let shown = select(1.0, min(1.0, (calm.y - calm.x) / max(seen, 1e-6)), seen > 1e-6);",
+            "p = root + (at[0] + push * te * te - root) * lowered;",
+            "p = a + (p - a) * shown;",
         ];
 
         pub fn wind_give(s: f32) -> f32 {
@@ -953,20 +966,53 @@ mod tests {
             c[0] * s * s + c[1] * (2.0 * s * t) + c[2] * (t * t)
         }
 
+        /// `ln_reach`
+        fn ln_reach(x: f32, r: f32, h2: f32) -> f32 {
+            if x >= 0.0 {
+                (x + r).ln()
+            } else {
+                h2.ln() - (r - x).ln()
+            }
+        }
+
         /// `bezier_length`
         pub fn bezier_length(c: [Vec3; 3]) -> f32 {
             let (d0, d1) = (c[1] - c[0], c[2] - c[1]);
-            let k = 0.1127017;
-            (5.0 * (d0.lerp(d1, k).length() + d0.lerp(d1, 1.0 - k).length()) + 8.0 * d0.lerp(d1, 0.5).length()) / 9.0
+            let e = d1 - d0;
+            let (r0, r1, run) = (d0.length(), d1.length(), e.length());
+            if run <= 0.01 * (r0 + r1) {
+                let k = 0.1127017;
+                return (5.0 * (d0.lerp(d1, k).length() + d0.lerp(d1, 1.0 - k).length()) + 8.0 * d0.lerp(d1, 0.5).length()) / 9.0;
+            }
+            let (x0, x1) = (e.dot(d0) / run, e.dot(d1) / run);
+            let h2 = e.cross(d0).length_squared() / (run * run);
+            let logs = if h2 > 1e-10 * (r0 * r0 + r1 * r1) { h2 * (ln_reach(x1, r1, h2) - ln_reach(x0, r0, h2)) } else { 0.0 };
+            (x1 * r1 - x0 * r0 + logs) / run
         }
 
-        /// `blown`'s point
+        /// `reach`
+        pub fn reach(y0: f32, y1: f32, y2: f32) -> (f32, f32) {
+            let mut out = (y0.min(y2), y0.max(y2));
+            let den = y0 - 2.0 * y1 + y2;
+            if den.abs() > 1e-8 {
+                let t = (y0 - y1) / den;
+                if t > 0.0 && t < 1.0 {
+                    let y = y0 * (1.0 - t) * (1.0 - t) + y1 * 2.0 * t * (1.0 - t) + y2 * t * t;
+                    out = (out.0.min(y), out.1.max(y));
+                }
+            }
+            out
+        }
+
+        /// `blown`'s point, no eye looking (so its length kept)
         pub fn blown(c: [Vec3; 3], wind: Vec3, t: f32, rigid: f32) -> Vec3 {
+            blown_seen(c, wind, t, rigid, Vec3::ZERO)
+        }
+
+        /// `blown`'s point, `eye` the way up the screen
+        pub fn blown_seen(c: [Vec3; 3], wind: Vec3, t: f32, rigid: f32, eye: Vec3) -> Vec3 {
             let at = bezier(c, t);
             let r = rigid.clamp(0.0, 0.95);
-            if t <= r {
-                return at;
-            }
             let give = 1.0 - r;
             let te = (t - r) / give;
             let push = wind * give;
@@ -976,10 +1022,63 @@ mod tests {
             let bent = bezier_length([Vec3::ZERO, towards, tip]);
             let flat = Vec3::new(1.0, 0.0, 1.0);
             let lying = bezier_length([Vec3::ZERO, towards * flat, tip * flat]);
-            let low = ((was * was - lying * lying).max(0.0) / (bent * bent - lying * lying).max(0.000001)).sqrt().clamp(0.3, 2.0);
-            let lowered = Vec3::new(1.0, low, 1.0);
-            let kept = was / bezier_length([Vec3::ZERO, towards * lowered, tip * lowered]).max(0.0001);
-            root + (at + push * te * te - root) * lowered * kept
+            let mut low = ((was * was - lying * lying).max(0.0) / (bent * bent - lying * lying).max(0.000001)).sqrt().clamp(0.3, 2.0);
+            let drawn_in = |low: f32| was / bezier_length([Vec3::ZERO, towards * Vec3::new(1.0, low, 1.0), tip * Vec3::new(1.0, low, 1.0)]).max(0.0001);
+            let mut kept = drawn_in(low);
+            let under = reach(0.0, towards.y, tip.y).0;
+            let above = root.y - c[0].y;
+            if under * low * kept < -above {
+                let most = above / -under;
+                for _ in 0..3 {
+                    let upright = ((was / kept).powi(2) - lying * lying).max(0.0) / (low * low);
+                    low = most * lying / (was * was - most * most * upright).max(1e-10).sqrt();
+                    kept = drawn_in(low);
+                }
+            }
+            let lowered = Vec3::new(1.0, low, 1.0) * kept;
+            let calm = reach(c[0].dot(eye), c[1].dot(eye), c[2].dot(eye));
+            let below = reach(c[0].dot(eye), c[0].lerp(c[1], r).dot(eye), root.dot(eye));
+            let over = reach(root.dot(eye), (root + towards * lowered).dot(eye), (root + tip * lowered).dot(eye));
+            let seen = below.1.max(over.1) - below.0.min(over.0);
+            let shown = if seen > 1e-6 { ((calm.1 - calm.0) / seen.max(1e-6)).min(1.0) } else { 1.0 };
+            let p = if t > r { root + (at + push * te * te - root) * lowered } else { at };
+            let mut p = c[0] + (p - c[0]) * shown;
+            p.y = p.y.max(c[0].y);
+            p
+        }
+
+        /// `gust_at` at its noise's ends (`n` 0 to 1), `gusts` as `g.wind.w`
+        pub fn gust_at(n: f32, gusts: f32) -> f32 {
+            1.0 + (0.35 + 1.45 * n - 1.0) * gusts
+        }
+
+        /// `swayed`, no flutter, nobody trampling, no eye: a painted point `height` cells over
+        /// its foot, its sway weight `sway`, the wind's lean (`wind_give` times `gust_lean`)
+        /// given; where it goes, its foot the origin and the wind along x
+        pub fn swayed(height: f32, sway: f32, lean: f32) -> Vec3 {
+            swayed_seen(height, Vec3::X * (sway * lean * (0.18 + 0.22 * height)), Vec3::ZERO, Vec3::ZERO)
+        }
+
+        /// `swayed` from its push across (the wind's `bend` downwind and whoever tramples it),
+        /// its flutter `f` and the eye (the way up the screen at its foot; none, no such check):
+        /// where a point `height` cells over its foot goes, its foot the origin
+        pub fn swayed_seen(height: f32, push: Vec3, f: Vec3, eye: Vec3) -> Vec3 {
+            let mut q = Vec3::Y * height;
+            let over = push.length();
+            if over > 0.0 {
+                let lean = (over / height.max(0.0001)).min(0.985);
+                q = push * (height * lean / over) + Vec3::Y * (height * (1.0 - lean * lean).sqrt());
+            }
+            q += f;
+            q.y = q.y.max(0.0);
+            let far = q.length();
+            let mut keep = if far > height { height / far } else { 1.0 };
+            let calm = (height * eye.y).abs();
+            let seen = q.dot(eye).abs() * keep;
+            if seen > calm {
+                keep *= calm / seen;
+            }
+            q * keep
         }
 
         /// the length of a blade's curve, `wind` (as `made` gives `blown`: `blade_wind` times its
@@ -1106,17 +1205,256 @@ mod tests {
         assert!(lowest.0 >= -1e-4, "a blade's point {:.4} under its foot at {}", lowest.0, lowest.1);
     }
 
-    /// E-356: the most leaning and curved blades a plant can have (its lean 0.5 to 1, the most
-    /// the editor gives) keep their length too. Ignored while they don't: `bezier_length`'s three
-    /// points misjudge so sharp a curve (up to 4.8% off at lean 0.7 bend 1; a curve measured
-    /// on 256 pieces keeps every one within 0.4%, five Gauss points still 2.3%), and a blade
-    /// lying over (lean 1, bend 1) and pushed back against its lean on half rigid ground comes
-    /// down 0.05 under its foot
+    /// E-356, B-35: the most leaning and curved blades a plant can have (its lean 0.5 to 1, the
+    /// most the editor gives, and `made`'s 1.4 times it; the author's Meadow grass drawn at
+    /// 0.57) keep their length too: `bezier_length` measures so sharp a curve exactly (its
+    /// three Gauss points were up to 4.8% off at lean 0.7 bend 1), and a blade lying over
+    /// (lean 1, bend 1) pushed back against its lean on half rigid ground no longer comes down
+    /// 0.05 under its foot
     #[test]
-    #[ignore = "E-356: blown() still stretches the most leaning blades and lays one under its foot"]
     fn the_most_leaning_blades_keep_their_length_too() {
-        let (_, worst, lowest) = wind_sweep(&[(0.7, 0.6), (1.0, 0.6), (0.7, 1.0), (1.0, 1.0), (0.7, 0.3), (1.0, 0.0)]);
+        let (_, worst, lowest) = wind_sweep(&[(0.57, 0.42), (0.7, 0.6), (0.85, 0.8), (1.0, 0.6), (0.7, 1.0), (1.0, 1.0), (0.7, 0.3), (1.0, 0.0), (1.4, 0.5)]);
         assert!(worst.0 <= 0.02, "a blade {:.3} off its length at {}", worst.0, worst.1);
         assert!(lowest.0 >= -1e-4, "a blade's point {:.4} under its foot at {}", lowest.0, lowest.1);
+    }
+
+    /// B-35: the author's own wind (`settings/world.json`): its strength and how gusty
+    const AUTHORS_WIND: (f32, f32) = (0.48, 0.41);
+
+    /// B-35: a wind (its strength `s` and how gusty), its gusts' whole range (`gust_at` at its
+    /// noise's ends) on a wave's trough to its crest, its own sway and flutter at their ends, on
+    /// a terrain of `rigid`, bending a plant as `made` draws it (its lean times 0.6 to 1.4, its
+    /// bend 0.5 to 1.5, any way), `heights` tall: how far off its length at most, and its
+    /// lowest point (a share of its height)
+    fn authors_wind(lean: f32, bend: f32, rigid: f32, heights: &[f32], (s, gusts): (f32, f32)) -> ((f32, String), (f32, String)) {
+        use std::f32::consts::{FRAC_PI_2, PI};
+        let (mut worst, mut lowest) = ((0.0f32, String::new()), (f32::MAX, String::new()));
+        for &tall in heights {
+            for r1 in [0.0, 0.5, 1.0] {
+                for r2 in [0.0, 0.5, 1.0] {
+                    let (l, b) = (lean * (0.6 + 0.8 * r1), bend * (0.5 + 1.0 * r2));
+                    for turn in [0.0, FRAC_PI_2, PI, -FRAC_PI_2, 0.8] {
+                        let c = wind::curve(l, b, turn, tall);
+                        let still = wind::length(c, Vec3::ZERO, 0.0, 256);
+                        for n in [0.0, 0.5, 1.0] {
+                            let gust = wind::gust_at(n, gusts);
+                            for (wave, own) in [(-1.0, -1.0), (0.0, 0.0), (1.0, 1.0)] {
+                                let glean = wind::gust_lean(gust, wave, own);
+                                for flutter in [-1.0, 1.0] {
+                                    let w = wind::blade_wind(s, gust, glean, flutter) * tall;
+                                    let what = || format!("tall {tall}, lean {l:.3}, bend {b:.3}, turn {turn:.2}, gust {gust:.3} (lean {glean:.3}), flutter {flutter}");
+                                    let off = (wind::length(c, w, rigid, 256) / still - 1.0).abs();
+                                    if off > worst.0 {
+                                        worst = (off, what());
+                                    }
+                                    let low = (0..=64).map(|k| wind::blown(c, w, k as f32 / 64.0, rigid).y).fold(f32::MAX, f32::min) / tall;
+                                    if low < lowest.0 {
+                                        lowest = (low, what());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        eprintln!("a blade's length off by {:.2}% at most ({}); its lowest point {:.4} of its height ({})", 100.0 * worst.0, worst.1, lowest.0, lowest.1);
+        (worst, lowest)
+    }
+
+    /// B-35: the author's Meadow grass (`terrains/meadow.json`: lean 0.41, bend 0.42, 0.1 to
+    /// 0.15 tall, on rigidity 0.48; drawn leaning up to 0.57, past the 0.5 E-356 tried) keeps
+    /// its length (2%) and never comes down under its foot, in the author's wind and in a gale
+    /// all in gusts (it does: 0.45% and 0.99% off at most)
+    #[test]
+    fn the_authors_meadow_grass_keeps_its_length_in_the_authors_wind() {
+        for wind in [AUTHORS_WIND, (1.0, 1.0)] {
+            let (worst, lowest) = authors_wind(0.41, 0.42, 0.48, &[0.1, 0.15], wind);
+            assert!(worst.0 <= 0.02, "a blade {:.2}% off its length at {}", 100.0 * worst.0, worst.1);
+            assert!(lowest.0 >= -1e-4, "a blade's point {:.4} of its height under its foot at {}", lowest.0, lowest.1);
+        }
+    }
+
+    /// B-35: how big a plant looks at most from a camera looking down `pitch` degrees (yaw 0,
+    /// drawn flat: its points along the screen's right and up), any of its blades any way, calm
+    /// and in a wind (its strength and how gusty, blowing any way, its gusts' whole range): the
+    /// most of its box's height on screen, calm and blown
+    fn on_screen(lean: f32, bend: f32, rigid: f32, tall: f32, (s, gusts): (f32, f32), pitch: f32) -> (f32, f32) {
+        use std::f32::consts::TAU;
+        let p = pitch.to_radians();
+        let up = Vec3::new(0.0, p.cos(), -p.sin());
+        let (mut calm_most, mut blown_most) = (0.0f32, 0.0f32);
+        let height = |c: [Vec3; 3], w: Vec3| {
+            let on: Vec<f32> = (0..=64).map(|i| wind::blown_seen(c, w, i as f32 / 64.0, rigid, up).dot(up)).collect();
+            on.iter().cloned().fold(f32::MIN, f32::max) - on.iter().cloned().fold(f32::MAX, f32::min)
+        };
+        for r1 in [0.0, 0.5, 1.0] {
+            for r2 in [0.0, 0.5, 1.0] {
+                let (l, b) = (lean * (0.6 + 0.8 * r1), bend * (0.5 + 1.0 * r2));
+                for k in 0..16 {
+                    let c = wind::curve(l, b, k as f32 * TAU / 16.0, tall);
+                    calm_most = calm_most.max(height(c, Vec3::ZERO));
+                    for way in (0..8).map(|k| k as f32 * TAU / 8.0) {
+                        for n in [0.0, 0.5, 1.0] {
+                            let gust = wind::gust_at(n, gusts);
+                            for (wave, own) in [(-1.0, -1.0), (0.0, 0.0), (1.0, 1.0)] {
+                                let w = wind::blade_wind(s, gust, wind::gust_lean(gust, wave, own), 0.0) * tall;
+                                let w = Vec3::new(w.x * way.cos(), 0.0, w.x * way.sin());
+                                blown_most = blown_most.max(height(c, w));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        (calm_most, blown_most)
+    }
+
+    /// B-35: from the game's camera (58 degrees down, `PLAY_PITCH`), the author's Meadow grass
+    /// and Tall grass never look taller in the author's wind or a gale than the tallest of them
+    /// calm (2%), nor side-on (15 degrees down) or from overhead: a curved, leaning blade laid
+    /// away from the camera shows nearly its whole curve, so `blown` draws it in towards its
+    /// foot (before, Tall grass looked 14% taller, Meadow grass 0.3%; side-on 8.7% and 10%)
+    #[test]
+    fn the_authors_grass_never_looks_taller_from_the_game_camera() {
+        for (name, lean, bend, rigid, tall) in [("Meadow grass", 0.41, 0.42, 0.48, 0.15), ("Tall grass", 0.3, 0.55, 0.0, 0.95)] {
+            for (wind, pitch) in [(AUTHORS_WIND, 58.0), ((1.0, 1.0), 58.0), (AUTHORS_WIND, 15.0), ((1.0, 1.0), 15.0), ((1.0, 1.0), 85.0)] {
+                let (calm, blown) = on_screen(lean, bend, rigid, tall, wind, pitch);
+                eprintln!("{name} in wind {wind:?}, {pitch} degrees down: {:.3} tall on screen at most calm, {blown:.3} blown ({:+.1}%)", calm, 100.0 * (blown / calm - 1.0));
+                assert!(blown <= calm * 1.02, "{name} in wind {wind:?}, {pitch} degrees down, {:.1}% taller on screen than calm", 100.0 * (blown / calm - 1.0));
+            }
+        }
+    }
+
+    /// B-35: `bezier_length` is a curve's length (within 0.2% of it measured on 4096 pieces)
+    /// however sharp the curve: straight, evenly or unevenly run, bent back on itself (its
+    /// control past its tip), curled into a hook, or a point
+    #[test]
+    fn a_curve_s_length_is_measured_exactly() {
+        let fine = |c: [Vec3; 3]| -> f32 { (0..4096).map(|k| (wind::bezier(c, (k + 1) as f32 / 4096.0) - wind::bezier(c, k as f32 / 4096.0)).length()).sum() };
+        let mut curves = vec![
+            [Vec3::ZERO, Vec3::Y * 0.5, Vec3::Y],
+            [Vec3::ZERO, Vec3::Y * 0.1, Vec3::Y],
+            [Vec3::ZERO, Vec3::Y * 2.0, Vec3::Y],
+            [Vec3::ZERO, Vec3::Y, Vec3::ZERO],
+            [Vec3::ZERO, Vec3::new(0.0, 0.6, 0.0), Vec3::new(0.58, 0.16, 0.0)],
+            [Vec3::ZERO, Vec3::new(0.0, 0.6, 0.0), Vec3::new(-0.3, 0.1, 0.01)],
+            [Vec3::ONE; 3],
+        ];
+        for k in 0..64 {
+            let r = |s: u32| unit(mix_bits(k * 7 + s)) * 2.0 - 1.0;
+            curves.push([Vec3::ZERO, Vec3::new(r(1), r(2), r(3)), Vec3::new(r(4), r(5), r(6)) * 0.3]);
+        }
+        for c in curves {
+            let (got, want) = (wind::bezier_length(c), fine(c));
+            assert!(got.is_finite() && (got - want).abs() <= 0.002 * want.max(1e-4), "{c:?}: {got} for {want}");
+        }
+    }
+
+    /// B-35: the author's Tall grass (`terrains/tall_grass.json`: lean 0.3, bend 0.55, 0.55 to
+    /// 0.95 tall, no rigidity) keeps its length (2%) and never comes down under its foot, in
+    /// the author's wind and in a gale all in gusts (it does: 0.59% and 0.56% off at most)
+    #[test]
+    fn the_authors_tall_grass_keeps_its_length_in_the_authors_wind() {
+        for wind in [AUTHORS_WIND, (1.0, 1.0)] {
+            let (worst, lowest) = authors_wind(0.3, 0.55, 0.0, &[0.55, 0.95], wind);
+            assert!(worst.0 <= 0.02, "a blade {:.2}% off its length at {}", 100.0 * worst.0, worst.1);
+            assert!(lowest.0 >= -1e-4, "a blade's point {:.4} of its height under its foot at {}", lowest.0, lowest.1);
+        }
+    }
+
+    /// B-35: a painted plant (a point of it with a full sway weight, half a cell to 2 cells
+    /// over its foot) in the author's wind at its strongest gust never goes further from its
+    /// foot than it stands calm (before `swayed` bent it about its foot it sheared it
+    /// downwind, dropping it only by a small angle's sag: 2.5% further at 1 cell, 1.5% at 2,
+    /// 5.6% at half a cell)
+    #[test]
+    fn a_painted_plant_never_grows_in_the_authors_wind() {
+        let (s, gusts) = AUTHORS_WIND;
+        let gust = wind::gust_at(1.0, gusts);
+        let lean = wind::wind_give(s) * wind::gust_lean(gust, 1.0, 1.0);
+        let mut worst = (0.0f32, 0.0f32);
+        for height in [0.5, 1.0, 2.0] {
+            let grown = wind::swayed(height, 1.0, lean).length() / height - 1.0;
+            eprintln!("{height} cells over its foot, its gust {gust:.3} (lean {lean:.3}): {:.2}% further", 100.0 * grown);
+            if grown > worst.0 {
+                worst = (grown, height);
+            }
+        }
+        assert!(worst.0 <= 1e-4, "a painted point {} cells up {:.2}% further from its foot", worst.1, 100.0 * worst.0);
+    }
+
+    /// B-35: across every wind the shaders can make (its strength 0 to 1, the gust's whole
+    /// range on a wave's trough to its crest, its own sway at its ends), with and without a
+    /// walker trampling it (downwind, upwind, across), its flutter up, down and across at its
+    /// most, seen from no eye and from straight across to nearly straight down, a painted point
+    /// of any sway weight 0.1 to 2 cells over its foot never goes more than 2% further from
+    /// its foot, never under it, and never further up or down the screen from it than calm
+    #[test]
+    fn no_wind_stretches_a_painted_plant_or_lays_it_under_its_foot() {
+        let tramples = [Vec3::ZERO, Vec3::X * 0.5, -Vec3::X * 0.5, Vec3::Z * 0.5];
+        let flaps = [Vec3::ZERO, Vec3::Y, -Vec3::Y, Vec3::new(0.0, 0.8, 0.6), -Vec3::new(0.0, 0.8, 0.6)];
+        let eyes: Vec<Vec3> = [None, Some(15f32), Some(58.0), Some(85.0)]
+            .iter()
+            .map(|p| p.map_or(Vec3::ZERO, |p: f32| Vec3::new(0.0, p.to_radians().cos(), -p.to_radians().sin())))
+            .collect();
+        let (mut cases, mut worst, mut lowest, mut tallest) = (0, (0.0f32, String::new()), (f32::MAX, String::new()), (0.0f32, String::new()));
+        for sway in [0.25, 0.5, 1.0] {
+            for height in [0.1, 0.25, 0.5, 1.0, 1.5, 2.0] {
+                for s in (0..=10).map(|k| k as f32 / 10.0) {
+                    for gust in [0.35, 0.7, 1.0, 1.4, 1.8] {
+                        for (wave, own) in [(-1.0, -1.0), (0.0, 0.0), (1.0, 1.0)] {
+                            let lean = wind::wind_give(s) * wind::gust_lean(gust, wave, own);
+                            for way in [Vec3::X, -Vec3::Z, Vec3::Z] {
+                                for trample in tramples {
+                                    let push = way * (sway * lean * (0.18 + 0.22 * height)) + trample * sway;
+                                    for flap in flaps {
+                                        let f = flap * (sway * (0.25 + 0.75 * s) * gust * 0.07);
+                                        for &eye in &eyes {
+                                            cases += 1;
+                                            let q = wind::swayed_seen(height, push, f, eye);
+                                            let what = || format!("sway {sway}, {height} cells up, strength {s}, gust {gust} (lean {lean:.3}), way {way}, trample {trample}, flutter {f}, eye {eye}");
+                                            let off = q.length() / height - 1.0;
+                                            if off > worst.0 {
+                                                worst = (off, what());
+                                            }
+                                            if q.y / height < lowest.0 {
+                                                lowest = (q.y / height, what());
+                                            }
+                                            let calm = (height * eye.y).abs();
+                                            let up = q.dot(eye).abs() - calm;
+                                            if calm > 0.0 && up / calm > tallest.0 {
+                                                tallest = (up / calm, what());
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        eprintln!("{cases} winds: a painted point {:.4} further at most ({}); its lowest {:.4} of its height ({}); on screen {:.4} further at most ({})", worst.0, worst.1, lowest.0, lowest.1, tallest.0, tallest.1);
+        assert!(worst.0 <= 0.02, "a painted point {:.2}% further from its foot at {}", 100.0 * worst.0, worst.1);
+        assert!(lowest.0 >= -1e-4, "a painted point {:.4} of its height under its foot at {}", lowest.0, lowest.1);
+        assert!(tallest.0 <= 1e-3, "a painted point {:.2}% further up or down the screen at {}", 100.0 * tallest.0, tallest.1);
+    }
+
+    /// B-35: bent about its foot, a painted point in a light wind still goes as far downwind
+    /// as it did when it was sheared (within 5%), seen across the wind from the game's camera
+    #[test]
+    fn a_light_wind_sways_a_painted_plant_as_before() {
+        let eye = Vec3::new(0.0, 58f32.to_radians().cos(), -58f32.to_radians().sin());
+        for s in [0.05, 0.1, 0.2] {
+            let lean = wind::wind_give(s) * wind::gust_lean(1.0, 0.0, 0.0);
+            for sway in [0.25, 1.0] {
+                for height in [0.25, 0.5, 1.0, 2.0] {
+                    let before = sway * lean * (0.18 + 0.22 * height);
+                    let now = wind::swayed_seen(height, Vec3::X * before, Vec3::ZERO, eye).x;
+                    assert!((now - before).abs() <= 0.05 * before, "strength {s}, sway {sway}, {height} cells up: {now} downwind, {before} before");
+                }
+            }
+        }
     }
 }

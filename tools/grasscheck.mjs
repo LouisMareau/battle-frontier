@@ -12,8 +12,11 @@
 // height on pale ground, seen from straight above, calm and then in a gale with its strongest
 // gusts. From above a blade shows as long as it lies over, never longer than it is: each
 // blade's outline (its box's diagonal) against its length in pixels (a cell's pixels measured
-// on the editor's grid), so a blade stretched by the wind shows. With --webgl, the page without
-// WebGPU (WebGL 2). Screenshots to screenshots/grass-wind-*.png (grass-wind-webgl-*.png).
+// on the editor's grid), so a blade stretched by the wind shows. Then every kind of plant as the
+// author grows it (their Meadow grass, Tall grass and poppy, and a tuft painted for the wind)
+// calm and in the wind, side-on and from the game's camera: never taller on screen than calm
+// (how far across they reach printed only: one lying over sideways may look longer). With --webgl, the page without WebGPU (WebGL 2). Screenshots to
+// screenshots/grass-wind-*.png and grass-plants-*.png (grass-wind-webgl-*.png, ...).
 //     node tools/grasscheck.mjs [--wind [--webgl]]
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -37,7 +40,7 @@ const check = (what, ok, detail = '') => {
 // segments, 8 vertices, narrowing to its tip, leaning a little its own way, darker at its foot),
 // painted for the wind (swaying from its foot, a phase a blade), as a .glb
 const BLADES = 2000;
-function grassGlb(blades) {
+function grassGlb(blades, { spread = 0.94, tall: [short, high] = [0.45, 0.8] } = {}) {
   const pos = [];
   const nor = [];
   const col = [];
@@ -47,8 +50,8 @@ function grassGlb(blades) {
   const rnd = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
   const linear = (c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
   for (let b = 0; b < blades; b++) {
-    const [x, z] = [rnd() * 0.94 - 0.47, rnd() * 0.94 - 0.47];
-    const [tall, wide, way, lean] = [0.45 + 0.35 * rnd(), 0.012 + 0.008 * rnd(), rnd() * Math.PI * 2, 0.03 * rnd()];
+    const [x, z] = [(rnd() - 0.5) * spread, (rnd() - 0.5) * spread];
+    const [tall, wide, way, lean] = [short + (high - short) * rnd(), 0.012 + 0.008 * rnd(), rnd() * Math.PI * 2, 0.03 * rnd()];
     const [cx, cz] = [Math.cos(way), Math.sin(way)];
     const base = pos.length / 3;
     for (let r = 0; r <= 3; r++) {
@@ -112,6 +115,8 @@ function grassGlb(blades) {
   return { glb: Buffer.concat([head, body]), vertices: n };
 }
 const model = grassGlb(BLADES);
+// --wind: a tuft painted for the wind (a few blades close together, as tall as each other)
+const tuft = grassGlb(5, { spread: 0.12, tall: [0.8, 0.8] });
 
 // the maps: 64 x 64, tall grass but a strip of short grass along x 0 to 2, a plateau a level
 // up from 24 to 40 each way; the second the same of tall ground growing nothing (the engine's
@@ -141,6 +146,53 @@ const windField = (bundle) => {
   const plants = [{ name: 'Check blade', shape: 'blade', weight: 1, height: [BLADE, BLADE], width: 0.03, lean: 0.25, bend: 0.4, color: '#145214', tip: '#145214' }];
   bundle.files['terrains/wind_check.json'] = { ...bundle.files['terrains/tall_grass.json'], id: 'wind_check', name: 'Wind check', color: '#ecd9a1', color2: '#ecd9a1', pattern: 'sand', rigidity: 0, growth: { meadow: { plants, density: 2, patchy: 0, clump: 0, clumping: 0 } } };
   bundle.files['settings/world.json'].wind = wind;
+  plantsField(bundle);
+};
+// --wind: every kind of plant as the author grows it (their Meadow grass on their meadow's
+// rigidity, their Tall grass, their tallest flower, the poppy, and a tuft painted for the
+// wind), a field of each, dark on pale ground and far enough apart to tell each from the
+// others, a quarter of a map each round a bare middle
+const AUTHOR_WIND = { direction: 120, strength: 0.48, gusts: 0.41 };
+const dark = { color: '#145214', tip: '#145214' };
+const PLANTS = [
+  { id: 'meadow', name: 'Meadow grass', at: [12, 12], rigidity: 0.48, plant: { shape: 'blade', height: [0.1, 0.15], width: 0.032, lean: 0.41, bend: 0.42 }, density: 1.5, side: '12,12,2.2,0,15', game: '12,12,3,0,58' },
+  { id: 'tall', name: 'Tall grass', at: [52, 12], rigidity: 0, plant: { shape: 'blade', height: [0.55, 0.95], width: 0.04, lean: 0.3, bend: 0.55 }, density: 0.35, side: '52,12,9,0,15', game: '52,12,12,0,58' },
+  { id: 'flower', name: 'Poppy', at: [12, 52], rigidity: 0.48, plant: { shape: 'flower', height: [0.3, 0.5], width: 0.012, lean: 0.1, bend: 0.15, petals: 4, petal: '#145214', heart: '#145214', bloom: 0.12 }, density: 0.5, side: '12,52,4,0,15', game: '12,52,6,0,58' },
+  { id: 'tuft', name: 'Painted tuft', at: [52, 52], rigidity: 0, props: true, side: '52,52,7,0,15', game: '52,52,10,0,58' },
+];
+const PS = 64;
+const plantsField = (bundle) => {
+  const base = bundle.files['terrains/tall_grass.json'];
+  const ground = { color: '#ecd9a1', color2: '#ecd9a1', pattern: 'sand' };
+  bundle.files['terrains/plants_bare.json'] = { ...base, ...ground, id: 'plants_bare', name: 'Plants bare', growth: undefined };
+  const legend = { '.': 'plants_bare' };
+  for (const [k, p] of PLANTS.entries()) {
+    const id = `plants_${p.id}`;
+    legend[String(k)] = id;
+    const growth = p.props ? undefined : { meadow: { plants: [{ name: p.name, weight: 1, ...p.plant, ...dark }], density: p.density, patchy: 0, clump: 0, clumping: 0 } };
+    bundle.files[`terrains/${id}.json`] = { ...base, ...ground, id, name: p.name, rigidity: p.rigidity, growth };
+  }
+  bundle.files['props/wind_tuft.json'] = { id: 'wind_tuft', name: 'Wind tuft', category: 'grass', footprint: [1, 1], height: 0.8, parts: [], model: 'models/wind_tuft.glb', toon: true };
+  // the tufts placed (not grown: grown grass props draw from a base vertex, which WebGL 2
+  // hasn't, and the page stops), one every three cells or so, each a little off and turned
+  const placed = [];
+  let seed = 11;
+  const rnd = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+  for (const p of PLANTS.filter((q) => q.props)) {
+    for (let z = p.at[1] - 11; z < p.at[1] + 11; z += 3) {
+      for (let x = p.at[0] - 11; x < p.at[0] + 11; x += 3) placed.push({ prop: 'wind_tuft', at: [x + 0.5, z + 0.5], level: 0, turn: Math.round(rnd() * 360), offset: [0.6 * rnd() - 0.3, 0.6 * rnd() - 0.3] });
+    }
+  }
+  const terrain = [];
+  for (let z = 0; z < PS; z++) {
+    let t = '';
+    for (let x = 0; x < PS; x++) {
+      const k = PLANTS.findIndex((p) => Math.abs(x + 0.5 - p.at[0]) < 12 && Math.abs(z + 0.5 - p.at[1]) < 12);
+      t += k < 0 ? '.' : String(k);
+    }
+    terrain.push(t);
+  }
+  bundle.files['maps/plants_wind.json'] = { id: 'plants_wind', name: 'plants_wind', width: PS, height: PS, legend, terrain, levels: Array(PS).fill('0'.repeat(PS)), props: placed };
 };
 const rewrite = (path, body) => {
   if (path !== 'content/bundle.json') return body;
@@ -160,9 +212,10 @@ const rewrite = (path, body) => {
   return Buffer.from(JSON.stringify(bundle));
 };
 const handle = (req, res, path) => {
-  if (path !== 'content/assets/models/grass_check.glb') return false;
+  const glb = { 'content/assets/models/grass_check.glb': model, 'content/assets/models/wind_tuft.glb': tuft }[path];
+  if (!glb) return false;
   res.writeHead(200, { 'content-type': 'model/gltf-binary', 'cache-control': 'no-store' });
-  res.end(model.glb);
+  res.end(glb.glb);
   return true;
 };
 
@@ -225,7 +278,9 @@ const cellPixels = (img, [l, t, r, b]) => {
   }
   return best[0];
 };
-const outlines = (img, [l, t, r, b]) => {
+const outlines = (img, rect, least = 60) => boxes(img, rect, least).map((x) => x.d);
+// each blade's box (its width, its height and its diagonal, in pixels)
+const boxes = (img, [l, t, r, b], least) => {
   const w = r - l;
   const h = b - t;
   const on = new Uint8Array(w * h);
@@ -249,7 +304,7 @@ const outlines = (img, [l, t, r, b]) => {
         }
       }
     }
-    if (!cut && n >= 60) out.push(Math.hypot(x1 - x0 + 1, y1 - y0 + 1));
+    if (!cut && n >= least) out.push({ w: x1 - x0 + 1, h: y1 - y0 + 1, d: Math.hypot(x1 - x0 + 1, y1 - y0 + 1) });
   }
   return out;
 };
@@ -297,16 +352,77 @@ const windCheck = async () => {
   check('the grid measured (a cell 150 to 400 px from 5 cells off)', cell >= 150 && cell <= 400 && Math.abs(seen.gale.cell - cell) <= 3, `${cell} and ${seen.gale.cell} px`);
   check('  blades seen, calm and in the gale', seen.calm.lengths.length >= 20 && seen.gale.lengths.length >= 20, `${seen.calm.lengths.length} and ${seen.gale.lengths.length}`);
   check('  the gale lays them over (longer from above than calm)', gale > calm * 1.3, `${gale.toFixed(0)} px against ${calm.toFixed(0)}`);
-  // (before blades kept their length, the gale's were 198 px here, the longest 223: a stretched
-  // blade's tip sank under the ground, so less of it showed than it had grown)
+  // (a cell 307 px here, a blade at most 180: the gale's 95% about 140 px, the longest about
+  // 146; before blades kept their length, 198 and 223, past a blade's own length)
   const longest = Math.max(...seen.gale.lengths);
   check('  never longer than they are, however hard the wind', gale <= most && longest <= most * 1.05, `95% within ${gale.toFixed(0)} px, the longest ${longest.toFixed(0)}, a blade ${most.toFixed(0)} px long`);
+  check('no error in the page', browser.errors.length === 0, browser.errors.slice(0, 3).join(' | '));
+};
+
+// --wind: every kind of plant (`PLANTS`) calm, in the author's wind and in a gale with its
+// strongest gusts (blowing their way, across the view and towards the eye), seen side-on (15
+// degrees down) and from the game's camera (58): each plant's outlines (a few moments apart,
+// as the gusts come and go): their height on screen, which bending over may only shrink,
+// never grow past calm's biggest (95% of them within it and a few pixels, the biggest within a
+// tenth more: blades touching, the nearest a little nearer the eye as they lean towards it;
+// calm's own 95% shifts with how many near and far are seen). Their box's diagonal is printed,
+// not checked: from the game's camera, looking down, a plant lying over sideways shows more
+// of its length than standing (which the eye sees foreshortened), so it looks longer at its
+// own length, and that's as it should be (its true length is the top-down check's)
+const plantsCheck = async () => {
+  const WINDS = [['calm', { direction: 90, strength: 0, gusts: 0 }], ['author', AUTHOR_WIND], ['gale', { ...AUTHOR_WIND, strength: 1, gusts: 1 }], ['gale-across', { direction: 90, strength: 1, gusts: 1 }], ['gale-towards', { direction: 180, strength: 1, gusts: 1 }]];
+  const seen = {};
+  for (const [name, w] of WINDS) {
+    wind = w;
+    await browser.goto(url);
+    await browser.waitFor('document.body.dataset.state === "menu"', { timeout: webgl ? 240000 : 90000, what: 'the menu' });
+    await cmd('map:plants_wind');
+    await browser.waitFor('document.body.dataset.state === "maps" && document.body.dataset.map === "plants_wind"', { timeout: 60000, what: 'the plants map' });
+    await sleep(1500);
+    if ((await data('layout')).includes('assets=bottom')) await press('uiAssets');
+    for (const p of PLANTS) {
+      for (const look of ['side', 'game']) {
+        await cmd(`view:${p[look]}`);
+        await sleep(3000);
+        // (side-on, the picture's lower part alone: the nearer plants, not the far ones by the
+        // horizon, standing in front of each other)
+        const [l, t, r, b] = (await data('viewrect')).split(',').map(Number);
+        const rect = [Math.round(l + 30), Math.round(look === 'side' ? t + 0.12 * (b - t) : t + 30), Math.round(r - 30), Math.round(b - 30)];
+        const all = [];
+        for (let k = 0; k < 4; k++) {
+          const img = await browser.pixels(join(shots, `grass-plants-${webgl ? 'webgl-' : ''}${p.id}-${look}-${name}-${k}.png`));
+          all.push(...boxes(img, rect, 25));
+          await sleep(600);
+        }
+        const key = `${p.id} ${look}`;
+        seen[key] ??= {};
+        const hs = all.map((x) => x.h);
+        const ds = all.map((x) => x.d);
+        seen[key][name] = { n: all.length, h: share(hs, 0.95), hmax: Math.max(0, ...hs), d: share(ds, 0.95), dmax: Math.max(0, ...ds) };
+      }
+    }
+  }
+  for (const p of PLANTS) {
+    for (const look of ['side', 'game']) {
+      const at = seen[`${p.id} ${look}`];
+      const calm = at.calm;
+      const row = WINDS.map(([name]) => `${name} ${at[name].h.toFixed(0)}/${at[name].hmax.toFixed(0)} high, ${at[name].d.toFixed(0)}/${at[name].dmax.toFixed(0)} across (${at[name].n})`).join('; ');
+      console.log(`  ${p.name}, ${look === 'side' ? 'side-on' : "the game's camera"} (95%/most px): ${row}`);
+      check(`${p.name}, ${look === 'side' ? 'side-on' : "from the game's camera"}: seen calm`, calm.n >= 10, `${calm.n} outlines`);
+      const past = (key) => WINDS.slice(1).filter(([name]) => at[name].n < 5 || at[name][key] > calm[`${key}max`] * 1.03 + 2 || at[name][`${key}max`] > calm[`${key}max`] * 1.1 + 3).map(([name]) => `${name} ${at[name][key].toFixed(0)}/${at[name][`${key}max`].toFixed(0)}`);
+      const taller = past('h');
+      check('  never taller on screen in the wind than calm', taller.length === 0, taller.length ? `${taller.join(', ')} px against ${calm.h.toFixed(0)}/${calm.hmax.toFixed(0)} calm` : 'within calm\'s in every wind');
+      const across = past('d');
+      console.log(`  (across, for the record: ${across.length ? `${across.join(', ')} px past calm's ${calm.d.toFixed(0)}/${calm.dmax.toFixed(0)}, lying over sideways` : 'within calm\'s in every wind'})`);
+    }
+  }
   check('no error in the page', browser.errors.length === 0, browser.errors.slice(0, 3).join(' | '));
 };
 
 if (windy) {
   try {
     await windCheck();
+    await plantsCheck();
   } catch (e) {
     check('ran to its end', false, e.message);
   } finally {
