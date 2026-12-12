@@ -1,0 +1,12 @@
+{
+  "id": "ground_corner",
+  "layer": "volume",
+  "mesh": "models/ground_corner.glb",
+  "weight": 1,
+  "mirror": true,
+  "plain": true,
+  "occupancy": {
+    "low": "1111",
+    "high": "0001"
+  }
+}

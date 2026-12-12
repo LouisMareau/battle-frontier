@@ -1,0 +1,12 @@
+{
+  "id": "air",
+  "layer": "volume",
+  "mesh": "",
+  "weight": 1,
+  "mirror": true,
+  "plain": true,
+  "occupancy": {
+    "low": "0000",
+    "high": "0000"
+  }
+}

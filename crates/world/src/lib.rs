@@ -13,6 +13,8 @@ pub mod timeline;
 pub mod gltf_in;
 pub mod gltf_out;
 pub mod grass;
+pub mod kit;
+pub mod laid;
 pub mod lights;
 pub mod meadow;
 pub mod mesh;
@@ -128,6 +130,12 @@ pub struct WorldMap {
     pub floors: Vec<content::CellTile>,
     /// jumps between two cells with one between them (`jumps`)
     pub jumps: Vec<content::Jump>,
+    /// the solver's lists, in map cells (`Map::blocks`, `strokes`, `modules`, `wfc`): kept as
+    /// read and saved back; the modules are drawn as laid, never solved again
+    pub blocks: Vec<content::Block>,
+    pub strokes: Vec<content::Stroke>,
+    pub modules: Vec<content::ModulePut>,
+    pub wfc: BTreeMap<String, content::Wfc>,
     /// 0: none, else 1 + the index in `zones`
     pub zone: Vec<u8>,
     pub zones: Vec<Zone>,
@@ -163,6 +171,10 @@ impl WorldMap {
             ramps: vec![],
             floors: vec![],
             jumps: vec![],
+            blocks: vec![],
+            strokes: vec![],
+            modules: vec![],
+            wfc: BTreeMap::new(),
             zone: vec![0; width * height],
             zones: vec![],
             links: vec![],
@@ -199,6 +211,10 @@ impl WorldMap {
             ramps: m.ramps.clone(),
             floors: m.floors.clone(),
             jumps: m.jumps.clone(),
+            blocks: cells.blocks,
+            strokes: cells.strokes,
+            modules: cells.modules,
+            wfc: m.wfc.clone(),
             zone: cells.zone,
             zones: m.zones.clone(),
             links: m.links.clone(),
@@ -241,6 +257,7 @@ impl WorldMap {
             ramps: self.ramps.clone(),
             floors: self.floors.clone(),
             jumps: self.jumps.clone(),
+            wfc: self.wfc.clone(),
             zones: self.zones.clone(),
             links: self.links.clone(),
             actors: self.actors.clone(),
@@ -248,7 +265,17 @@ impl WorldMap {
             ambience: self.ambience.clone(),
             ..Default::default()
         };
-        let cells = Cells { terrains: self.terrains.clone(), terrain: self.terrain.clone(), level: self.level.clone(), area: self.area.clone(), zone: self.zone.clone(), voids: self.voids.clone() };
+        let cells = Cells {
+            terrains: self.terrains.clone(),
+            terrain: self.terrain.clone(),
+            level: self.level.clone(),
+            area: self.area.clone(),
+            zone: self.zone.clone(),
+            voids: self.voids.clone(),
+            blocks: self.blocks.clone(),
+            strokes: self.strokes.clone(),
+            modules: self.modules.clone(),
+        };
         if self.chunk > 0 {
             header.with_chunks(&cells)
         } else {
@@ -322,6 +349,9 @@ impl WorldMap {
         // a jump whose end the map no longer holds goes
         self.jumps.retain(|j| [j.from, j.to].iter().all(|c| c[0] < width as i32 && c[1] < height as i32));
         self.voids.retain(|v| v.at[0] < width as i32 && v.at[1] < height as i32);
+        // the solver's records the map no longer holds go (a stroke runs on as drawn)
+        self.blocks.retain(|b| b.at[0] < width as i32 && b.at[1] < height as i32);
+        self.modules.retain(|m| m.at[0] <= width as i32 && m.at[1] <= height as i32);
     }
 
     /// Where one lands jumping from a cell the way `d` (a cell at a time), if a jump goes from

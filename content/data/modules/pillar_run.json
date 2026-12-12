@@ -1,0 +1,12 @@
+{
+  "id": "pillar_run",
+  "layer": "volume",
+  "mesh": "models/pillar_run.glb",
+  "weight": 1,
+  "mirror": true,
+  "plain": true,
+  "occupancy": {
+    "low": "0011",
+    "high": "0000"
+  }
+}

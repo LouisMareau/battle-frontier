@@ -5,7 +5,9 @@ like code. This is what the public game ships.
 
 - `data/<collection>/<id>.json`: the records. Collections: `types`, `creatures`, `moves`,
   `abilities`, `items`, `natures`, `growth_rates`, `egg_groups`, `regions`, `encounters`,
-  `parties`. Fields: `crates/content/src/model.rs` (the source of truth).
+  `parties`, and for the world `settings`, `terrains`, `props`, `maps`, `spawns`, `worlds`,
+  `templates`, `fx`, `modules`. Fields: `crates/content/src/model.rs` (the source of truth;
+  `modules` in `crates/content/src/module.rs`).
 - `assets/`: the pictures and sounds the records name. Paths in records are relative to
   this folder (`"front": "creatures/emberkit/front.png"` is `content/assets/creatures/emberkit/front.png`).
 - `bundle.json`: generated for the browser (`cargo run -p engine-content --bin content -- bundle content`,
@@ -116,6 +118,21 @@ below it, or another ramp on the same floor; a ramp on the ground is also refuse
 dug a slab under it. An older build ignores `floor` and shows a flat tunnel, so publish such a map
 only to builds that have underground ramps. How to make one: the root `README.md`, **Ramps
 underground**.
+
+`modules/<id>.json` are the pieces the map's solver (WFC) lays, one corner of the cell grid
+each: `id`, `layer` (`volume`, `stroke` or `detail`), `mesh` (a `.glb` under `assets/`; empty
+only for a module filling nothing or everything), `weight` (1 to 65535), and when needed
+`mirror`, `plain`, `occupancy` (volume: `low` and `high`, four of `0`/`1` each, north-west,
+north-east, south-west, south-east), `tags` (volume, by face: `north`, `east`, `south`,
+`west`, `up`, `down`; a face left out mates any), `sockets` (the other layers: one on every
+face) and `not_next_to` (module ids). The check names any of these out of place; the
+contract is `docs/research/wfc-modules-format.md`. It also checks each layer's modules as one
+kit: a variant (a module turned or mirrored) that nothing can stand beside, a module whose
+blocks no `plain` module fills, and more variants than the solver takes (4096); and it notes
+how many of the 70 ways to fill a node (55 counting mirrors) the plain modules cover. The
+sample kit is the nine modules here, laid out in `maps/module_kit.json`; their placeholder
+meshes (a box per filled block) come from `python tools/make_module_meshes.py`. How to write
+one, and how to add one to the kit: `docs/modules.md`.
 
 `content chunk MAP` converts a map, `unchunk MAP` converts it back. Worlds (`data/worlds/`)
 place maps as pieces on one grid of cells; pieces may touch (a seam, walked across where the

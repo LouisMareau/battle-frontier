@@ -1,0 +1,12 @@
+{
+  "id": "solid",
+  "layer": "volume",
+  "mesh": "",
+  "weight": 1,
+  "mirror": true,
+  "plain": true,
+  "occupancy": {
+    "low": "1111",
+    "high": "1111"
+  }
+}

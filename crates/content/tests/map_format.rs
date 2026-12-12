@@ -123,14 +123,14 @@ fn a_map_of_a_later_format_is_refused_and_formats_2_and_3_are_read() {
     let mut c = Content::default();
     let later = serde_json::to_value(Map { format: MAP_FORMAT + 1, ..m.clone() }).unwrap();
     let err = c.add(Space::Content, "maps/hillside.json", later).unwrap_err();
-    assert!(err.contains("newer editor") && err.contains("format 4"), "{err}");
+    assert!(err.contains("newer editor") && err.contains("format 5; this one reads up to 4"), "{err}");
     assert!(c.maps.get("hillside").is_none(), "not read with its cells dropped");
     let dug = Map { format: VOID_FORMAT, voids: vec![void(2, 1, 1, 3)], ..m.clone() };
     c.add(Space::Content, "maps/hillside.json", serde_json::to_value(&dug).unwrap()).unwrap();
     assert_eq!(c.maps.get("hillside").map(|m| m.voids.len()), Some(1));
     let baked = Map { buildings: vec![tower(railed())], ..m.with_rows(&Cells { voids: vec![void(2, 1, 1, 3)], ..m.cells(&[]) }) };
     let baked = baked.with_rows(&baked.cells(&[]));
-    assert_eq!(baked.format, MAP_FORMAT, "voids and railings: the later form");
+    assert_eq!(baked.format, RAIL_FORMAT, "voids and railings: the later form");
     c.add(Space::Content, "maps/hillside.json", serde_json::to_value(&baked).unwrap()).unwrap();
     assert_eq!(c.maps.get("hillside").map(|m| (m.format, m.buildings[0].floors[1].railings.len())), Some((3, 3)));
 }
@@ -160,7 +160,7 @@ fn bad_voids_are_said_and_good_ones_are_not() {
         (vec![void(6, 1, 0, 1)], MAP_FORMAT, "off the map"),
         (vec![void(2, 1, 1, 3), void(2, 0, 1, 3)], MAP_FORMAT, "aren't in order"),
         (vec![void(2, 1, 1, 3)], 0, "so its format is 2"),
-        (vec![], MAP_FORMAT + 1, "format 4: this editor reads up to 3"),
+        (vec![], MAP_FORMAT + 1, "format 5: this editor reads up to 4"),
     ];
     for (voids, format, word) in cases {
         let bad = Map { format, voids, ..m.clone() };
@@ -201,9 +201,9 @@ fn a_map_with_railings_laid_is_format_3_and_goes_back_once_it_has_none() {
     let mut laid = railed();
     laid.reverse();
     let with = Map { buildings: vec![tower(laid)], ..m.clone() };
-    assert_eq!(with.format_for(&with.cells(&[])), MAP_FORMAT);
+    assert_eq!(with.format_for(&with.cells(&[])), RAIL_FORMAT);
     let saved = with.with_rows(&with.cells(&[]));
-    assert_eq!(saved.format, MAP_FORMAT);
+    assert_eq!(saved.format, RAIL_FORMAT);
     assert_eq!(saved.buildings[0].floors[1].railings, railed(), "in order");
     let text = to_text(&saved);
     assert!(text.contains("\"format\": 3,"), "{text}");
@@ -214,7 +214,7 @@ fn a_map_with_railings_laid_is_format_3_and_goes_back_once_it_has_none() {
     assert_eq!(to_text(&back.with_rows(&back.cells(&[]))), text);
     // chunked: the header says it
     let (header, _) = with.with_chunks(&with.cells(&[]));
-    assert_eq!(header.format, MAP_FORMAT);
+    assert_eq!(header.format, RAIL_FORMAT);
     assert_eq!(header.buildings[0].floors[1].railings, railed());
     // no railing laid any more (say its hole closed): no format, no railings
     let mut plain = back.clone();

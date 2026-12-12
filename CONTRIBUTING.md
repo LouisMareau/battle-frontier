@@ -34,6 +34,11 @@ you (below).
   `content/data/<collection>/<id>.json`, ids in lowercase (`a-z`, `0-9`, `_`), records
   referring to each other by id. Run `cargo run -p engine-content --bin content -- format`
   so the files keep the standard layout, and `-- check` so every reference resolves.
+- **Modules** (the pieces the map solver lays, `content/data/modules/<id>.json`) and maps
+  holding their baked `modules`: the pieces are written as in `docs/modules.md`, and a map
+  keeps only what the editor laid (its `blocks`, `strokes`, `modules` and `wfc`, saved as
+  `"format": 4`): don't edit them by hand in a pull request. If you rename or delete a module
+  a map uses, the content check says which maps now name a missing id.
 - **Models** (glTF, `.glb`): in `content/assets/models/`, named by the prop's `model` field.
   The Blender add-on in `tools/blender/` adds a model and its record for you, measured and
   laid out as the project's own; see `tools/blender/README.md`.

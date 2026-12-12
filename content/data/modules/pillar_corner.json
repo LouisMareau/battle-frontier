@@ -1,0 +1,12 @@
+{
+  "id": "pillar_corner",
+  "layer": "volume",
+  "mesh": "models/pillar_corner.glb",
+  "weight": 1,
+  "mirror": true,
+  "plain": true,
+  "occupancy": {
+    "low": "0001",
+    "high": "0000"
+  }
+}

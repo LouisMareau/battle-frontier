@@ -1,0 +1,1445 @@
+//! Modules: the pieces the map's solver (WFC) lays, one file each under `data/modules/`. A
+//! module is a mesh made for one corner of the cell grid (a dual node: 2 x 2 cells across, two
+//! slabs high on the volume layer), with the blocks it fills (`occupancy`) and the tags on its
+//! faces; the shapes of its faces are derived from the occupancy, never typed. See
+//! `docs/research/wfc-modules-format.md` for the contract.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize, Serializer};
+
+use crate::socket::{class_key, occupancy_code, tag_problems, tags_mate, Dir, Shape, Tag, Tuple};
+
+/// A module's weight: 1 to this (the solver's `MAX_WEIGHT`; a world test ties the two).
+pub const MODULE_MAX_WEIGHT: u32 = 65_535;
+
+/// The layer a module is laid on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ModuleLayer {
+    /// blocks of ground and walls, from the map's `blocks`
+    Volume,
+    /// along a drawn curve (paths, rivers)
+    Stroke,
+    /// small pieces on what the others laid (railings, trims)
+    Detail,
+}
+
+/// The faces a key of `tags` or `sockets` can name, in the order they're written.
+pub const FACES: [&str; 8] = [
+    "north", "east", "south", "west", "up", "down", "prev", "next",
+];
+
+impl ModuleLayer {
+    pub fn name(self) -> &'static str {
+        match self {
+            ModuleLayer::Volume => "volume",
+            ModuleLayer::Stroke => "stroke",
+            ModuleLayer::Detail => "detail",
+        }
+    }
+
+    /// The faces of a module of this layer. (The stroke and detail lists are provisional: their
+    /// cards fix them.)
+    pub fn faces(self) -> &'static [&'static str] {
+        match self {
+            ModuleLayer::Volume | ModuleLayer::Detail => &FACES[..6],
+            ModuleLayer::Stroke => &FACES[6..],
+        }
+    }
+}
+
+/// The eight blocks a volume module fills: each slab's four in the order north-west,
+/// north-east, south-west, south-east, as `0` (empty) and `1` (filled).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Occupancy {
+    pub low: String,
+    pub high: String,
+}
+
+impl Occupancy {
+    /// The eight blocks, low slab first (each `nw, ne, sw, se`); none unless both strings are
+    /// four of `0` and `1`.
+    pub fn bits(&self) -> Option<[bool; 8]> {
+        let mut out = [false; 8];
+        for (s, slab) in [&self.low, &self.high].into_iter().enumerate() {
+            if slab.len() != 4 {
+                return None;
+            }
+            for (i, c) in slab.chars().enumerate() {
+                out[s * 4 + i] = match c {
+                    '0' => false,
+                    '1' => true,
+                    _ => return None,
+                };
+            }
+        }
+        Some(out)
+    }
+
+    /// Nothing filled, or everything: the two classes drawn with no mesh.
+    pub fn is_air_or_solid(&self) -> bool {
+        self.bits()
+            .is_some_and(|b| b.iter().all(|&x| x) || b.iter().all(|&x| !x))
+    }
+}
+
+/// Tags (or sockets) by face name, written in the order of `FACES` (names that aren't faces
+/// last, by name), however they were typed.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(transparent)]
+pub struct Faces(pub BTreeMap<String, String>);
+
+impl Faces {
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn get(&self, face: &str) -> Option<&str> {
+        self.0.get(face).map(String::as_str)
+    }
+
+    /// The faces in their written order.
+    pub fn ordered(&self) -> Vec<(&str, &str)> {
+        let mut out: Vec<(&str, &str)> = self
+            .0
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        out.sort_by_key(|(k, _)| (FACES.iter().position(|f| f == k).unwrap_or(FACES.len()), *k));
+        out
+    }
+}
+
+impl Serialize for Faces {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.collect_map(self.ordered())
+    }
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
+fn sorted<S: Serializer>(ids: &[String], s: S) -> Result<S::Ok, S::Error> {
+    let mut ids: Vec<&String> = ids.iter().collect();
+    ids.sort();
+    s.collect_seq(ids)
+}
+
+/// `data/modules/<id>.json`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Module {
+    pub id: String,
+    pub layer: ModuleLayer,
+    /// its model, under the space's assets/ (a .glb); empty only for nothing filled or
+    /// everything filled, which draw nothing
+    pub mesh: String,
+    /// how often the solver picks it: 1 to `MODULE_MAX_WEIGHT`, shared by its variants
+    pub weight: u32,
+    /// it may be laid mirrored too (east and west swapped)
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub mirror: bool,
+    /// a plain mesh for its occupancy, with no tags: what a kit falls back on
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub plain: bool,
+    /// the blocks it fills (volume layer only)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub occupancy: Option<Occupancy>,
+    /// tags on its faces (volume layer; a face without one mates any)
+    #[serde(default, skip_serializing_if = "Faces::is_empty")]
+    pub tags: Faces,
+    /// sockets on its faces (the other layers; every face of the layer has one)
+    #[serde(default, skip_serializing_if = "Faces::is_empty")]
+    pub sockets: Faces,
+    /// modules it's never laid beside (by id, in any turn), written in order
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        serialize_with = "sorted"
+    )]
+    pub not_next_to: Vec<String>,
+}
+
+impl Default for Module {
+    fn default() -> Module {
+        Module {
+            id: String::new(),
+            layer: ModuleLayer::Volume,
+            mesh: String::new(),
+            weight: 1,
+            mirror: false,
+            plain: false,
+            occupancy: None,
+            tags: Faces::default(),
+            sockets: Faces::default(),
+            not_next_to: vec![],
+        }
+    }
+}
+
+impl Module {
+    /// What's wrong with the record on its own, as the content check says it (without the
+    /// `modules/<id>: ` in front). `known` says whether a module id exists.
+    pub fn problems(&self, known: &dyn Fn(&str) -> bool) -> Vec<String> {
+        let mut out = vec![];
+        let layer = self.layer.name();
+        if self.id.is_empty()
+            || !self
+                .id
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        {
+            out.push("its id must be lowercase letters, digits and _".to_string());
+        }
+        if !(1..=MODULE_MAX_WEIGHT).contains(&self.weight) {
+            out.push(format!(
+                "weight {}: 1 to {MODULE_MAX_WEIGHT} (MAX_WEIGHT)",
+                self.weight
+            ));
+        }
+        match (self.layer, &self.occupancy) {
+            (ModuleLayer::Volume, None) => {
+                out.push("no occupancy: a volume module says which blocks it fills".to_string())
+            }
+            (ModuleLayer::Volume, Some(o)) => {
+                for (slab, s) in [("low", &o.low), ("high", &o.high)] {
+                    if s.len() != 4 || !s.chars().all(|c| c == '0' || c == '1') {
+                        out.push(format!("occupancy {slab} \"{s}\": four of 0 and 1 (north-west, north-east, south-west, south-east)"));
+                    }
+                }
+            }
+            (_, Some(_)) => out.push(format!(
+                "occupancy on the {layer} layer: only volume modules fill blocks"
+            )),
+            (_, None) => {}
+        }
+        let faces = self.layer.faces();
+        let list = faces.join(", ");
+        let (named, other) = if self.layer == ModuleLayer::Volume {
+            (("tags", &self.tags), ("sockets", &self.sockets))
+        } else {
+            (("sockets", &self.sockets), ("tags", &self.tags))
+        };
+        if !other.1.is_empty() {
+            out.push(format!(
+                "{} on the {layer} layer: it has {}",
+                other.0, named.0
+            ));
+        }
+        for (face, tag) in named.1.ordered() {
+            if !faces.contains(&face) {
+                out.push(format!("{} \"{face}\": no such face ({list})", named.0));
+            } else if tag.is_empty() {
+                out.push(format!(
+                    "{} {face}: empty (leave the face out for no tag)",
+                    named.0
+                ));
+            }
+        }
+        if self.layer != ModuleLayer::Volume {
+            for face in faces.iter().filter(|f| self.sockets.get(f).is_none()) {
+                out.push(format!(
+                    "sockets: none on {face} (every face of the {layer} layer has one)"
+                ));
+            }
+        }
+        if self.plain
+            && !(self.tags.is_empty() && self.sockets.is_empty() && self.not_next_to.is_empty())
+        {
+            out.push("plain, so it has no tags, sockets or not_next_to".to_string());
+        }
+        if self.mesh.is_empty()
+            && !self
+                .occupancy
+                .as_ref()
+                .is_some_and(|o| self.layer == ModuleLayer::Volume && o.is_air_or_solid())
+        {
+            out.push("no mesh: only a module filling nothing or everything draws none".to_string());
+        }
+        // the tags' and sockets' own words (a known face, read by the tag grammar)
+        out.extend(tag_problems(named.0, named.1));
+        let mut seen: Vec<&str> = vec![];
+        for n in &self.not_next_to {
+            if n == &self.id {
+                out.push("not_next_to names itself".to_string());
+            } else if !known(n) {
+                out.push(format!("not_next_to \"{n}\", no such module"));
+            }
+            if seen.contains(&n.as_str()) {
+                out.push(format!("not_next_to names \"{n}\" twice"));
+            }
+            seen.push(n);
+        }
+        out
+    }
+}
+
+/// The most variants one layer's kit may have (the solver's `MAX_VARIANTS`; a world test ties
+/// the two).
+pub const MODULE_MAX_VARIANTS: u32 = 4096;
+/// What a module's weight is scaled by before its variants share it (the solver's
+/// `WEIGHT_SCALE`): 840 divides by 1 to 8, so every share is exact.
+pub const MODULE_WEIGHT_SCALE: u32 = 840;
+
+impl ModuleLayer {
+    /// The face (by its index in `faces`) a neighbour shows back through face `face`.
+    pub fn opposite(self, face: usize) -> usize {
+        match self {
+            ModuleLayer::Volume | ModuleLayer::Detail => [2, 3, 0, 1, 5, 4][face],
+            ModuleLayer::Stroke => [1, 0][face],
+        }
+    }
+}
+
+/// One way a module is laid: mirrored first if `flip`, then turned `turn` quarters clockwise.
+/// A map bakes its key (module id, turn, flip), never the index a kit gives it, so adding a
+/// module to a kit moves no baked record.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModuleVariant {
+    pub module: String,
+    pub layer: ModuleLayer,
+    pub turn: u8,
+    pub flip: bool,
+    /// the module's weight times `MODULE_WEIGHT_SCALE`, shared evenly by its variants
+    pub weight: u32,
+    /// the blocks it fills (volume layer; 0 on the others)
+    pub occupancy: u8,
+    /// the tag or socket on each face of the layer, in the order of `ModuleLayer::faces`
+    pub faces: Vec<Option<Tag>>,
+    /// the module's `not_next_to`
+    pub not_next_to: Vec<String>,
+}
+
+impl ModuleVariant {
+    /// What a map bakes: (module id, turn, flip).
+    pub fn key(&self) -> (&str, u8, bool) {
+        (&self.module, self.turn, self.flip)
+    }
+
+    /// Its blocks and tags (volume layer only).
+    pub fn tuple(&self) -> Option<Tuple> {
+        if self.layer != ModuleLayer::Volume {
+            return None;
+        }
+        let mut tags: [Option<Tag>; 6] = Default::default();
+        tags.clone_from_slice(&self.faces);
+        Some(Tuple {
+            occupancy: self.occupancy,
+            tags,
+        })
+    }
+
+    /// Whether `other` may stand beyond face `face` (by its index in the layer's faces): the
+    /// shapes fit (volume layer), the tags or sockets meet, and neither module names the other
+    /// in its `not_next_to`. The same answer from the other side: `a.mates(d, b)` is
+    /// `b.mates(opposite(d), a)`.
+    pub fn mates(&self, face: usize, other: &ModuleVariant) -> bool {
+        if self.layer != other.layer
+            || self.not_next_to.contains(&other.module)
+            || other.not_next_to.contains(&self.module)
+        {
+            return false;
+        }
+        let back = self.layer.opposite(face);
+        let shapes = self.layer != ModuleLayer::Volume || {
+            let d = Dir::ALL[face];
+            Shape::of(self.occupancy, d).mates(Shape::of(other.occupancy, d.opposite()))
+        };
+        shapes
+            && tags_mate(
+                self.layer,
+                self.faces[face].as_ref(),
+                other.faces[back].as_ref(),
+            )
+    }
+}
+
+/// A module's variants, in (turn, flip) order. Generated with the mirror outer and the turn
+/// inner (`(0, 0), (1, 0), (2, 0), (3, 0), (0, 1), ...`), keeping the first of each distinct
+/// (occupancy, tags), so a mirrored mesh is laid only where no turn of the plain one does;
+/// the mirror only if the module has `mirror`. Each gets `weight * 840 / variants`. Only volume
+/// modules turn and mirror (the other layers' symmetry waits for their cards): one variant.
+/// None for a record the content check refuses (occupancy or a tag it can't read).
+pub fn module_variants(m: &Module) -> Vec<ModuleVariant> {
+    let mut kept: Vec<(u8, bool, u8, Vec<Option<Tag>>)> = vec![];
+    if m.layer == ModuleLayer::Volume {
+        let Some(base) = Tuple::of(m) else {
+            return vec![];
+        };
+        let flips: &[bool] = if m.mirror { &[false, true] } else { &[false] };
+        let mut seen: Vec<Tuple> = vec![];
+        for &flip in flips {
+            for turn in 0..4 {
+                let t = base.variant(turn, flip);
+                if !seen.contains(&t) {
+                    kept.push((turn, flip, t.occupancy, t.tags.to_vec()));
+                    seen.push(t);
+                }
+            }
+        }
+    } else {
+        let mut faces = vec![];
+        for &face in m.layer.faces() {
+            match m.sockets.get(face).map(|s| Tag::parse_on(face, s)) {
+                Some(Err(_)) => return vec![],
+                socket => faces.push(socket.and_then(Result::ok)),
+            }
+        }
+        kept.push((0, false, 0, faces));
+    }
+    kept.sort_by_key(|&(turn, flip, ..)| (turn, flip));
+    let share = (u64::from(m.weight) * u64::from(MODULE_WEIGHT_SCALE) / kept.len() as u64)
+        .min(u64::from(u32::MAX)) as u32;
+    kept.into_iter()
+        .map(|(turn, flip, occupancy, faces)| ModuleVariant {
+            module: m.id.clone(),
+            layer: m.layer,
+            turn,
+            flip,
+            weight: share,
+            occupancy,
+            faces,
+            not_next_to: m.not_next_to.clone(),
+        })
+        .collect()
+}
+
+/// The variants of a layer's modules, in (module id, turn, flip) order whatever order the
+/// modules come in: the solver's variant `i` is the `i`th.
+pub fn layer_variants<'a>(
+    modules: impl IntoIterator<Item = &'a Module>,
+    layer: ModuleLayer,
+) -> Vec<ModuleVariant> {
+    let mut on: Vec<&Module> = modules.into_iter().filter(|m| m.layer == layer).collect();
+    on.sort_by(|a, b| a.id.cmp(&b.id));
+    on.into_iter().flat_map(module_variants).collect()
+}
+
+/// Where a face of a layer looks, as the kit check says it: "to the north", "above"...
+pub fn toward(layer: ModuleLayer, face: usize) -> &'static str {
+    match layer {
+        ModuleLayer::Volume | ModuleLayer::Detail => [
+            "to the north",
+            "to the east",
+            "to the south",
+            "to the west",
+            "above",
+            "below",
+        ][face],
+        ModuleLayer::Stroke => ["before it", "after it"][face],
+    }
+}
+
+/// The variants nothing can stand beside, by arc consistency over the whole kit: a variant with
+/// no living mate beyond some face dies, and so on until nothing more dies. Each as (its index
+/// in `variants`, the first face it had no mate on), in the variants' order.
+pub fn dead_variants(variants: &[ModuleVariant]) -> Vec<(usize, usize)> {
+    let n = variants.len();
+    let faces = variants.first().map_or(0, |v| v.faces.len());
+    // who may stand beyond each face of each variant
+    let mates: Vec<Vec<Vec<usize>>> = (0..n)
+        .map(|a| {
+            (0..faces)
+                .map(|f| {
+                    (0..n)
+                        .filter(|&b| variants[a].mates(f, &variants[b]))
+                        .collect()
+                })
+                .collect()
+        })
+        .collect();
+    let mut dead: Vec<Option<usize>> = vec![None; n];
+    loop {
+        let mut changed = false;
+        for a in 0..n {
+            if dead[a].is_some() {
+                continue;
+            }
+            if let Some(f) = (0..faces).find(|&f| mates[a][f].iter().all(|&b| dead[b].is_some())) {
+                dead[a] = Some(f);
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    dead.into_iter()
+        .enumerate()
+        .filter_map(|(i, d)| d.map(|f| (i, f)))
+        .collect()
+}
+
+/// What's wrong with one layer's modules taken together, as the content check says it: a kit
+/// the solver would refuse for its size (`MAX_VARIANTS`, the solver's `BuildError::Variants`),
+/// a variant nothing can stand beside (it could never be laid, and leaves the solver stuck), and
+/// a module whose blocks no plain module fills in any of its ways (nothing to fall back on).
+pub fn kit_problems<'a>(
+    modules: impl IntoIterator<Item = &'a Module>,
+    layer: ModuleLayer,
+) -> Vec<String> {
+    let modules: Vec<&Module> = modules.into_iter().filter(|m| m.layer == layer).collect();
+    let name = layer.name();
+    let variants = layer_variants(modules.iter().copied(), layer);
+    let mut out = vec![];
+    if variants.len() > MODULE_MAX_VARIANTS as usize {
+        out.push(format!(
+            "modules: layer {name} has {n} variants, past MAX_VARIANTS ({MODULE_MAX_VARIANTS}): the solver refuses it (BuildError::Variants({n})); use fewer modules, or drop \"mirror\" where a turn gives the same",
+            n = variants.len()
+        ));
+        return out;
+    }
+    for (i, face) in dead_variants(&variants) {
+        let v = &variants[i];
+        out.push(format!(
+            "modules: layer {name}: {} (turn {}, mirror {}) has no mate {}",
+            v.module,
+            v.turn,
+            u8::from(v.flip),
+            toward(layer, face)
+        ));
+    }
+    if layer == ModuleLayer::Volume {
+        let plain: Vec<u8> = modules
+            .iter()
+            .filter(|m| m.plain)
+            .flat_map(|m| module_variants(m))
+            .map(|v| v.occupancy)
+            .collect();
+        for m in modules.iter().filter(|m| !m.plain) {
+            let lacking = module_variants(m)
+                .iter()
+                .any(|v| !plain.contains(&v.occupancy));
+            if let (true, Some(o)) = (lacking, &m.occupancy) {
+                out.push(format!(
+                    "modules/{}: no plain module fills its blocks (low {}, high {}) in every way it's laid: add one with \"plain\": true, for the solver to fall back on",
+                    m.id, o.low, o.high
+                ));
+            }
+        }
+    }
+    out
+}
+
+/// How much of every way blocks can be filled a layer's plain modules cover, as a note of the
+/// content check (a report: a small kit lacks most classes). For the volume layer when it has
+/// modules: `modules: volume: plain modules cover 7 of 70 turn classes (63 lack one), 7 of 55
+/// with mirrors (48 lack one)`; the mirror count only when every plain module has `mirror`.
+pub fn kit_coverage<'a>(
+    modules: impl IntoIterator<Item = &'a Module>,
+    layer: ModuleLayer,
+) -> Option<String> {
+    let modules: Vec<&Module> = modules.into_iter().filter(|m| m.layer == layer).collect();
+    if layer != ModuleLayer::Volume || modules.is_empty() {
+        return None;
+    }
+    let plain: Vec<&Module> = modules.into_iter().filter(|m| m.plain).collect();
+    let classes = |mirror: bool| {
+        let mut keys: Vec<u8> = plain
+            .iter()
+            .filter_map(|m| occupancy_code(m))
+            .map(|c| class_key(c, mirror))
+            .collect();
+        keys.sort_unstable();
+        keys.dedup();
+        keys.len()
+    };
+    let turns = classes(false);
+    let mut out = format!(
+        "modules: volume: plain modules cover {turns} of {TURN_CLASSES} turn classes ({} lack one)",
+        TURN_CLASSES - turns
+    );
+    if !plain.is_empty() && plain.iter().all(|m| m.mirror) {
+        let both = classes(true);
+        out.push_str(&format!(
+            ", {both} of {MIRROR_CLASSES} with mirrors ({} lack one)",
+            MIRROR_CLASSES - both
+        ));
+    }
+    Some(out)
+}
+
+/// The ways eight blocks can be filled, told apart up to a turn (and a mirror): 70 and 55 (the
+/// socket tests count them).
+pub const TURN_CLASSES: usize = 70;
+pub const MIRROR_CLASSES: usize = 55;
+
+#[cfg(test)]
+mod variant_tests {
+    use super::*;
+
+    fn module(json: &str) -> Module {
+        serde_json::from_str(json).unwrap()
+    }
+
+    const CORNER: &str = r#"{ "id": "wall_outer_corner", "layer": "volume", "mesh": "models/wall_outer_corner.glb", "weight": 2, "mirror": true,
+        "occupancy": { "low": "0001", "high": "0000" }, "tags": { "east": "stone", "south": "stone" } }"#;
+    const RUN: &str = r#"{ "id": "wall_run", "layer": "volume", "mesh": "models/wall_run.glb", "weight": 1, "mirror": true,
+        "occupancy": { "low": "0011", "high": "0000" }, "tags": { "west": "stone", "east": "stone" } }"#;
+
+    fn keys(vs: &[ModuleVariant]) -> Vec<(String, u8, bool, u32)> {
+        vs.iter()
+            .map(|v| (v.module.clone(), v.turn, v.flip, v.weight))
+            .collect()
+    }
+
+    #[test]
+    fn the_worked_example_has_four_variants_each() {
+        let vs = layer_variants(&[module(RUN), module(CORNER)], ModuleLayer::Volume);
+        let want: Vec<(String, u8, bool, u32)> = (0..4)
+            .map(|t| ("wall_outer_corner".to_string(), t, false, 420))
+            .chain((0..4).map(|t| ("wall_run".to_string(), t, false, 210)))
+            .collect();
+        assert_eq!(keys(&vs), want);
+        // the variants are the turns of the record, and every one is distinct
+        let corner = Tuple::of(&module(CORNER)).unwrap();
+        for (t, v) in vs[..4].iter().enumerate() {
+            assert_eq!(v.tuple(), Some(corner.variant(t as u8, false)));
+        }
+        for (i, a) in vs.iter().enumerate() {
+            assert!(vs[i + 1..].iter().all(|b| a.tuple() != b.tuple()));
+        }
+        // the corner's east face meets the run's west face, and both ways
+        let east = Dir::East.index();
+        assert!(vs[0].mates(east, &vs[4]));
+        assert!(vs[4].mates(Dir::West.index(), &vs[0]));
+        assert!(
+            !vs[0].mates(east, &vs[0]),
+            "the corner's east 10.00 against its own west 00.00"
+        );
+    }
+
+    /// A mirrored variant is kept when no turn makes it: a chiral tag or a rotation index on
+    /// up or down does that even where the blocks are mirror-symmetric.
+    #[test]
+    fn a_mirror_the_turns_dont_make_is_kept() {
+        let slab = |tag: &str, mirror: bool| {
+            module(&format!(
+                r#"{{ "id": "m", "layer": "volume", "mesh": "m.glb", "weight": 1, "mirror": {mirror},
+                "occupancy": {{ "low": "1111", "high": "0000" }}, "tags": {{ "up": "{tag}" }} }}"#
+            ))
+        };
+        // a chiral tag on top of a full slab: one turn, and its mirror
+        let vs = module_variants(&slab("rim+", true));
+        assert_eq!(
+            vs.iter()
+                .map(|v| (v.turn, v.flip, v.weight))
+                .collect::<Vec<_>>(),
+            [(0, false, 420), (0, true, 420)]
+        );
+        assert_eq!(vs[1].faces[Dir::Up.index()], Tag::parse("rim-"));
+        assert_eq!(
+            module_variants(&slab("rim+", false)).len(),
+            1,
+            "no mirror unless asked"
+        );
+        assert_eq!(
+            module_variants(&slab("rim", true)).len(),
+            1,
+            "an unsigned tag is its own mirror"
+        );
+        // a rotation index on a run: the mirror points `@1` to `@3`, which no turn of the run does
+        let run = |tag: &str| {
+            module(&format!(
+                r#"{{ "id": "m", "layer": "volume", "mesh": "m.glb", "weight": 1, "mirror": true,
+                "occupancy": {{ "low": "0011", "high": "0000" }}, "tags": {{ "down": "{tag}" }} }}"#
+            ))
+        };
+        let vs = module_variants(&run("cap@1"));
+        assert_eq!(vs.len(), 8);
+        assert!(vs.iter().all(|v| v.weight == 105));
+        let flipped = vs.iter().find(|v| (v.turn, v.flip) == (0, true)).unwrap();
+        assert_eq!(flipped.occupancy, vs[0].occupancy);
+        assert_eq!(flipped.faces[Dir::Down.index()], Tag::parse("cap@3"));
+        // pointing along the mirror's axis, the mirror is the run itself
+        assert_eq!(module_variants(&run("cap@0")).len(), 4);
+    }
+
+    #[test]
+    fn variants_dont_depend_on_the_modules_order() {
+        let ms = [module(CORNER), module(RUN)];
+        let a = layer_variants(&ms, ModuleLayer::Volume);
+        let b = layer_variants(ms.iter().rev(), ModuleLayer::Volume);
+        assert_eq!(a, b);
+        // another layer's modules aren't this layer's variants
+        assert!(layer_variants(&ms, ModuleLayer::Stroke).is_empty());
+    }
+
+    /// Mating is the same from both sides, `not_next_to` holds for every variant either way,
+    /// and the stroke layer's sockets mate strictly.
+    #[test]
+    fn mating_is_symmetric_and_not_next_to_holds_both_ways() {
+        let mut run = module(RUN);
+        let corner = module(CORNER);
+        let pillar = module(
+            r#"{ "id": "pillar", "layer": "volume", "mesh": "p.glb", "weight": 1, "mirror": true, "occupancy": { "low": "0001", "high": "0000" } }"#,
+        );
+        let vs = layer_variants([&run, &corner, &pillar], ModuleLayer::Volume);
+        let mut meets = 0;
+        for a in &vs {
+            for b in &vs {
+                for d in 0..6 {
+                    let m = a.mates(d, b);
+                    assert_eq!(m, b.mates(ModuleLayer::Volume.opposite(d), a));
+                    meets +=
+                        usize::from(m && a.module == "wall_run" && b.module == "wall_outer_corner");
+                }
+            }
+        }
+        assert!(meets > 0);
+        run.not_next_to = vec!["wall_outer_corner".into()];
+        let vs = layer_variants([&run, &corner, &pillar], ModuleLayer::Volume);
+        for a in &vs {
+            for b in &vs {
+                for d in 0..6 {
+                    if (a.module.as_str(), b.module.as_str()) == ("wall_run", "wall_outer_corner")
+                        || (a.module.as_str(), b.module.as_str())
+                            == ("wall_outer_corner", "wall_run")
+                    {
+                        assert!(!a.mates(d, b), "{:?} {d} {:?}", a.key(), b.key());
+                    }
+                }
+            }
+        }
+        let rail = module(
+            r#"{ "id": "rail", "layer": "stroke", "mesh": "r.glb", "weight": 3, "sockets": { "prev": "rail", "next": "rail" } }"#,
+        );
+        let end = module(
+            r#"{ "id": "end", "layer": "stroke", "mesh": "e.glb", "weight": 1, "sockets": { "prev": "rail" } }"#,
+        );
+        let vs = layer_variants([&rail, &end], ModuleLayer::Stroke);
+        assert_eq!(
+            keys(&vs),
+            [
+                ("end".into(), 0, false, 840),
+                ("rail".into(), 0, false, 2520)
+            ]
+        );
+        assert!(vs[1].mates(1, &vs[1]) && vs[1].mates(0, &vs[1]));
+        assert!(
+            !vs[1].mates(0, &vs[0]),
+            "the end has no socket on next: it meets nothing there"
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{to_text, Content, Space};
+
+    fn corner() -> Module {
+        let tags = Faces(
+            [("east", "stone"), ("south", "stone")]
+                .into_iter()
+                .map(|(k, v)| (k.into(), v.into()))
+                .collect(),
+        );
+        Module {
+            id: "wall_outer_corner".into(),
+            mesh: "models/wall_outer_corner.glb".into(),
+            weight: 2,
+            mirror: true,
+            occupancy: Some(Occupancy {
+                low: "0001".into(),
+                high: "0000".into(),
+            }),
+            tags,
+            ..Default::default()
+        }
+    }
+
+    fn rail() -> Module {
+        let sockets = Faces(
+            [("prev", "rail"), ("next", "rail")]
+                .into_iter()
+                .map(|(k, v)| (k.into(), v.into()))
+                .collect(),
+        );
+        Module {
+            id: "rail".into(),
+            layer: ModuleLayer::Stroke,
+            mesh: "models/rail.glb".into(),
+            sockets,
+            ..Default::default()
+        }
+    }
+
+    const CORNER: &str = r#"{
+  "id": "wall_outer_corner",
+  "layer": "volume",
+  "mesh": "models/wall_outer_corner.glb",
+  "weight": 2,
+  "mirror": true,
+  "occupancy": {
+    "low": "0001",
+    "high": "0000"
+  },
+  "tags": {
+    "east": "stone",
+    "south": "stone"
+  }
+}
+"#;
+
+    fn said(m: &Module) -> Vec<String> {
+        m.problems(&|id| id == "wall_run")
+    }
+
+    /// A module's file reads and writes back to the same text, and a file typed in another
+    /// order (keys, faces, not_next_to) writes the one text, which reads back the same.
+    #[test]
+    fn a_module_reads_and_writes_back_byte_for_byte() {
+        let m: Module = serde_json::from_str(CORNER).unwrap();
+        assert_eq!(m, corner());
+        assert_eq!(to_text(&m), CORNER);
+        let full = Module {
+            plain: false,
+            not_next_to: vec!["wall_run".into(), "arch".into()],
+            ..corner()
+        };
+        let text = to_text(&full);
+        assert!(
+            text.contains(r#""not_next_to": ["arch", "wall_run"]"#),
+            "{text}"
+        );
+        let again: Module = serde_json::from_str(&text).unwrap();
+        assert_eq!(to_text(&again), text);
+        let typed = r#"{ "tags": { "south": "stone", "east": "stone" }, "weight": 2, "occupancy": { "high": "0000", "low": "0001" },
+            "mirror": true, "plain": false, "not_next_to": [], "mesh": "models/wall_outer_corner.glb", "layer": "volume", "id": "wall_outer_corner" }"#;
+        assert_eq!(
+            to_text(&serde_json::from_str::<Module>(typed).unwrap()),
+            CORNER
+        );
+        // a stroke module's sockets keep their faces' order too
+        let r = rail();
+        let text = to_text(&r);
+        assert!(
+            text.contains(
+                "\"sockets\": {
+    \"prev\": \"rail\",
+    \"next\": \"rail\"
+  }"
+            ),
+            "{text}"
+        );
+        assert_eq!(
+            to_text(&serde_json::from_str::<Module>(&to_text(&r)).unwrap()),
+            to_text(&r)
+        );
+    }
+
+    #[test]
+    fn a_good_module_has_nothing_said() {
+        assert!(said(&corner()).is_empty(), "{:?}", said(&corner()));
+        assert!(said(&rail()).is_empty(), "{:?}", said(&rail()));
+        let air = Module {
+            id: "air".into(),
+            plain: true,
+            occupancy: Some(Occupancy {
+                low: "0000".into(),
+                high: "0000".into(),
+            }),
+            ..Default::default()
+        };
+        let solid = Module {
+            id: "solid".into(),
+            plain: true,
+            occupancy: Some(Occupancy {
+                low: "1111".into(),
+                high: "1111".into(),
+            }),
+            ..Default::default()
+        };
+        assert!(
+            said(&air).is_empty() && said(&solid).is_empty(),
+            "{:?} {:?}",
+            said(&air),
+            said(&solid)
+        );
+        assert!(said(&Module {
+            not_next_to: vec!["wall_run".into()],
+            ..corner()
+        })
+        .is_empty());
+    }
+
+    #[test]
+    fn a_weight_out_of_range_is_said() {
+        for w in [0, 65_536, 70_000] {
+            assert_eq!(
+                said(&Module {
+                    weight: w,
+                    ..corner()
+                }),
+                [format!("weight {w}: 1 to 65535 (MAX_WEIGHT)")]
+            );
+        }
+        assert!(said(&Module {
+            weight: 65_535,
+            ..corner()
+        })
+        .is_empty());
+    }
+
+    #[test]
+    fn a_bad_occupancy_is_said() {
+        let with = |low: &str, high: &str| {
+            said(&Module {
+                occupancy: Some(Occupancy {
+                    low: low.into(),
+                    high: high.into(),
+                }),
+                ..corner()
+            })
+        };
+        assert_eq!(
+            with("001", "0000"),
+            [
+                r#"occupancy low "001": four of 0 and 1 (north-west, north-east, south-west, south-east)"#
+            ]
+        );
+        assert_eq!(
+            with("0001", "00x0"),
+            [
+                r#"occupancy high "00x0": four of 0 and 1 (north-west, north-east, south-west, south-east)"#
+            ]
+        );
+        assert_eq!(
+            said(&Module {
+                occupancy: None,
+                ..corner()
+            }),
+            ["no occupancy: a volume module says which blocks it fills"]
+        );
+        assert_eq!(
+            said(&Module {
+                occupancy: Some(Occupancy::default()),
+                ..rail()
+            }),
+            ["occupancy on the stroke layer: only volume modules fill blocks"]
+        );
+    }
+
+    #[test]
+    fn a_tag_on_a_face_there_isnt_is_said() {
+        let mut m = corner();
+        m.tags.0.insert("top".into(), "stone".into());
+        m.tags.0.insert("prev".into(), "stone".into());
+        assert_eq!(
+            said(&m),
+            [
+                r#"tags "prev": no such face (north, east, south, west, up, down)"#,
+                r#"tags "top": no such face (north, east, south, west, up, down)"#
+            ]
+        );
+        let mut m = corner();
+        m.tags.0.insert("up".into(), String::new());
+        assert_eq!(said(&m), ["tags up: empty (leave the face out for no tag)"]);
+        // sockets on the volume layer, tags on another
+        assert_eq!(
+            said(&Module {
+                sockets: rail().sockets,
+                ..corner()
+            }),
+            ["sockets on the volume layer: it has tags"]
+        );
+        assert_eq!(
+            said(&Module {
+                tags: corner().tags,
+                ..rail()
+            }),
+            ["tags on the stroke layer: it has sockets"]
+        );
+    }
+
+    #[test]
+    fn a_socket_missing_on_another_layer_is_said() {
+        let mut m = rail();
+        m.sockets.0.remove("next");
+        assert_eq!(
+            said(&m),
+            ["sockets: none on next (every face of the stroke layer has one)"]
+        );
+        let detail = Module {
+            layer: ModuleLayer::Detail,
+            sockets: Faces::default(),
+            ..rail()
+        };
+        assert_eq!(said(&detail).len(), 6, "{:?}", said(&detail));
+        assert_eq!(
+            said(&detail)[0],
+            "sockets: none on north (every face of the detail layer has one)"
+        );
+        // the volume layer's absent tags are fine (they mate anything)
+        assert!(said(&Module {
+            tags: Faces::default(),
+            ..corner()
+        })
+        .is_empty());
+    }
+
+    #[test]
+    fn a_bad_id_plain_mesh_or_neighbour_is_said() {
+        assert_eq!(
+            said(&Module {
+                id: "Wall-Run".into(),
+                ..corner()
+            }),
+            ["its id must be lowercase letters, digits and _"]
+        );
+        assert_eq!(
+            said(&Module {
+                plain: true,
+                ..corner()
+            }),
+            ["plain, so it has no tags, sockets or not_next_to"]
+        );
+        assert_eq!(
+            said(&Module {
+                mesh: String::new(),
+                ..corner()
+            }),
+            ["no mesh: only a module filling nothing or everything draws none"]
+        );
+        let m = Module {
+            not_next_to: vec![
+                "arch".into(),
+                "wall_outer_corner".into(),
+                "wall_run".into(),
+                "wall_run".into(),
+            ],
+            ..corner()
+        };
+        assert_eq!(
+            said(&m),
+            [
+                r#"not_next_to "arch", no such module"#,
+                "not_next_to names itself",
+                r#"not_next_to names "wall_run" twice"#
+            ]
+        );
+    }
+
+    /// An unknown layer can't be read: the file is refused with what serde says.
+    #[test]
+    fn an_unknown_layer_is_refused() {
+        let mut c = Content::default();
+        let e = c
+            .add(
+                Space::Content,
+                "modules/odd.json",
+                serde_json::json!({ "id": "odd", "layer": "roof", "mesh": "", "weight": 1 }),
+            )
+            .unwrap_err();
+        assert!(e.starts_with("modules/odd.json: unknown variant `roof`, expected one of `volume`, `stroke`, `detail`"), "{e}");
+    }
+
+    /// Two files can't give one id: a file whose id isn't its name is refused, and the same
+    /// id again replaces the record (the game's own over a temporary one).
+    #[test]
+    fn one_id_is_one_module() {
+        let mut c = Content::default();
+        let json = |m: &Module| serde_json::to_value(m).unwrap();
+        let e = c
+            .add(Space::Content, "modules/corner.json", json(&corner()))
+            .unwrap_err();
+        assert_eq!(
+            e,
+            r#"modules/corner.json: its id is "wall_outer_corner", the file says "corner""#
+        );
+        c.add(
+            Space::Content,
+            "modules/wall_outer_corner.json",
+            json(&corner()),
+        )
+        .unwrap();
+        c.add(
+            Space::Temporary,
+            "modules/wall_outer_corner.json",
+            json(&Module {
+                weight: 9,
+                ..corner()
+            }),
+        )
+        .unwrap();
+        c.add(
+            Space::Content,
+            "modules/wall_outer_corner.json",
+            json(&Module {
+                weight: 3,
+                ..corner()
+            }),
+        )
+        .unwrap();
+        assert_eq!(c.modules.len(), 1);
+        assert_eq!(c.modules.get("wall_outer_corner").unwrap().weight, 3);
+    }
+
+    /// The content check says a module's problems with its file in front.
+    #[test]
+    fn the_content_check_says_a_modules_problems() {
+        let mut c = Content::default();
+        c.modules.put(
+            Module {
+                weight: 0,
+                not_next_to: vec!["wall_run".into()],
+                ..corner()
+            },
+            Space::Content,
+        );
+        let p: Vec<String> = c
+            .validate()
+            .into_iter()
+            .filter(|p| p.starts_with("modules/"))
+            .collect();
+        assert_eq!(
+            p,
+            [
+                "modules/wall_outer_corner: weight 0: 1 to 65535 (MAX_WEIGHT)",
+                r#"modules/wall_outer_corner: not_next_to "wall_run", no such module"#,
+                // the kit taken whole: no plain module to fall back on
+                r#"modules/wall_outer_corner: no plain module fills its blocks (low 0001, high 0000) in every way it's laid: add one with "plain": true, for the solver to fall back on"#
+            ]
+        );
+    }
+
+    /// A module's mesh must be a file under its space's assets/; air and solid have none.
+    #[test]
+    fn a_missing_mesh_file_is_said() {
+        let root = std::env::temp_dir().join(format!("bf-module-mesh-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("content/assets/models")).unwrap();
+        std::fs::write(
+            root.join("content/assets/models/wall_outer_corner.glb"),
+            b"glTF",
+        )
+        .unwrap();
+        let mut c = Content::default();
+        c.modules.put(corner(), Space::Content);
+        c.modules.put(
+            Module {
+                id: "wall_run".into(),
+                mesh: "models/wall_run.glb".into(),
+                ..corner()
+            },
+            Space::Content,
+        );
+        c.modules.put(
+            Module {
+                id: "air".into(),
+                mesh: String::new(),
+                occupancy: Some(Occupancy {
+                    low: "0000".into(),
+                    high: "0000".into(),
+                }),
+                ..Default::default()
+            },
+            Space::Content,
+        );
+        let missing = crate::disk::missing_files(&root, &c);
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(
+            missing,
+            ["modules/wall_run: its mesh content/assets/models/wall_run.glb isn't there"]
+        );
+    }
+
+    /// The modules are in id order however their files came (disk, a bundle's object, any
+    /// order a folder lists them in).
+    #[test]
+    fn modules_are_in_id_order_whatever_order_they_came_in() {
+        let ids = [
+            "wall_run",
+            "air",
+            "wall_outer_corner",
+            "solid",
+            "pillar_run",
+            "ground_flat",
+            "pillar_corner",
+        ];
+        let record = |id: &str| {
+            serde_json::to_value(Module {
+                id: id.into(),
+                ..corner()
+            })
+            .unwrap()
+        };
+        let load = |order: Vec<&str>| {
+            let mut c = Content::default();
+            for id in order {
+                c.add(Space::Content, &format!("modules/{id}.json"), record(id))
+                    .unwrap();
+            }
+            c.sort();
+            c.modules.iter().map(to_text).collect::<Vec<_>>()
+        };
+        let forward = load(ids.to_vec());
+        let reversed = load(ids.iter().rev().copied().collect());
+        // a fixed shuffle (no randomness in tests)
+        let shuffled = load([3, 6, 0, 5, 2, 4, 1].iter().map(|&i| ids[i]).collect());
+        assert_eq!(forward, reversed);
+        assert_eq!(forward, shuffled);
+        let mut want: Vec<&str> = ids.to_vec();
+        want.sort();
+        let mut c = Content::default();
+        for id in ids.iter().rev() {
+            c.add(Space::Content, &format!("modules/{id}.json"), record(id))
+                .unwrap();
+        }
+        c.sort();
+        assert_eq!(
+            c.modules.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
+            want
+        );
+    }
+}
+
+#[cfg(test)]
+mod kit_tests {
+    use super::*;
+    use std::path::Path;
+
+    /// The sample kit as committed (`content/data/modules/`), by id.
+    fn sample() -> Vec<Module> {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content/data/modules");
+        let mut out: Vec<Module> = std::fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .map(|e| serde_json::from_str(&std::fs::read_to_string(e.path()).unwrap()).unwrap())
+            .collect();
+        out.sort_by(|a, b| a.id.cmp(&b.id));
+        out
+    }
+
+    fn without(kit: &[Module], ids: &[&str]) -> Vec<Module> {
+        kit.iter()
+            .filter(|m| !ids.contains(&m.id.as_str()))
+            .cloned()
+            .collect()
+    }
+
+    fn tagged(kit: &[Module], id: &str, tags: &[(&str, &str)], mirror: bool) -> Vec<Module> {
+        let mut kit = kit.to_vec();
+        let m = kit.iter_mut().find(|m| m.id == id).unwrap();
+        m.tags = Faces(
+            tags.iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+        );
+        m.mirror = mirror;
+        kit
+    }
+
+    /// What a kit without the plain pillars says before anything is broken: the walls have no
+    /// plain fallback.
+    const BROKEN_FALLBACK: [&str; 2] = [
+        "modules/wall_outer_corner: no plain module fills its blocks (low 0001, high 0000) in every way it's laid: add one with \"plain\": true, for the solver to fall back on",
+        "modules/wall_run: no plain module fills its blocks (low 0011, high 0000) in every way it's laid: add one with \"plain\": true, for the solver to fall back on",
+    ];
+    /// (a): the run's brick face, turned with it; the ground run under a run loses its only partner.
+    const EXPECT_A: [&str; 10] = [
+        "modules: layer volume: ground_run (turn 0, mirror 0) has no mate above",
+        "modules: layer volume: ground_run (turn 1, mirror 0) has no mate above",
+        "modules: layer volume: ground_run (turn 2, mirror 0) has no mate above",
+        "modules: layer volume: ground_run (turn 3, mirror 0) has no mate above",
+        "modules: layer volume: wall_run (turn 0, mirror 0) has no mate to the east",
+        "modules: layer volume: wall_run (turn 1, mirror 0) has no mate to the south",
+        "modules: layer volume: wall_run (turn 2, mirror 0) has no mate to the west",
+        "modules: layer volume: wall_run (turn 3, mirror 0) has no mate to the north",
+        BROKEN_FALLBACK[0],
+        BROKEN_FALLBACK[1],
+    ];
+    /// (b): each turn of the run dies on the first `edge+` face it shows; the ground run under it follows.
+    const EXPECT_B: [&str; 10] = [
+        "modules: layer volume: ground_run (turn 0, mirror 0) has no mate above",
+        "modules: layer volume: ground_run (turn 1, mirror 0) has no mate above",
+        "modules: layer volume: ground_run (turn 2, mirror 0) has no mate above",
+        "modules: layer volume: ground_run (turn 3, mirror 0) has no mate above",
+        "modules: layer volume: wall_run (turn 0, mirror 0) has no mate to the east",
+        "modules: layer volume: wall_run (turn 1, mirror 0) has no mate to the north",
+        "modules: layer volume: wall_run (turn 2, mirror 0) has no mate to the east",
+        "modules: layer volume: wall_run (turn 3, mirror 0) has no mate to the north",
+        BROKEN_FALLBACK[0],
+        BROKEN_FALLBACK[1],
+    ];
+    /// (d): the ground run's top and the pillar run's foot, every turn of each.
+    const EXPECT_D: [&str; 8] = [
+        "modules: layer volume: ground_run (turn 0, mirror 0) has no mate above",
+        "modules: layer volume: ground_run (turn 1, mirror 0) has no mate above",
+        "modules: layer volume: ground_run (turn 2, mirror 0) has no mate above",
+        "modules: layer volume: ground_run (turn 3, mirror 0) has no mate above",
+        "modules: layer volume: pillar_run (turn 0, mirror 0) has no mate below",
+        "modules: layer volume: pillar_run (turn 1, mirror 0) has no mate below",
+        "modules: layer volume: pillar_run (turn 2, mirror 0) has no mate below",
+        "modules: layer volume: pillar_run (turn 3, mirror 0) has no mate below",
+    ];
+
+    fn said(kit: &[Module]) -> Vec<String> {
+        kit_problems(kit, ModuleLayer::Volume)
+    }
+
+    /// The committed kit: each file as `to_text` writes it, 27 variants, nothing said, and the
+    /// coverage the research note worked out by hand (7 of 70, 7 of 55).
+    #[test]
+    fn the_sample_kit_passes_with_its_coverage() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content/data/modules");
+        for m in sample() {
+            let was = std::fs::read_to_string(dir.join(format!("{}.json", m.id)))
+                .unwrap()
+                .replace("\r\n", "\n");
+            assert_eq!(crate::to_text(&m), was, "{}: as written", m.id);
+            assert!(
+                m.problems(&|_| true).is_empty(),
+                "{}: {:?}",
+                m.id,
+                m.problems(&|_| true)
+            );
+        }
+        let kit = sample();
+        assert_eq!(kit.len(), 9);
+        assert_eq!(layer_variants(&kit, ModuleLayer::Volume).len(), 27);
+        assert_eq!(said(&kit), Vec::<String>::new());
+        assert_eq!(
+            kit_coverage(&kit, ModuleLayer::Volume).unwrap(),
+            "modules: volume: plain modules cover 7 of 70 turn classes (63 lack one), 7 of 55 with mirrors (48 lack one)"
+        );
+        // no mirror count once a plain module can't be mirrored; none for a layer with nothing
+        let mut one = kit.clone();
+        one.iter_mut()
+            .find(|m| m.id == "pillar_run")
+            .unwrap()
+            .mirror = false;
+        assert_eq!(
+            kit_coverage(&one, ModuleLayer::Volume).unwrap(),
+            "modules: volume: plain modules cover 7 of 70 turn classes (63 lack one)"
+        );
+        assert_eq!(kit_coverage(&kit, ModuleLayer::Stroke), None);
+    }
+
+    /// (a) A tag no neighbour carries: with the plain pillars gone, every module that can stand
+    /// east of the run is stone, and the run's east face is brick. (Mirrored, the run would be
+    /// its own brick partner: its mirror has brick on the west.)
+    #[test]
+    fn a_tag_with_no_mate_is_a_dead_variant() {
+        let kit = without(&sample(), &["pillar_corner", "pillar_run"]);
+        // the walls alone still close (stone meets stone), apart from the fallback rule
+        assert_eq!(said(&kit), BROKEN_FALLBACK);
+        let p = said(&tagged(
+            &kit,
+            "wall_run",
+            &[("east", "brick"), ("west", "stone")],
+            false,
+        ));
+        assert_eq!(p, EXPECT_A);
+        let mirrored = said(&tagged(
+            &kit,
+            "wall_run",
+            &[("east", "brick"), ("west", "stone")],
+            true,
+        ));
+        assert_eq!(mirrored, BROKEN_FALLBACK);
+    }
+
+    /// (b) A chiral sign with no opposite: `edge+` on both sides of an unmirrored run meets only
+    /// `edge+`, which isn't its mate.
+    #[test]
+    fn an_unmatched_chiral_sign_is_a_dead_variant() {
+        let kit = without(&sample(), &["pillar_corner", "pillar_run"]);
+        let p = said(&tagged(
+            &kit,
+            "wall_run",
+            &[("east", "edge+"), ("west", "edge+")],
+            false,
+        ));
+        assert_eq!(p, EXPECT_B);
+        // mirrored, the run carries `edge-` too, and its variants meet each other
+        let p = said(&tagged(
+            &kit,
+            "wall_run",
+            &[("east", "edge+"), ("west", "edge+")],
+            true,
+        ));
+        assert_eq!(p, BROKEN_FALLBACK);
+    }
+
+    /// (c) Too many variants: 1025 lopsided modules of four turns each are 4100, past the
+    /// solver's 4096.
+    #[test]
+    fn an_oversized_kit_quotes_max_variants() {
+        let kit: Vec<Module> = (0..1025)
+            .map(|i| Module {
+                id: format!("m{i:04}"),
+                mesh: "models/m.glb".into(),
+                occupancy: Some(Occupancy {
+                    low: "0001".into(),
+                    high: "0000".into(),
+                }),
+                ..Default::default()
+            })
+            .collect();
+        assert_eq!(
+            said(&kit),
+            ["modules: layer volume has 4100 variants, past MAX_VARIANTS (4096): the solver refuses it (BuildError::Variants(4100)); use fewer modules, or drop \"mirror\" where a turn gives the same"]
+        );
+        assert!(said(&kit[..1024])
+            .iter()
+            .all(|p| !p.contains("MAX_VARIANTS")));
+    }
+
+    /// (d) A profile pointing the wrong way: the ground run's top points north (`cap@0`), the
+    /// pillar run's foot east (`cap@1`), and their blocks pin their turns, so no turn lines them
+    /// up. (On blocks every turn fills alike, a turn always would.) The walls are gone, or their
+    /// untagged feet would stand on anything.
+    #[test]
+    fn a_rotation_index_with_no_mate_is_a_dead_variant() {
+        let kit = without(&sample(), &["wall_outer_corner", "wall_run"]);
+        let kit = tagged(&kit, "ground_run", &[("up", "cap@0")], false);
+        let kit = tagged(&kit, "pillar_run", &[("down", "cap@1")], false);
+        assert_eq!(said(&kit), EXPECT_D);
+    }
+
+    /// A tagged module whose blocks no plain module fills has nothing to fall back on.
+    #[test]
+    fn a_module_with_no_plain_fallback_is_said() {
+        assert_eq!(
+            said(&without(&sample(), &["pillar_run"])),
+            ["modules/wall_run: no plain module fills its blocks (low 0011, high 0000) in every way it's laid: add one with \"plain\": true, for the solver to fall back on"]
+        );
+    }
+
+    /// Arc consistency kills what only the dead could stand by: a chain of three where the
+    /// last has no mate takes the others with it, each with the face it lost.
+    #[test]
+    fn dead_variants_die_in_a_chain() {
+        let stroke = |id: &str, prev: &str, next: &str| Module {
+            id: id.into(),
+            layer: ModuleLayer::Stroke,
+            mesh: "models/m.glb".into(),
+            sockets: Faces(
+                [("prev", prev), ("next", next)]
+                    .into_iter()
+                    .map(|(k, v)| (k.into(), v.into()))
+                    .collect(),
+            ),
+            ..Default::default()
+        };
+        // a.next=x meets b.prev=x; b.next=y meets c.prev=y; c.next=z meets nothing
+        let kit = [
+            stroke("a", "w", "x"),
+            stroke("b", "x", "y"),
+            stroke("c", "y", "z"),
+            stroke("d", "w", "w"),
+        ];
+        let vs = layer_variants(&kit, ModuleLayer::Stroke);
+        assert_eq!(dead_variants(&vs), [(0, 1), (1, 1), (2, 1)]);
+        assert_eq!(
+            kit_problems(&kit, ModuleLayer::Stroke),
+            [
+                "modules: layer stroke: a (turn 0, mirror 0) has no mate after it",
+                "modules: layer stroke: b (turn 0, mirror 0) has no mate after it",
+                "modules: layer stroke: c (turn 0, mirror 0) has no mate after it",
+            ]
+        );
+    }
+}

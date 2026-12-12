@@ -7,6 +7,8 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::module::ModuleLayer;
+
 fn is_default<T: Default + PartialEq>(v: &T) -> bool {
     *v == T::default()
 }
@@ -2034,8 +2036,9 @@ pub struct Map {
     #[serde(skip_serializing_if = "is_default")]
     pub chunk: u16,
     /// the form the map is saved in: none (or 1) as ever, `VOID_FORMAT` (2) once it has voids,
-    /// `MAP_FORMAT` (3) once a building has its railings laid; a map of a later format is
-    /// refused rather than read with its cells dropped
+    /// `RAIL_FORMAT` (3) once a building has its railings laid, `WFC_FORMAT` (4) once it has
+    /// blocks, strokes, laid modules or a `wfc` header; a map of a later format is refused
+    /// rather than read with its cells dropped
     #[serde(skip_serializing_if = "is_default")]
     pub format: u8,
     /// chunked maps: the terrains the chunks' numbers index
@@ -2069,6 +2072,20 @@ pub struct Map {
     /// a set's laid to fit (`world::floors`), on the cell's ground
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub floors: Vec<crate::building::CellTile>,
+    /// the volume layer's filled blocks (see `Block`), row by row then up; chunked maps keep
+    /// theirs in the chunks
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub blocks: Vec<Block>,
+    /// curves drawn on the map (see `Stroke`), in order; chunked maps keep theirs in the chunks
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub strokes: Vec<Stroke>,
+    /// the modules laid (see `ModulePut`): the solver's answer, kept so the game draws it and
+    /// never solves; by layer, row by row then up; chunked maps keep theirs in the chunks
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub modules: Vec<ModulePut>,
+    /// each layer's solve (by layer name): its seed, and the solver's version it was laid with
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub wfc: BTreeMap<String, Wfc>,
     /// jumps between two cells with one between them, on one level (see `Jump`)
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub jumps: Vec<Jump>,
@@ -2179,12 +2196,20 @@ impl Default for Ambience {
 }
 
 /// The latest form of a map's file this build reads and writes: 2 added `voids`, 3 the
-/// buildings' laid railings (`Floor::railings`). A map is saved in the oldest form that holds
-/// it: without either, as before, with no `format`.
-pub const MAP_FORMAT: u8 = 3;
+/// buildings' laid railings (`Floor::railings`), 4 the solver's lists (`blocks`, `strokes`,
+/// `modules`, `wfc`). A map is saved in the oldest form that holds it: without any, as
+/// before, with no `format`.
+pub const MAP_FORMAT: u8 = WFC_FORMAT;
 
 /// The form that added `voids`.
 pub const VOID_FORMAT: u8 = 2;
+
+/// The form that added the buildings' laid railings.
+pub const RAIL_FORMAT: u8 = 3;
+
+/// The form that added `blocks`, `strokes`, `modules` and `wfc`: a build that reads 3 would
+/// open such a map and drop them on its next save.
+pub const WFC_FORMAT: u8 = 4;
 
 /// Chunk files: how many cells a side.
 pub const CHUNK: u16 = 64;
@@ -2217,6 +2242,17 @@ pub struct Chunk {
     /// by floor
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub voids: Vec<[i32; 4]>,
+    /// the square's blocks (see `Block`), `at` within the square; row by row then up
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub blocks: Vec<Block>,
+    /// the strokes starting in the square (their first point's cell), in the map's own half
+    /// cells (they run on past it); in order
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub strokes: Vec<Stroke>,
+    /// the modules laid on the square's nodes (a node is its south-east cell's), `at` within
+    /// the square: on the map's last column or row that's the square's size
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub modules: Vec<ModulePut>,
 }
 
 impl Chunk {
@@ -2238,12 +2274,16 @@ impl Chunk {
             && self.areas.iter().flatten().all(|&v| v == 0)
             && self.zones.iter().flatten().all(|&v| v == 0)
             && self.voids.is_empty()
+            && self.blocks.is_empty()
+            && self.strokes.is_empty()
+            && self.modules.is_empty()
     }
 }
 
 /// A map's cells, decoded: per cell (row by row, north first) its terrain (an index into
 /// `terrains`), level, tree area (0 none, else 1 + the index in `tree_areas`) and zone (the
-/// same way); and the voids under their tops, in map cells, sorted by `Void::key`.
+/// same way); the voids under their tops, in map cells, sorted by `Void::key`; and the
+/// solver's lists, in map cells (half cells for strokes), sorted by their keys.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Cells {
     pub terrains: Vec<String>,
@@ -2252,14 +2292,45 @@ pub struct Cells {
     pub area: Vec<u8>,
     pub zone: Vec<u8>,
     pub voids: Vec<Void>,
+    pub blocks: Vec<Block>,
+    pub strokes: Vec<Stroke>,
+    pub modules: Vec<ModulePut>,
 }
 
 impl Cells {
-    /// The form of the file these cells need: none (as ever) without voids, `VOID_FORMAT`
-    /// with them (the map's own may need a later one: `Map::format_for`).
+    /// The form of the file these cells need: none (as ever) without voids or the solver's
+    /// lists, `VOID_FORMAT` with voids, `WFC_FORMAT` with any of the lists (the map's own may
+    /// need a later one: `Map::format_for`).
     pub fn format(&self) -> u8 {
-        if self.voids.is_empty() { 0 } else { VOID_FORMAT }
+        if !(self.blocks.is_empty() && self.strokes.is_empty() && self.modules.is_empty()) {
+            WFC_FORMAT
+        } else if self.voids.is_empty() {
+            0
+        } else {
+            VOID_FORMAT
+        }
     }
+
+    /// The solver's lists as a save keeps them: each in its order, the first of two records at
+    /// one place kept.
+    pub fn sorted_lists(&self) -> (Vec<Block>, Vec<Stroke>, Vec<ModulePut>) {
+        let mut blocks = self.blocks.clone();
+        blocks.sort_by_key(Block::key);
+        blocks.dedup_by_key(|b| b.key());
+        let mut strokes = self.strokes.clone();
+        strokes.sort();
+        strokes.dedup();
+        let mut modules = self.modules.clone();
+        modules.sort_by_key(ModulePut::key);
+        modules.dedup_by_key(|m| m.key());
+        (blocks, strokes, modules)
+    }
+}
+
+/// The square a node (a lattice point, 0 to `size` along an axis of `size` cells) belongs to
+/// along that axis, `n` cells a square: its south-east cell's, kept on the map.
+pub fn node_square(at: i32, size: u16, n: u16) -> i32 {
+    at.clamp(0, (size as i32 - 1).max(0)) / n.max(1) as i32
 }
 
 /// Copies a chunk's rows into a map-sized grid at `at` (cells), `n` cells a side at most.
@@ -2289,8 +2360,9 @@ impl Map {
     /// chunk is blank).
     pub fn cells(&self, chunks: &[Chunk]) -> Cells {
         let (w, h) = (self.width as usize, self.height as usize);
-        let mut out = Cells { terrains: vec![], terrain: vec![0; w * h], level: vec![0; w * h], area: vec![0; w * h], zone: vec![0; w * h], voids: vec![] };
+        let mut out = Cells { terrains: vec![], terrain: vec![0; w * h], level: vec![0; w * h], area: vec![0; w * h], zone: vec![0; w * h], ..Default::default() };
         let on_map = |x: i32, z: i32| x >= 0 && z >= 0 && (x as usize) < w && (z as usize) < h;
+        let on_lattice = |x: i32, z: i32| x >= 0 && z >= 0 && x as usize <= w && z as usize <= h;
         if self.chunked() {
             out.terrains = self.terrains.clone();
             let n = self.chunk as usize;
@@ -2308,9 +2380,27 @@ impl Map {
                         out.voids.push(Void { at: [mx, mz], from, to });
                     }
                 }
+                // so are the solver's records that aren't the square's own
+                for b in &c.blocks {
+                    let (mx, mz) = (at.0 as i32 + b.at[0], at.1 as i32 + b.at[1]);
+                    if (0..n as i32).contains(&b.at[0]) && (0..n as i32).contains(&b.at[1]) && on_map(mx, mz) {
+                        out.blocks.push(Block { at: [mx, mz], ..b.clone() });
+                    }
+                }
+                for m in &c.modules {
+                    let (mx, mz) = (at.0 as i32 + m.at[0], at.1 as i32 + m.at[1]);
+                    let own = node_square(mx, self.width, self.chunk) == c.chunk[0] && node_square(mz, self.height, self.chunk) == c.chunk[1];
+                    if own && on_lattice(mx, mz) && (0..=n as i32).contains(&m.at[0]) && (0..=n as i32).contains(&m.at[1]) {
+                        out.modules.push(ModulePut { at: [mx, mz], ..m.clone() });
+                    }
+                }
+                out.strokes.extend(c.strokes.iter().filter(|s| self.stroke_square(s) == Some((c.chunk[0], c.chunk[1]))).cloned());
             }
         } else {
             out.voids = self.voids.iter().filter(|v| on_map(v.at[0], v.at[1])).copied().collect();
+            out.blocks = self.blocks.iter().filter(|b| on_map(b.at[0], b.at[1])).cloned().collect();
+            out.modules = self.modules.iter().filter(|m| on_lattice(m.at[0], m.at[1])).cloned().collect();
+            out.strokes = self.strokes.clone();
             let mut ids: BTreeMap<char, u16> = BTreeMap::new();
             for (c, t) in &self.legend {
                 let Some(c) = c.chars().next() else { continue };
@@ -2345,14 +2435,31 @@ impl Map {
             out.terrains.push("grass".into());
         }
         out.voids.sort_by_key(Void::key);
+        (out.blocks, out.strokes, out.modules) = out.sorted_lists();
         out
     }
 
-    /// The form of the file this map needs with `cells`: theirs, or `MAP_FORMAT` once a
-    /// building has its railings laid.
+    /// The square (in chunks) a stroke's file is: its first point's cell's, kept on the map;
+    /// none for a stroke with no point.
+    pub fn stroke_square(&self, s: &Stroke) -> Option<(i32, i32)> {
+        let [x, z] = s.cell()?;
+        let n = self.chunk.max(1) as i32;
+        let keep = |v: i32, size: u16| v.clamp(0, (size as i32 - 1).max(0)) / n;
+        Some((keep(x, self.width), keep(z, self.height)))
+    }
+
+    /// The form of the file this map needs with `cells`: `WFC_FORMAT` with any of the solver's
+    /// lists or a `wfc` header, else `RAIL_FORMAT` once a building has its railings laid, else
+    /// the cells' own.
     pub fn format_for(&self, cells: &Cells) -> u8 {
         let railed = self.buildings.iter().any(|b| b.floors.iter().any(|f| !f.railings.is_empty()));
-        if railed { MAP_FORMAT } else { cells.format() }
+        if cells.format() == WFC_FORMAT || !self.wfc.is_empty() {
+            WFC_FORMAT
+        } else if railed {
+            RAIL_FORMAT
+        } else {
+            cells.format()
+        }
     }
 
     /// Its buildings with their laid railings in order, as a save keeps them.
@@ -2397,6 +2504,7 @@ impl Map {
         let zmarks: Vec<char> = self.zones.iter().map(|z| z.mark.chars().next().unwrap_or('a')).collect();
         let mut voids = cells.voids.clone();
         voids.sort_by_key(Void::key);
+        let (blocks, strokes, modules) = cells.sorted_lists();
         Map {
             chunk: 0,
             format: self.format_for(cells),
@@ -2404,6 +2512,9 @@ impl Map {
             terrains: vec![],
             legend,
             voids,
+            blocks,
+            strokes,
+            modules,
             terrain: rows(&|i| chars.get(&cells.terrain[i]).copied().unwrap_or('?')),
             levels: rows(&|i| level_char(cells.level[i])),
             areas: if cells.area.iter().any(|&a| a > 0) { rows(&|i| if cells.area[i] == 0 { '.' } else { marks.get(cells.area[i] as usize - 1).copied().unwrap_or('?') }) } else { vec![] },
@@ -2416,9 +2527,25 @@ impl Map {
     /// CHUNK): the header record (no rows) and the chunks, blank squares left out.
     pub fn with_chunks(&self, cells: &Cells) -> (Map, Vec<Chunk>) {
         let size = if self.chunk > 0 { self.chunk } else { CHUNK };
-        let header = Map { chunk: size, format: self.format_for(cells), buildings: self.tidy_buildings(), terrains: cells.terrains.clone(), legend: BTreeMap::new(), terrain: vec![], levels: vec![], voids: vec![], areas: vec![], zone_cells: vec![], ..self.clone() };
+        let header = Map {
+            chunk: size,
+            format: self.format_for(cells),
+            buildings: self.tidy_buildings(),
+            terrains: cells.terrains.clone(),
+            legend: BTreeMap::new(),
+            terrain: vec![],
+            levels: vec![],
+            voids: vec![],
+            blocks: vec![],
+            strokes: vec![],
+            modules: vec![],
+            areas: vec![],
+            zone_cells: vec![],
+            ..self.clone()
+        };
         let mut voids = cells.voids.clone();
         voids.sort_by_key(Void::key);
+        let (blocks, strokes, modules) = cells.sorted_lists();
         let (w, h) = (self.width as usize, self.height as usize);
         let n = size as usize;
         let (gx, gz) = header.chunk_grid();
@@ -2442,6 +2569,17 @@ impl Map {
                         .iter()
                         .filter(|v| (x0 as i32..x1 as i32).contains(&v.at[0]) && (z0 as i32..z1 as i32).contains(&v.at[1]))
                         .map(|v| [v.at[0] - x0 as i32, v.at[1] - z0 as i32, v.from as i32, v.to as i32])
+                        .collect(),
+                    blocks: blocks
+                        .iter()
+                        .filter(|b| (x0 as i32..x1 as i32).contains(&b.at[0]) && (z0 as i32..z1 as i32).contains(&b.at[1]))
+                        .map(|b| Block { at: [b.at[0] - x0 as i32, b.at[1] - z0 as i32], ..b.clone() })
+                        .collect(),
+                    strokes: strokes.iter().filter(|s| header.stroke_square(s) == Some((cx as i32, cz as i32))).cloned().collect(),
+                    modules: modules
+                        .iter()
+                        .filter(|m| node_square(m.at[0], self.width, size) == cx as i32 && node_square(m.at[1], self.height, size) == cz as i32)
+                        .map(|m| ModulePut { at: [m.at[0] - x0 as i32, m.at[1] - z0 as i32], ..m.clone() })
                         .collect(),
                 };
                 if !c.is_blank() {
@@ -2690,7 +2828,7 @@ mod tests {
         m.legend.insert("g".into(), "grass".into());
         m.terrain = vec!["ggggg".into(), "ggggg".into()];
         let levels: Vec<Level> = vec![-20, -1, 0, 9, ABYSS, ABYSS, -3, 1, 0, -20];
-        let cells = Cells { terrains: vec!["grass".into()], terrain: vec![0; 10], level: levels.clone(), area: vec![0; 10], zone: vec![0; 10], voids: vec![] };
+        let cells = Cells { terrains: vec!["grass".into()], terrain: vec![0; 10], level: levels.clone(), area: vec![0; 10], zone: vec![0; 10], ..Default::default() };
         // rows: the characters, read back to the same cells, written the same again
         let rows = m.with_rows(&cells);
         assert_eq!(rows.levels, ["[!09~", "~$10["]);
@@ -2852,6 +2990,100 @@ impl Void {
         (self.at[1], self.at[0], self.from)
     }
 }
+
+/// A filled block of the volume layer, the input its modules are solved from: slab `slab` of
+/// the cell `at` (the ground between levels `slab` and `slab + 1`, as for voids), in a style.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Block {
+    pub at: [i32; 2],
+    pub slab: Level,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub style: String,
+}
+
+impl Block {
+    /// The order blocks are kept in: by cell, row by row, then up; one block a place.
+    pub fn key(&self) -> (i32, i32, Level) {
+        (self.at[1], self.at[0], self.slab)
+    }
+}
+
+fn is_one_cell(v: &u8) -> bool {
+    *v == 1
+}
+
+/// A curve drawn on the map (a path, a river), the stroke layer's input: its points in half
+/// cells from the map's north-west corner (even: a cell's edge or corner, odd: its middle; as
+/// `RailingPut::at`), `width` cells wide, `seed_salt` telling apart strokes otherwise alike.
+/// Strokes are kept in their own order (by style, then points): where they cross is the
+/// geometry's to say, not their order.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Stroke {
+    pub style: String,
+    pub points: Vec<[i32; 2]>,
+    #[serde(skip_serializing_if = "is_one_cell")]
+    pub width: u8,
+    #[serde(skip_serializing_if = "is_default")]
+    pub seed_salt: u32,
+}
+
+impl Default for Stroke {
+    fn default() -> Stroke {
+        Stroke { style: String::new(), points: vec![], width: 1, seed_salt: 0 }
+    }
+}
+
+impl Stroke {
+    /// The cell its first point is in (a point on an edge or corner: the cell south-east of it).
+    pub fn cell(&self) -> Option<[i32; 2]> {
+        self.points.first().map(|p| [p[0].div_euclid(2), p[1].div_euclid(2)])
+    }
+}
+
+/// A module laid on a map (`Map::modules`): the solver's answer, or one put by hand. On the
+/// volume layer `at` is a node, the corner shared by four cells (`[x, z]` is the north-west
+/// corner of cell `[x, z]`: 0 to the map's width and height), and `slab` the node's lower slab
+/// (it spans `slab` and `slab + 1`); `module` mirrored first if `flip`, then turned `turn`
+/// quarter turns clockwise (as a laid tile is). `by_hand`: put by hand, and kept as it is
+/// whatever a solve round it does.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ModulePut {
+    pub layer: ModuleLayer,
+    pub at: [i32; 2],
+    #[serde(default)]
+    pub slab: Level,
+    pub module: String,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub turn: u8,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub flip: bool,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub by_hand: bool,
+}
+
+impl ModulePut {
+    /// The order laid modules are kept in: by layer (its name), then node, row by row, then up;
+    /// one module a place.
+    pub fn key(&self) -> (&'static str, i32, i32, Level) {
+        (self.layer.name(), self.at[1], self.at[0], self.slab)
+    }
+}
+
+/// One layer's solve (`Map::wfc`): the seed its modules were laid with, and `v`, the solver's
+/// version then (`WFC_VERSION`). `v` is a marker for whoever lays them again: the game never
+/// reads it to decide anything, and never solves.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Wfc {
+    pub seed: u32,
+    pub v: u32,
+}
+
+/// The solver's version, written in each layer's `wfc` header when it lays modules: raised when
+/// a change to the solver or to variant generation could lay a seed differently.
+pub const WFC_VERSION: u32 = 1;
 
 /// The row characters of levels -1, -2, ... -20, in that order (none needs escaping in JSON,
 /// none is a level, an area's or a zone's "none" mark already).

@@ -1,0 +1,634 @@
+//! The solver's lists in the map file (format 4): `blocks`, `strokes`, `modules` and the
+//! per-layer `wfc` header. A map holding them is saved as format 4 with each list in its order,
+//! reads back and writes again to the same bytes, and an edit to one record changes that line
+//! alone; without them it's the old file to the byte. Chunked maps keep the lists in the
+//! squares they belong to. A later format is refused; bad lists and a laid module whose id no
+//! module has are said. Every committed map reads and writes back to its very bytes.
+
+use content::*;
+use std::path::{Path, PathBuf};
+
+fn fixtures() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/maps")
+}
+
+fn text(p: &Path) -> String {
+    std::fs::read_to_string(p).unwrap().replace("\r\n", "\n")
+}
+
+/// The row map (6 x 4) and its text.
+fn hillside() -> (Map, String) {
+    let was = text(&fixtures().join("hillside.json"));
+    (serde_json::from_str(&was).unwrap(), was)
+}
+
+fn chunk_files(chunks: &[Chunk]) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = chunks
+        .iter()
+        .map(|c| (format!("{}_{}.json", c.chunk[0], c.chunk[1]), to_text(c)))
+        .collect();
+    out.sort();
+    out
+}
+
+fn block(x: i32, z: i32, slab: Level) -> Block {
+    Block {
+        at: [x, z],
+        slab,
+        style: String::new(),
+    }
+}
+
+fn laid(module: &str, x: i32, z: i32, slab: Level, turn: u8) -> ModulePut {
+    ModulePut {
+        layer: ModuleLayer::Volume,
+        at: [x, z],
+        slab,
+        module: module.into(),
+        turn,
+        flip: false,
+        by_hand: false,
+    }
+}
+
+fn stroke(style: &str, points: &[[i32; 2]]) -> Stroke {
+    Stroke {
+        style: style.into(),
+        points: points.to_vec(),
+        ..Default::default()
+    }
+}
+
+fn wfc(layers: &[&str]) -> std::collections::BTreeMap<String, Wfc> {
+    layers
+        .iter()
+        .map(|l| {
+            (
+                l.to_string(),
+                Wfc {
+                    seed: 7,
+                    v: WFC_VERSION,
+                },
+            )
+        })
+        .collect()
+}
+
+/// The lists as an editor might hold them: out of order.
+fn give_lists(cells: &mut Cells) {
+    cells.blocks = vec![
+        block(3, 1, 1),
+        block(2, 1, 1),
+        block(2, 0, 2),
+        block(2, 0, 1),
+    ];
+    cells.strokes = vec![
+        stroke("river", &[[0, 7], [11, 7]]),
+        stroke("path", &[[1, 1], [5, 1], [5, 7]]),
+    ];
+    cells.modules = vec![
+        laid("wall_run", 3, 1, 1, 0),
+        ModulePut {
+            flip: true,
+            by_hand: true,
+            ..laid("wall_outer_corner", 2, 1, 1, 1)
+        },
+        ModulePut {
+            layer: ModuleLayer::Stroke,
+            ..laid("rail", 4, 2, 0, 0)
+        },
+    ];
+}
+
+#[test]
+fn a_row_map_with_the_lists_is_format_4_in_order_and_byte_stable() {
+    let (m, was) = hillside();
+    let m = Map {
+        wfc: wfc(&["volume", "stroke"]),
+        ..m
+    };
+    let mut cells = m.cells(&[]);
+    give_lists(&mut cells);
+    let saved = m.with_rows(&cells);
+    assert_eq!(saved.format, WFC_FORMAT);
+    assert_eq!(
+        saved.blocks,
+        [
+            block(2, 0, 1),
+            block(2, 0, 2),
+            block(2, 1, 1),
+            block(3, 1, 1)
+        ],
+        "row by row, then up"
+    );
+    assert_eq!(
+        saved
+            .strokes
+            .iter()
+            .map(|s| s.style.as_str())
+            .collect::<Vec<_>>(),
+        ["path", "river"]
+    );
+    // by layer name (stroke before volume), then node
+    assert_eq!(
+        saved
+            .modules
+            .iter()
+            .map(|p| p.module.as_str())
+            .collect::<Vec<_>>(),
+        ["rail", "wall_outer_corner", "wall_run"]
+    );
+    let saved_text = to_text(&saved);
+    for line in [
+        "\"format\": 4,",
+        "    { \"at\": [2, 0], \"slab\": 1 },",
+        // a stroke's points one a line: a point moved is a line changed
+        "    {\n      \"style\": \"path\",\n      \"points\": [\n        [1, 1],\n        [5, 1],\n        [5, 7]\n      ]\n    },",
+        "    { \"layer\": \"volume\", \"at\": [2, 1], \"slab\": 1, \"module\": \"wall_outer_corner\", \"turn\": 1, \"flip\": true, \"by_hand\": true },",
+        "    { \"layer\": \"volume\", \"at\": [3, 1], \"slab\": 1, \"module\": \"wall_run\" }",
+        "  \"wfc\": {\n    \"stroke\": {\n      \"seed\": 7,\n      \"v\": 1\n    },\n    \"volume\": {",
+    ] {
+        assert!(saved_text.contains(line), "{line}\n{saved_text}");
+    }
+    // after the floors, before the jumps: the fields' order is the file's
+    let at = |k: &str| saved_text.find(&format!("\"{k}\"")).unwrap();
+    assert!(
+        at("props") < at("blocks")
+            && at("blocks") < at("strokes")
+            && at("strokes") < at("modules")
+            && at("modules") < at("wfc")
+    );
+
+    // read back: the same lists, written the same again
+    let back: Map = serde_json::from_str(&saved_text).unwrap();
+    let again = back.cells(&[]);
+    assert_eq!(
+        (&again.blocks, &again.strokes, &again.modules),
+        (&saved.blocks, &saved.strokes, &saved.modules)
+    );
+    assert_eq!(to_text(&back.with_rows(&again)), saved_text);
+
+    // one module turned: that line changes, and no other
+    let mut turned = again.clone();
+    turned
+        .modules
+        .iter_mut()
+        .find(|p| p.module == "wall_run")
+        .unwrap()
+        .turn = 2;
+    let turned_text = to_text(&back.with_rows(&turned));
+    let changed: Vec<(&str, &str)> = saved_text
+        .lines()
+        .zip(turned_text.lines())
+        .filter(|(a, b)| a != b)
+        .collect();
+    assert_eq!(saved_text.lines().count(), turned_text.lines().count());
+    assert_eq!(changed, [(
+        "    { \"layer\": \"volume\", \"at\": [3, 1], \"slab\": 1, \"module\": \"wall_run\" }",
+        "    { \"layer\": \"volume\", \"at\": [3, 1], \"slab\": 1, \"module\": \"wall_run\", \"turn\": 2 }",
+    )]);
+
+    // two records at one place: the first is kept
+    let mut twice = again.clone();
+    twice.blocks.push(Block {
+        style: "brick".into(),
+        ..block(2, 0, 1)
+    });
+    twice.blocks.insert(
+        0,
+        Block {
+            style: "stone".into(),
+            ..block(2, 0, 1)
+        },
+    );
+    let kept = back.with_rows(&twice);
+    assert_eq!(
+        kept.blocks
+            .iter()
+            .filter(|b| b.at == [2, 0] && b.slab == 1)
+            .map(|b| b.style.as_str())
+            .collect::<Vec<_>>(),
+        ["stone"]
+    );
+
+    // no lists and no header: the old file to the byte
+    let none = Cells {
+        blocks: vec![],
+        strokes: vec![],
+        modules: vec![],
+        ..again
+    };
+    let plain = Map {
+        wfc: Default::default(),
+        ..back.clone()
+    };
+    assert_eq!(plain.format_for(&none), 0);
+    assert_eq!(to_text(&plain.with_rows(&none)), was);
+    // a header alone is format 4 too (an older editor would drop it)
+    assert_eq!(back.format_for(&none), WFC_FORMAT);
+    // records off the map aren't read: a block past the edge, a node past the last
+    let off = Map {
+        blocks: vec![block(6, 0, 0), block(-1, 0, 0)],
+        modules: vec![laid("wall_run", 7, 0, 0, 0), laid("wall_run", 6, 4, 0, 0)],
+        ..plain
+    };
+    let read = off.cells(&[]);
+    assert!(read.blocks.is_empty());
+    assert_eq!(
+        read.modules,
+        [laid("wall_run", 6, 4, 0, 0)],
+        "the south-east corner is a node"
+    );
+}
+
+#[test]
+fn a_chunked_map_keeps_its_lists_in_the_squares_they_belong_to() {
+    // 16 x 4 cells in squares of 8: nodes 0 to 16 along x, the last one the second square's
+    let m = Map {
+        id: "wide".into(),
+        name: "Wide".into(),
+        width: 16,
+        height: 4,
+        chunk: 8,
+        terrains: vec!["grass".into()],
+        wfc: wfc(&["volume", "stroke"]),
+        ..Default::default()
+    };
+    let mut cells = m.cells(&[]);
+    cells.blocks = vec![block(8, 1, 0), block(7, 1, 0)];
+    cells.modules = vec![
+        laid("wall_run", 16, 2, 0, 0),
+        laid("wall_run", 8, 1, 0, 3),
+        laid("wall_outer_corner", 0, 4, 0, 0),
+    ];
+    // a stroke from the first square running on into the second, and one in the second
+    cells.strokes = vec![
+        stroke("path", &[[17, 3], [30, 3]]),
+        stroke("path", &[[15, 3], [20, 3]]),
+    ];
+    let (header, chunks) = m.with_chunks(&cells);
+    assert_eq!(header.format, WFC_FORMAT);
+    assert!(
+        header.blocks.is_empty() && header.strokes.is_empty() && header.modules.is_empty(),
+        "the header holds no cells"
+    );
+    assert_eq!(header.wfc, m.wfc, "the header keeps the solve");
+    assert_eq!(chunks.len(), 2);
+    assert_eq!(chunks[0].blocks, [block(7, 1, 0)]);
+    assert_eq!(chunks[1].blocks, [block(0, 1, 0)], "square-local");
+    assert_eq!(
+        chunks[0].modules,
+        [laid("wall_outer_corner", 0, 4, 0, 0)],
+        "the last row's nodes are the squares above it"
+    );
+    assert_eq!(
+        chunks[1].modules,
+        [laid("wall_run", 0, 1, 0, 3), laid("wall_run", 8, 2, 0, 0)],
+        "the last column's node: the square's size"
+    );
+    assert_eq!(
+        chunks[0].strokes,
+        [stroke("path", &[[15, 3], [20, 3]])],
+        "the map's own half cells, where it starts"
+    );
+    assert_eq!(chunks[1].strokes, [stroke("path", &[[17, 3], [30, 3]])]);
+    let text1 = to_text(&chunks[1]);
+    assert!(
+        text1.contains(
+            "    { \"layer\": \"volume\", \"at\": [8, 2], \"slab\": 0, \"module\": \"wall_run\" }"
+        ),
+        "{text1}"
+    );
+
+    // read back from the texts: the same cells, written the same again
+    let header: Map = serde_json::from_str(&to_text(&header)).unwrap();
+    let read: Vec<Chunk> = chunks
+        .iter()
+        .map(|c| serde_json::from_str(&to_text(c)).unwrap())
+        .collect();
+    let again = header.cells(&read);
+    let mut want = cells.clone();
+    (want.blocks, want.strokes, want.modules) = cells.sorted_lists();
+    assert_eq!(again, want);
+    let (h2, c2) = header.with_chunks(&again);
+    assert_eq!(
+        (to_text(&h2), chunk_files(&c2)),
+        (to_text(&header), chunk_files(&chunks))
+    );
+
+    // records that aren't their square's own are dropped: a block past the square, a node of
+    // the next square, a stroke starting in another
+    let stray = Chunk {
+        blocks: vec![block(8, 0, 0), block(-1, 0, 0)],
+        modules: vec![laid("wall_run", 8, 0, 0, 0)],
+        strokes: vec![stroke("path", &[[17, 3], [30, 3]])],
+        ..read[0].clone()
+    };
+    let dropped = header.cells(&[stray]);
+    assert!(
+        dropped.blocks.is_empty() && dropped.modules.is_empty() && dropped.strokes.is_empty(),
+        "{dropped:?}"
+    );
+    // a square with nothing but a laid module keeps its file
+    assert!(!Chunk {
+        map: "wide".into(),
+        chunk: [1, 0],
+        modules: vec![laid("wall_run", 0, 0, 0, 0)],
+        ..Default::default()
+    }
+    .is_blank());
+
+    // no lists and no header: no format, and no lists in the files
+    let plain = Map {
+        wfc: Default::default(),
+        ..header
+    };
+    let (h3, c3) = plain.with_chunks(&Cells {
+        blocks: vec![],
+        strokes: vec![],
+        modules: vec![],
+        ..again
+    });
+    assert_eq!(h3.format, 0);
+    assert!(c3
+        .iter()
+        .all(|c| c.blocks.is_empty() && c.modules.is_empty() && c.strokes.is_empty()));
+}
+
+#[test]
+fn a_later_format_is_refused_and_format_4_is_read() {
+    let (m, _) = hillside();
+    let mut c = Content::default();
+    let later = serde_json::to_value(Map {
+        format: MAP_FORMAT + 1,
+        ..m.clone()
+    })
+    .unwrap();
+    assert_eq!(c.add(Space::Content, "maps/hillside.json", later).unwrap_err(), "maps/hillside.json: this map was made by a newer editor (format 5; this one reads up to 4)");
+    let mut cells = m.cells(&[]);
+    give_lists(&mut cells);
+    let saved = Map {
+        wfc: wfc(&["volume", "stroke"]),
+        ..m.clone()
+    }
+    .with_rows(&cells);
+    c.add(
+        Space::Content,
+        "maps/hillside.json",
+        serde_json::to_value(&saved).unwrap(),
+    )
+    .unwrap();
+    let read = c.maps.get("hillside").unwrap();
+    assert_eq!(
+        (
+            read.format,
+            read.blocks.len(),
+            read.strokes.len(),
+            read.modules.len()
+        ),
+        (4, 4, 2, 3)
+    );
+}
+
+/// A project with the hillside's terrains and prop, and a few modules.
+fn project() -> Content {
+    let mut c = Content::default();
+    for t in ["grass", "stones"] {
+        c.terrains.put(
+            Terrain {
+                id: t.into(),
+                pattern: t.into(),
+                walk: "walk".into(),
+                ..Default::default()
+            },
+            Space::Content,
+        );
+    }
+    c.props.put(
+        Prop {
+            id: "signpost".into(),
+            name: "Signpost".into(),
+            category: "sign".into(),
+            footprint: [1, 1],
+            height: 1.0,
+            ..Default::default()
+        },
+        Space::Content,
+    );
+    let occupancy = |low: &str| {
+        Some(Occupancy {
+            low: low.into(),
+            high: "0000".into(),
+        })
+    };
+    let volume = |id: &str, low: &str, mirror: bool| Module {
+        id: id.into(),
+        mesh: format!("models/{id}.glb"),
+        mirror,
+        occupancy: occupancy(low),
+        ..Default::default()
+    };
+    c.modules
+        .put(volume("wall_outer_corner", "0001", true), Space::Content);
+    c.modules
+        .put(volume("wall_run", "0011", true), Space::Content);
+    c.modules
+        .put(volume("pillar", "0001", false), Space::Content);
+    let sockets = Faces(
+        [("prev", "rail"), ("next", "rail")]
+            .into_iter()
+            .map(|(k, v)| (k.into(), v.into()))
+            .collect(),
+    );
+    c.modules.put(
+        Module {
+            id: "rail".into(),
+            layer: ModuleLayer::Stroke,
+            mesh: "models/rail.glb".into(),
+            sockets,
+            ..Default::default()
+        },
+        Space::Content,
+    );
+    c
+}
+
+fn said(c: &Content, m: &Map) -> Vec<String> {
+    let mut c = c.clone();
+    c.maps.put(m.clone(), Space::Content);
+    c.validate()
+        .into_iter()
+        .filter(|p| p.starts_with("maps/hillside"))
+        .collect()
+}
+
+#[test]
+fn bad_lists_and_a_stale_module_are_said() {
+    let (m, _) = hillside();
+    let c = project();
+    let mut cells = m.cells(&[]);
+    give_lists(&mut cells);
+    let good = Map {
+        wfc: wfc(&["volume", "stroke"]),
+        ..m.clone()
+    }
+    .with_rows(&cells);
+    assert!(said(&c, &good).is_empty(), "{:?}", said(&c, &good));
+
+    // a laid module whose id no module has: said with the map, the node and the id
+    let mut stale = good.clone();
+    stale.modules[1].module = "wall_gone".into();
+    assert_eq!(
+        said(&c, &stale),
+        [r#"maps/hillside: modules: volume node [2, 1] slab 1: no such module "wall_gone""#]
+    );
+
+    let with = |f: &dyn Fn(&mut Map)| {
+        let mut m = good.clone();
+        f(&mut m);
+        said(&c, &m)
+    };
+    type Edit = Box<dyn Fn(&mut Map)>;
+    let cases: Vec<(&str, Edit)> = vec![
+        ("it has blocks, strokes, modules and a wfc header, so its format is 4 (an older editor would drop them)", Box::new(|m| m.format = RAIL_FORMAT)),
+        ("the block at 6, 3 is off the map", Box::new(|m| m.blocks.push(block(6, 3, 1)))),
+        ("modules: volume node [7, 4] is off the map (nodes 0 to 6, 0 to 4)", Box::new(|m| m.modules.push(laid("wall_run", 7, 4, 1, 0)))),
+        ("the blocks aren't in order (row by row, then up)", Box::new(|m| m.blocks.reverse())),
+        ("two blocks at 2, 0 slab 1: one a place (a save keeps the first)", Box::new(|m| m.blocks.insert(0, block(2, 0, 1)))),
+        ("the modules aren't in order (by layer, row by row, then up)", Box::new(|m| m.modules.reverse())),
+        ("the strokes aren't in order (by style, then points)", Box::new(|m| m.strokes.reverse())),
+        ("wfc detail: nothing on that layer: remove it", Box::new(|m| _ = m.wfc.insert("detail".into(), Wfc { seed: 1, v: 1 }))),
+        ("the stroke layer has no wfc header (its seed and the solver's version)", Box::new(|m| _ = m.wfc.remove("stroke"))),
+        ("wfc \"roof\": no such layer (volume, stroke, detail)", Box::new(|m| _ = m.wfc.insert("roof".into(), Wfc { seed: 1, v: 1 }))),
+        ("wfc volume: v 0: the solver's version it was laid with, 1 or more", Box::new(|m| m.wfc.get_mut("volume").unwrap().v = 0)),
+        ("modules: volume node [3, 1] slab 1: flipped, but \"pillar\" isn't to be mirrored (its \"mirror\")", Box::new(|m| m.modules[2] = ModulePut { flip: true, ..laid("pillar", 3, 1, 1, 0) })),
+        ("modules: volume node [3, 1] slab 1: turn 4: 0 to 3", Box::new(|m| m.modules[2].turn = 4)),
+        ("modules: volume node [3, 1] slab 1: \"rail\" is a stroke module", Box::new(|m| m.modules[2].module = "rail".into())),
+        ("modules: volume node [3, 1] slab 8: a node's two slabs are within levels -20 to 9", Box::new(|m| m.modules[2].slab = 8)),
+        ("the block at 3, 1 slab 9: blocks are within levels -20 to 9", Box::new(|m| m.blocks[3].slab = 9)),
+        ("the stroke \"path\" from [1, 1]: a stroke has two points or more", Box::new(|m| m.strokes[0].points.truncate(1))),
+        ("the stroke \"path\" from [1, 1]: width 9: 1 to 8 cells", Box::new(|m| m.strokes[0].width = 9)),
+        ("the stroke \"path\" from [1, 1]: the point [5, 9] is off the map (half cells: 0 to 12, 0 to 8)", Box::new(|m| m.strokes[0].points[2] = [5, 9])),
+    ];
+    for (word, edit) in &cases {
+        let p = with(edit.as_ref());
+        assert!(
+            p.len() == 1 && p[0].starts_with(&format!("maps/hillside: {word}")),
+            "{word}:\n{p:#?}"
+        );
+    }
+    // a chunked map keeps its lists in the chunk files
+    let chunked = Map {
+        chunk: 8,
+        terrains: vec!["grass".into()],
+        legend: Default::default(),
+        terrain: vec![],
+        levels: vec![],
+        ..good.clone()
+    };
+    let p = said(&c, &chunked);
+    for name in ["blocks", "strokes", "modules"] {
+        assert!(
+            p.contains(&format!(
+                "maps/hillside: chunked, so its {name} go in the chunk files: remove them"
+            )),
+            "{p:?}"
+        );
+    }
+}
+
+/// The chunk files' own checks (from disk): records that aren't the square's, out of order,
+/// and a laid module whose id no module has.
+#[test]
+fn bad_lists_in_chunk_files_are_said() {
+    let root = std::env::temp_dir().join(format!("bf-map-lists-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let dir = root.join("content/data/maps/wide");
+    std::fs::create_dir_all(&dir).unwrap();
+    let m = Map {
+        id: "wide".into(),
+        name: "Wide".into(),
+        width: 16,
+        height: 4,
+        chunk: 8,
+        terrains: vec!["grass".into()],
+        wfc: wfc(&["volume"]),
+        format: WFC_FORMAT,
+        ..Default::default()
+    };
+    let chunk = Chunk {
+        map: "wide".into(),
+        chunk: [0, 0],
+        terrain: vec![vec![0; 8]; 4],
+        levels: vec![vec![0; 8]; 4],
+        blocks: vec![block(2, 1, 0), block(1, 1, 0), block(8, 0, 0)],
+        modules: vec![laid("wall_run", 8, 0, 0, 0), laid("wall_gone", 1, 1, 0, 0)],
+        ..Default::default()
+    };
+    std::fs::write(dir.join("0_0.json"), to_text(&chunk)).unwrap();
+    let mut c = project();
+    c.maps.put(m.clone(), Space::Content);
+    let p = disk::check_chunks(&root, &c);
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!(
+        p,
+        [
+            "maps/wide: chunk 0_0.json: the block at 8, 0 is outside its square of 8 cells: it's dropped",
+            "maps/wide: chunk 0_0.json: modules: volume node [8, 0] isn't one of its square's nodes: it's dropped",
+            "maps/wide: chunk 0_0.json: the blocks aren't in order (row by row, then up): a save puts them in order",
+            r#"maps/wide: modules: volume node [1, 1] slab 0: no such module "wall_gone""#,
+        ]
+    );
+}
+
+/// Every map the game ships reads and writes back to its very bytes (rows, or header and chunk
+/// files): the new lists change nothing for a map without them.
+#[test]
+fn every_committed_map_writes_back_byte_for_byte() {
+    let maps = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content/data/maps");
+    let mut seen = 0;
+    for e in std::fs::read_dir(&maps).unwrap().flatten() {
+        let path = e.path();
+        if path.extension().is_none_or(|x| x != "json") {
+            continue;
+        }
+        let was = text(&path);
+        let m: Map = serde_json::from_str(&was).unwrap();
+        let has_lists;
+        if m.chunked() {
+            let dir = maps.join(&m.id);
+            let mut files: Vec<(String, String)> = std::fs::read_dir(&dir)
+                .unwrap()
+                .flatten()
+                .map(|f| (f.file_name().to_string_lossy().to_string(), text(&f.path())))
+                .filter(|(n, _)| n.ends_with(".json"))
+                .collect();
+            files.sort();
+            let chunks: Vec<Chunk> = files
+                .iter()
+                .map(|(_, t)| serde_json::from_str(t).unwrap())
+                .collect();
+            let cells = m.cells(&chunks);
+            has_lists =
+                !(cells.blocks.is_empty() && cells.strokes.is_empty() && cells.modules.is_empty());
+            let (header, again) = m.with_chunks(&cells);
+            assert_eq!(to_text(&header), was, "{}", m.id);
+            assert_eq!(chunk_files(&again), files, "{}", m.id);
+        } else {
+            let cells = m.cells(&[]);
+            has_lists =
+                !(cells.blocks.is_empty() && cells.strokes.is_empty() && cells.modules.is_empty());
+            assert_eq!(to_text(&m.with_rows(&cells)), was, "{}", m.id);
+        }
+        // format 4 exactly where the lists are (the module kit's test map), older elsewhere
+        assert_eq!(
+            m.format >= WFC_FORMAT,
+            has_lists || !m.wfc.is_empty(),
+            "{}: format {}",
+            m.id,
+            m.format
+        );
+        seen += 1;
+    }
+    assert!(seen >= 3, "{seen} maps");
+}

@@ -15,8 +15,10 @@ pub mod diff;
 pub mod rename;
 pub mod building;
 pub mod model;
+pub mod module;
 pub mod ramp;
 pub mod script;
+pub mod socket;
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -25,6 +27,7 @@ use serde::{Deserialize, Serialize};
 
 pub use building::*;
 pub use model::*;
+pub use module::*;
 pub use ramp::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -88,10 +91,11 @@ record!(Spawns, "spawns");
 record!(World, "worlds");
 record!(Template, "templates");
 record!(Fx, "fx");
+record!(Module, "modules");
 
-pub const COLLECTIONS: [&str; 19] = [
+pub const COLLECTIONS: [&str; 20] = [
     "types", "creatures", "moves", "abilities", "items", "natures", "growth_rates", "egg_groups", "regions", "encounters", "parties",
-    "settings", "terrains", "props", "maps", "spawns", "worlds", "templates", "fx",
+    "settings", "terrains", "props", "maps", "spawns", "worlds", "templates", "fx", "modules",
 ];
 
 #[derive(Clone, Debug)]
@@ -290,8 +294,46 @@ pub struct Content {
     pub templates: Collection<Template>,
     /// abilities' effects: hand-drawn flipbooks on simple meshes
     pub fx: Collection<Fx>,
+    /// the pieces the map's solver lays (WFC)
+    pub modules: Collection<Module>,
     /// what couldn't be read
     pub problems: Vec<String>,
+}
+
+/// The solver's lists a map has, named for a message: "blocks, modules and a wfc header".
+fn solver_lists(blocks: bool, strokes: bool, modules: bool, wfc: bool) -> String {
+    let names: Vec<&str> = [(blocks, "blocks"), (strokes, "strokes"), (modules, "modules"), (wfc, "a wfc header")].into_iter().filter(|(on, _)| *on).map(|(_, n)| n).collect();
+    match names.split_last() {
+        Some((last, [])) => last.to_string(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+        None => String::new(),
+    }
+}
+
+/// What's out of order in a map's (or a chunk's) solver lists, as a save would put them: each
+/// sorted by its key, one record a place.
+fn solver_order(blocks: &[Block], strokes: &[Stroke], modules: &[ModulePut]) -> Vec<String> {
+    let mut out = vec![];
+    if !blocks.is_sorted_by_key(Block::key) {
+        out.push("the blocks aren't in order (row by row, then up): a save puts them in order".to_string());
+    }
+    for pair in blocks.windows(2).filter(|p| p[0].key() == p[1].key()) {
+        out.push(format!("two blocks at {}, {} slab {}: one a place (a save keeps the first)", pair[1].at[0], pair[1].at[1], pair[1].slab));
+    }
+    if !strokes.is_sorted() {
+        out.push("the strokes aren't in order (by style, then points): a save puts them in order".to_string());
+    }
+    for pair in strokes.windows(2).filter(|p| p[0] == p[1]) {
+        out.push(format!("the stroke \"{}\" is there twice (a save keeps one)", pair[1].style));
+    }
+    if !modules.is_sorted_by_key(ModulePut::key) {
+        out.push("the modules aren't in order (by layer, row by row, then up): a save puts them in order".to_string());
+    }
+    for pair in modules.windows(2).filter(|p| p[0].key() == p[1].key()) {
+        let p = &pair[1];
+        out.push(format!("modules: {} node [{}, {}] slab {}: two modules there (a save keeps the first)", p.layer.name(), p.at[0], p.at[1], p.slab));
+    }
+    out
 }
 
 fn parse<T: Record>(path: &str, value: serde_json::Value) -> Result<T, String> {
@@ -340,6 +382,7 @@ impl Content {
             "worlds" => go!(worlds),
             "templates" => go!(templates),
             "fx" => go!(fx),
+            "modules" => go!(modules),
             other => return Err(format!("{path}: no collection named \"{other}\"")),
         }
         Ok(())
@@ -421,6 +464,7 @@ impl Content {
             "worlds" => go!(worlds),
             "templates" => go!(templates),
             "fx" => go!(fx),
+            "modules" => go!(modules),
             _ => false,
         }
     }
@@ -461,6 +505,7 @@ impl Content {
         self.worlds.sort_by_key(|w| w.id.clone());
         self.templates.sort_by_key(|t| t.id.clone());
         self.fx.sort_by_key(|f| f.id.clone());
+        self.modules.sort_by_key(|m| m.id.clone());
     }
 
     /// One space's records as the files they're kept in: "<collection>/<id>.json" (under
@@ -477,7 +522,7 @@ impl Content {
                 $(texts(&self.$field, space, &mut out);)*
             };
         }
-        all!(types, creatures, moves, abilities, items, natures, growth_rates, egg_groups, regions, encounters, parties, settings, terrains, props, maps, spawns, worlds, templates, fx);
+        all!(types, creatures, moves, abilities, items, natures, growth_rates, egg_groups, regions, encounters, parties, settings, terrains, props, maps, spawns, worlds, templates, fx, modules);
         out
     }
 
@@ -516,6 +561,7 @@ impl Content {
         count!(worlds, "worlds");
         count!(templates, "templates");
         count!(fx, "fx");
+        count!(modules, "modules");
         out
     }
 
@@ -629,6 +675,17 @@ impl Content {
         for f in self.fx.iter() {
             for p in f.problems() {
                 need(false, format!("fx/{}: {p}", f.id));
+            }
+        }
+        for m in self.modules.iter() {
+            for p in m.problems(&|id| self.modules.contains(id)) {
+                need(false, format!("modules/{}: {p}", m.id));
+            }
+        }
+        // each layer's modules as one kit: its size, dead variants, plain fallbacks
+        for layer in [ModuleLayer::Volume, ModuleLayer::Stroke, ModuleLayer::Detail] {
+            for p in module::kit_problems(self.modules.iter(), layer) {
+                need(false, p);
             }
         }
         let member = |m: &Member, at: &str, out: &mut Vec<String>| {
@@ -991,6 +1048,80 @@ impl Content {
         out
     }
 
+    /// A map's solver lists on its cells (decoded, in map cells): blocks within the world's
+    /// levels, strokes of two points or more on the map, laid modules that exist, are of their
+    /// layer and are turned and mirrored as they can be, and a `wfc` header for each layer with
+    /// something on it (and none for a layer without).
+    fn check_solved(&self, at: &str, m: &Map, cells: &Cells, world: &Settings) -> Vec<String> {
+        let (w, h) = (m.width as i32, m.height as i32);
+        let (lo, hi) = (world.min_level as i32, world.max_level as i32);
+        let mut out = vec![];
+        for b in &cells.blocks {
+            if (b.slab as i32) < lo || b.slab as i32 + 1 > hi {
+                out.push(format!("{at}: the block at {}, {} slab {}: blocks are within levels {lo} to {hi}", b.at[0], b.at[1], b.slab));
+            }
+        }
+        for s in &cells.strokes {
+            let first = s.points.first().map(|p| format!("{p:?}")).unwrap_or_else(|| "nowhere".into());
+            let name = format!("the stroke \"{}\" from {first}", s.style);
+            if s.style.is_empty() {
+                out.push(format!("{at}: {name}: no style"));
+            }
+            if s.points.len() < 2 {
+                out.push(format!("{at}: {name}: a stroke has two points or more"));
+            }
+            if !(1..=8).contains(&s.width) {
+                out.push(format!("{at}: {name}: width {}: 1 to 8 cells", s.width));
+            }
+            for p in s.points.iter().filter(|p| !(0..=2 * w).contains(&p[0]) || !(0..=2 * h).contains(&p[1])) {
+                out.push(format!("{at}: {name}: the point {p:?} is off the map (half cells: 0 to {}, 0 to {})", 2 * w, 2 * h));
+            }
+        }
+        for p in &cells.modules {
+            let name = format!("modules: {} node [{}, {}] slab {}", p.layer.name(), p.at[0], p.at[1], p.slab);
+            match self.modules.get(&p.module) {
+                None => out.push(format!("{at}: {name}: no such module \"{}\"", p.module)),
+                Some(module) => {
+                    if module.layer != p.layer {
+                        out.push(format!("{at}: {name}: \"{}\" is a {} module", p.module, module.layer.name()));
+                    }
+                    if p.flip && !module.mirror {
+                        out.push(format!("{at}: {name}: flipped, but \"{}\" isn't to be mirrored (its \"mirror\")", p.module));
+                    }
+                }
+            }
+            if p.turn > 3 {
+                out.push(format!("{at}: {name}: turn {}: 0 to 3", p.turn));
+            }
+            if p.layer == ModuleLayer::Volume && ((p.slab as i32) < lo || p.slab as i32 + 2 > hi) {
+                out.push(format!("{at}: {name}: a node's two slabs are within levels {lo} to {hi}"));
+            }
+        }
+        let used = |layer: ModuleLayer| {
+            cells.modules.iter().any(|p| p.layer == layer)
+                || match layer {
+                    ModuleLayer::Volume => !cells.blocks.is_empty(),
+                    ModuleLayer::Stroke => !cells.strokes.is_empty(),
+                    ModuleLayer::Detail => false,
+                }
+        };
+        let layers = [ModuleLayer::Volume, ModuleLayer::Stroke, ModuleLayer::Detail];
+        for (name, wfc) in &m.wfc {
+            match layers.iter().find(|l| l.name() == name) {
+                None => out.push(format!("{at}: wfc \"{name}\": no such layer (volume, stroke, detail)")),
+                Some(&l) if !used(l) => out.push(format!("{at}: wfc {name}: nothing on that layer: remove it")),
+                Some(_) => {}
+            }
+            if wfc.v == 0 {
+                out.push(format!("{at}: wfc {name}: v 0: the solver's version it was laid with, 1 or more"));
+            }
+        }
+        for l in layers.into_iter().filter(|&l| used(l) && !m.wfc.contains_key(l.name())) {
+            out.push(format!("{at}: the {} layer has no wfc header (its seed and the solver's version)", l.name()));
+        }
+        out
+    }
+
     /// A map's jumps on its cells: both ends on one level, neither on water.
     fn check_jumps(&self, at: &str, m: &Map, cells: &Cells) -> Vec<String> {
         let (w, h) = (m.width as i32, m.height as i32);
@@ -1050,8 +1181,33 @@ impl Content {
         if m.chunked() && !m.voids.is_empty() {
             out.push(format!("{at}: chunked, so its voids go in the chunk files: remove them"));
         }
-        if m.format < MAP_FORMAT && m.buildings.iter().any(|b| b.floors.iter().any(|f| !f.railings.is_empty())) {
-            out.push(format!("{at}: a building has its railings laid, so its format is {MAP_FORMAT} (an older editor would drop them)"));
+        if m.format < RAIL_FORMAT && m.buildings.iter().any(|b| b.floors.iter().any(|f| !f.railings.is_empty())) {
+            out.push(format!("{at}: a building has its railings laid, so its format is {RAIL_FORMAT} (an older editor would drop them)"));
+        }
+        // the solver's lists: in the rows' map, or in the chunks (`disk::check_chunks`), the
+        // `wfc` header in the record either way
+        for (name, there) in [("blocks", !m.blocks.is_empty()), ("strokes", !m.strokes.is_empty()), ("modules", !m.modules.is_empty())] {
+            if m.chunked() && there {
+                out.push(format!("{at}: chunked, so its {name} go in the chunk files: remove them"));
+            }
+        }
+        let solved = !m.chunked() && !(m.blocks.is_empty() && m.strokes.is_empty() && m.modules.is_empty());
+        if m.format < WFC_FORMAT && (solved || !m.wfc.is_empty()) {
+            let rows = !m.chunked();
+            let what = solver_lists(rows && !m.blocks.is_empty(), rows && !m.strokes.is_empty(), rows && !m.modules.is_empty(), !m.wfc.is_empty());
+            out.push(format!("{at}: it has {what}, so its format is {WFC_FORMAT} (an older editor would drop them)"));
+        }
+        if !m.chunked() {
+            for b in m.blocks.iter().filter(|b| b.at[0] < 0 || b.at[1] < 0 || b.at[0] >= m.width as i32 || b.at[1] >= m.height as i32) {
+                out.push(format!("{at}: the block at {}, {} is off the map", b.at[0], b.at[1]));
+            }
+            for p in m.modules.iter().filter(|p| p.at[0] < 0 || p.at[1] < 0 || p.at[0] > m.width as i32 || p.at[1] > m.height as i32) {
+                out.push(format!("{at}: modules: {} node [{}, {}] is off the map (nodes 0 to {}, 0 to {})", p.layer.name(), p.at[0], p.at[1], m.width, m.height));
+            }
+            out.extend(solver_order(&m.blocks, &m.strokes, &m.modules).into_iter().map(|p| format!("{at}: {p}")));
+        }
+        if !m.chunked() && (solved || !m.wfc.is_empty()) {
+            out.extend(self.check_solved(&at, m, &m.cells(&[]), world));
         }
         if !m.chunked() && !m.voids.is_empty() {
             if m.format < VOID_FORMAT {
@@ -1461,6 +1617,19 @@ pub mod disk {
                 }
             }
         }
+        for e in content
+            .modules
+            .entries()
+            .iter()
+            .filter(|e| !e.value.mesh.is_empty())
+        {
+            look(
+                e.space,
+                format!("modules/{}", e.value.id),
+                "mesh",
+                &e.value.mesh,
+            );
+        }
         for e in content.maps.entries() {
             let m = &e.value;
             let who = format!("maps/{}", m.id);
@@ -1565,6 +1734,8 @@ pub mod disk {
             let Ok(list) = std::fs::read_dir(&dir) else { continue };
             let (gx, gz) = m.chunk_grid();
             let mut dug = false;
+            // blocks, strokes, modules in some chunk
+            let mut solved = [false; 3];
             for entry in list.flatten() {
                 let name = entry.file_name().to_string_lossy().to_string();
                 if !name.ends_with(".json") {
@@ -1615,12 +1786,39 @@ pub mod disk {
                     out.push(format!("{at}: chunk {name}: the voids aren't in order (row by row, then by floor): a save puts them in order"));
                 }
                 dug |= !c.voids.is_empty();
+                // the solver's lists: each record the square's own, in order
+                let (ox, oz) = (cx * n as i32, cz * n as i32);
+                for b in c.blocks.iter().filter(|b| !(0..n as i32).contains(&b.at[0]) || !(0..n as i32).contains(&b.at[1])) {
+                    out.push(format!("{at}: chunk {name}: the block at {}, {} is outside its square of {n} cells: it's dropped", b.at[0], b.at[1]));
+                }
+                for p in &c.modules {
+                    let (mx, mz) = (ox + p.at[0], oz + p.at[1]);
+                    let own = node_square(mx, m.width, m.chunk) == cx && node_square(mz, m.height, m.chunk) == cz;
+                    if !own || mx > m.width as i32 || mz > m.height as i32 || p.at[0] < 0 || p.at[1] < 0 {
+                        out.push(format!("{at}: chunk {name}: modules: {} node [{}, {}] isn't one of its square's nodes: it's dropped", p.layer.name(), p.at[0], p.at[1]));
+                    }
+                }
+                for s in c.strokes.iter().filter(|s| m.stroke_square(s) != Some((cx, cz))) {
+                    let first = s.points.first().map(|p| format!("{p:?}")).unwrap_or_else(|| "nowhere".into());
+                    out.push(format!("{at}: chunk {name}: the stroke \"{}\" from {first} doesn't start in its square: it's dropped", s.style));
+                }
+                out.extend(solver_order(&c.blocks, &c.strokes, &c.modules).into_iter().map(|p| format!("{at}: chunk {name}: {p}")));
+                solved[0] |= !c.blocks.is_empty();
+                solved[1] |= !c.strokes.is_empty();
+                solved[2] |= !c.modules.is_empty();
             }
             if dug && m.format < VOID_FORMAT {
                 out.push(format!("{at}: it has voids, so its format is {VOID_FORMAT} (an older editor would drop them)"));
             }
+            // (a header with a `wfc` and an older format is said by the record's own check)
+            if solved.contains(&true) && m.format < WFC_FORMAT && m.wfc.is_empty() {
+                out.push(format!("{at}: it has {}, so its format is {WFC_FORMAT} (an older editor would drop them)", solver_lists(solved[0], solved[1], solved[2], false)));
+            }
             if let Ok(chunks) = read_chunks(root, e.space, m) {
                 let cells = m.cells(&chunks);
+                if solved.contains(&true) || !m.wfc.is_empty() {
+                    out.extend(content.check_solved(&at, m, &cells, &world));
+                }
                 out.extend(content.check_voids(&at, m, &cells, &world));
                 out.extend(content.check_ramps(&at, m, &cells, &world));
                 out.extend(content.check_jumps(&at, m, &cells));

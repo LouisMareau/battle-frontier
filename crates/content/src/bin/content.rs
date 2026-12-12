@@ -48,7 +48,7 @@ fn main() {
                     }
                 )*};
             }
-            each!(types, creatures, moves, abilities, items, natures, growth_rates, egg_groups, regions, encounters, parties, settings, terrains, props, maps, spawns, worlds, templates, fx);
+            each!(types, creatures, moves, abilities, items, natures, growth_rates, egg_groups, regions, encounters, parties, settings, terrains, props, maps, spawns, worlds, templates, fx, modules);
             let mut chunks = 0;
             for e in content.maps.entries().iter().filter(|e| e.space == Space::Content && e.value.chunked()) {
                 match disk::read_chunks(&root, Space::Content, &e.value).and_then(|c| disk::save_chunks(&root, Space::Content, &e.value, &c)) {
@@ -110,6 +110,9 @@ fn main() {
             let mut problems = content.validate();
             problems.extend(disk::missing_files(&root, &content));
             problems.extend(disk::check_chunks(&root, &content));
+            if let Some(note) = content::kit_coverage(content.modules.iter(), content::ModuleLayer::Volume) {
+                println!("note: {note}");
+            }
             for note in disk::seam_notes(&root, &content) {
                 println!("note: {note}");
             }

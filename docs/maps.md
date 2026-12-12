@@ -225,7 +225,7 @@ in chunk files each chunk has `"voids": [[4, 7, 3, 5]]` (x and z within the chun
 a dig touches only the chunks it is in. A map with voids is written with `"format": 2`; one
 without has neither, so every map made before digging existed loads and re-saves to the same
 text, and a map whose last void is filled goes back to the old form. A file with a `format`
-above 3 (the newest, see below) is refused ("made by a newer editor") rather than opened with
+above 4 (the newest, see below) is refused ("made by a newer editor") rather than opened with
 parts missing. *An older build of the game reads a dug map without its voids, and its next
 save would drop them: publish dug maps only to builds with the Dig tool.* The content check
 reports a void with its floor not under its ceiling, outside `min_level` to `max_level`, in
@@ -238,7 +238,7 @@ cell of a set-tile floor has its tile in the floor's `tiles` (as a hand-put one 
 "at": [x, z], "turn": 90 }`, one per piece, `at` in half cells from the building's `at`, kept
 sorted. A map is saved in the oldest format that holds it: one with a `railings` list says
 `"format": 3`; one with voids only stays at 2; one with neither has no `format`, so old maps
-re-save to the same text. A file with a `format` above 3 is refused. *A build that has the Dig
+re-save to the same text. A file with a `format` above 4 is refused. *A build that has the Dig
 tool but not the bake refuses a format 3 map; only a build older than the Dig tool reads it
 without its railings, and its next save would drop them.* The content check reports a
 building that is not laid yet (a cell of a set-tile floor with no tile, a railed hole with no
@@ -250,6 +250,29 @@ pieces on its railed holes (edges of a style with no pieces are still drawn plai
 `cargo run -p engine-world --bin bake-maps` (add `--temporary` for the maps in `temporary/`)
 on such maps, for instance old local ones: it lays every map file's buildings and rewrites
 only the files that change.
+
+## Format 4: modules laid
+
+**Saved form.** A map can keep what the editor's solver (wave function collapse) laid on a grid of nodes, a node being the corner where four cells meet (see `docs/modules.md`). It is saved in four parts, each left out when empty, after `floors`, in this order:
+
+- `blocks`, the volume layer's input: `{ "at": [4, 7], "slab": 3 }`, a cell and the slab on it, with an optional `style`. One block to a place, kept in order: row by row (z, then x), then up.
+- `strokes`, the curve input: `{ "style": "path", "points": [[8, 14], [10, 14]], "width": 2, "seed_salt": 0 }`. `points` are in half cells from the map's north-west corner (`width` 1 and `seed_salt` 0 are left out), two or more of them. Kept in order by style, then points.
+- `modules`, what was laid: `{ "layer": "volume", "at": [5, 8], "slab": 0, "module": "wall_outer_corner", "turn": 1 }`. `at` is the node, from `[0, 0]` to the map's width and height; `slab` is the low slab of the node's two. `turn` (0 to 3, quarter turns clockwise), `flip` (mirrored first) and `by_hand` (put by hand, and kept as it is whenever the solver runs again) are left out when they are 0 or false. Kept in order by layer (its name), then row by row, then up.
+- `wfc`, one entry per layer that has something laid: `"wfc": { "volume": { "seed": 1, "v": 1 } }`, the seed it was laid with and `v`, the solver's version then.
+
+The sample is `content/data/maps/module_kit.json`: nine modules laid beside the ones that fit them, with a `wfc` header of seed 1 and `v` 1.
+
+**The game never solves.** It draws what `modules` holds, each module's model at its node, mirrored first and then turned, as it was laid. `v` is only a marker for whoever lays the map again: the game never reads it to decide anything, so a map with a different `v` draws the same. Only the editor lays modules.
+
+**A module that is gone.** If a laid module's id is no longer in `content/data/modules/` (it was renamed or deleted), the content check says `maps/<id>: modules: volume node [5, 8] slab 3: no such module "wall_outer_corner"`, and the game draws plain grey boxes there, one for each of the map's blocks round that node, rather than crashing or leaving a hole. Fix the id, or lay the node again.
+
+**Chunk files.** A chunked map keeps `blocks`, `strokes` and `modules` in the chunk files, in the same record form, as a chunk's voids go in its file; only `wfc` stays in the map's own record. In a chunk, `at` is within the chunk. A node belongs to the chunk of its south-east cell, so on the map's last column or row its `at` equals the chunk's size. A stroke is in the chunk of its first point's cell, and keeps its half-cell coordinates for the whole map, because it can run out of the chunk. Rows and chunks hold the same data, and `content chunk` and `unchunk` carry them across.
+
+**Order, and what a save keeps.** Every list is kept in the order above, so saving a map changes only the records that changed: edit one module's `turn` and one line of the file differs. A map using none of these lists is written exactly as before (a map with railings says `"format": 3`, voids only `"format": 2`, none no `format`). A map with any of them says `"format": 4`. A file with a `format` above 4 is refused ("made by a newer editor"), and the content check reports a map with these lists whose `format` is lower than 4. *A build older than the module bake reads such a map without them, and its next save would drop them: that is why they have a format of their own.*
+
+The content check also reports a block outside the world's levels, a stroke with fewer than two points or off the map, a module turned past 3, or flipped when its module has no `mirror`, a module of another layer, two entries in one place, a list out of order, a layer with something laid and no `wfc` entry (or an entry with nothing laid), and `v` 0.
+
+<!-- checked: 2987a72 | crates/content/src/model.rs, crates/content/src/lib.rs, crates/world/src/laid.rs, content/data/maps/module_kit.json -->
 
 ## Water over the floor
 

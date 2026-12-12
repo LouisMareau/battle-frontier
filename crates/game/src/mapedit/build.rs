@@ -1426,7 +1426,7 @@ mod tests {
         assert!(!b.floors[1].railings.is_empty());
         assert!(b.unbaked(&ed.content).is_empty());
         let (record, _) = ed.map.records();
-        assert_eq!(record.format, content::MAP_FORMAT);
+        assert_eq!(record.format, content::RAIL_FORMAT);
         let text = content::to_text(&record);
         assert!(text.contains("\"format\": 3,") && text.contains("\"railings\": ["), "{text}");
         // (that drawing it lays nothing is the world crate's to show: `building_meshes`)

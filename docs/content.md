@@ -15,7 +15,7 @@ Two spaces with the same layout, `data/<collection>/<id>.json` (one record per f
 
 The collections: `types`, `creatures`, `moves`, `abilities`, `items`, `natures`,
 `growth_rates`, `egg_groups`, `regions`, `encounters`, `parties`, and for the world
-`settings`, `terrains`, `props`, `maps`, `spawns`; their fields are in `crates/content/src/model.rs`.
+`settings`, `terrains`, `props`, `maps`, `spawns`, `worlds`, `templates`, `fx`, `modules`; their fields are in `crates/content/src/model.rs`.
 `content format` rewrites `content/`'s records in the layout the editor saves (short lists
 on one line, one map row or placed prop per line), so every change reads as a small diff. Ids are lowercase slugs and records refer to each other by
 id. A record in `content/` replaces the temporary one with the same id, which is how
