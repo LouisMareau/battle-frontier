@@ -371,6 +371,16 @@ pub fn load_disk_models(root: &std::path::Path, content: &content::Content) -> (
             Err(err) => problems.push(format!("{rel}: {err}")),
         }
     }
+    // the laid modules' models, under `laid::model_key`
+    for e in content.modules.entries().iter().filter(|e| !e.value.mesh.is_empty()) {
+        let rel = e.space.asset(&e.value.mesh);
+        match std::fs::read(root.join(&rel)).map_err(|e| e.to_string()).and_then(|bytes| load_model(&bytes, &rel)) {
+            Ok(m) => {
+                models.insert(crate::laid::model_key(&e.value.id), m);
+            }
+            Err(err) => problems.push(format!("{rel}: {err}")),
+        }
+    }
     (models, problems)
 }
 

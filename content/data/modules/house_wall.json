@@ -1,0 +1,15 @@
+{
+  "id": "house_wall",
+  "layer": "volume",
+  "mesh": "models/house_wall.glb",
+  "weight": 2,
+  "mirror": true,
+  "occupancy": {
+    "low": "0011",
+    "high": "0011"
+  },
+  "tags": {
+    "east": "house",
+    "west": "house"
+  }
+}

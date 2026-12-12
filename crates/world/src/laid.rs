@@ -109,8 +109,19 @@ pub fn boxes(code: u8, centre: Vec3, level_height: f32) -> Mesh {
 
 /// Every module laid on the map, drawn.
 pub fn modules(map: &WorldMap, content: &Content, level_height: f32, models: &Models) -> Scene {
+    modules_region(map, content, level_height, models, crate::mesh::whole(map))
+}
+
+/// The cell a node is drawn with: its south-east one, kept on the map (a chunk file's own).
+pub fn node_cell(map: &WorldMap, at: [i32; 2]) -> (i32, i32) {
+    (at[0].clamp(0, map.width as i32 - 1), at[1].clamp(0, map.height as i32 - 1))
+}
+
+/// The modules laid in a region (`[x0, z0, x1, z1]` of cells, by `node_cell`), drawn.
+pub fn modules_region(map: &WorldMap, content: &Content, level_height: f32, models: &Models, region: [i32; 4]) -> Scene {
     let mut out = Scene::default();
-    for p in &map.modules {
+    let inside = |(x, z): (i32, i32)| x >= region[0] && z >= region[1] && x < region[2] && z < region[3];
+    for p in map.modules.iter().filter(|p| inside(node_cell(map, p.at))) {
         let centre = node_centre(p, level_height);
         match look(map, content, p, models) {
             Look::Model => {
@@ -376,7 +387,7 @@ mod tests {
         );
     }
 
-    /// The sample kit's placeholder meshes (`tools/make_module_meshes.py`) load, and each is a box
+    /// The kit's placeholder meshes (`tools/make_module_meshes.py`) load, and each is a box
     /// per filled block inside its node's cube, as `boxes` would draw it.
     #[test]
     fn the_sample_kits_meshes_load_as_their_blocks() {
@@ -395,7 +406,8 @@ mod tests {
             assert_eq!(got, drawn, "{}: its boxes", m.id);
             seen += 1;
         }
-        assert_eq!(seen, 7, "the kit's meshes");
+        // the sample kit's 7 and the starter house kit's 56 (48 plain, 8 house pieces)
+        assert_eq!(seen, 63, "the kit's meshes");
     }
 
     /// Drawing what's laid lays nothing: no solver, no kit, here or where a map is read.
@@ -411,6 +423,11 @@ mod tests {
         for (file, text) in [
             ("laid.rs", include_str!("laid.rs")),
             ("lib.rs", include_str!("lib.rs")),
+            // the game's play path: drawing the stream, loading models, walking
+            ("stream.rs", include_str!("../../game/src/mapedit/stream.rs")),
+            ("models.rs", include_str!("../../game/src/mapedit/models.rs")),
+            ("walk.rs", include_str!("../../game/src/mapedit/walk.rs")),
+            ("mesh.rs", include_str!("mesh.rs")),
         ] {
             let body = text.split("#[cfg(test)]").next().unwrap();
             for name in &names {

@@ -143,6 +143,10 @@ pub struct Module {
     /// a plain mesh for its occupancy, with no tags: what a kit falls back on
     #[serde(default, skip_serializing_if = "is_false")]
     pub plain: bool,
+    /// one walks up and down it, a level, from the top of its low slab to the top of its two
+    /// high blocks (volume layer; it fills its low slab and two side-by-side high blocks)
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub stairs: bool,
     /// the blocks it fills (volume layer only)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub occupancy: Option<Occupancy>,
@@ -170,6 +174,7 @@ impl Default for Module {
             weight: 1,
             mirror: false,
             plain: false,
+            stairs: false,
             occupancy: None,
             tags: Faces::default(),
             sockets: Faces::default(),
@@ -213,6 +218,14 @@ impl Module {
                 "occupancy on the {layer} layer: only volume modules fill blocks"
             )),
             (_, None) => {}
+        }
+        if self.stairs {
+            let step = self.occupancy.as_ref().is_some_and(|o| {
+                o.low == "1111" && ["1100", "0011", "1010", "0101"].contains(&o.high.as_str())
+            });
+            if !step {
+                out.push("stairs, but not a step: stairs fill their low slab and two side-by-side blocks of the high one (low 1111, high 0011 turned)".to_string());
+            }
         }
         let faces = self.layer.faces();
         let list = faces.join(", ");
@@ -1201,12 +1214,27 @@ mod kit_tests {
     use std::path::Path;
 
     /// The sample kit as committed (`content/data/modules/`), by id.
+    /// The sample kit's nine committed modules (the starter house kit beside them is the world
+    /// crate's to test: `volume::tests`).
     fn sample() -> Vec<Module> {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content/data/modules");
-        let mut out: Vec<Module> = std::fs::read_dir(dir)
-            .unwrap()
-            .flatten()
-            .map(|e| serde_json::from_str(&std::fs::read_to_string(e.path()).unwrap()).unwrap())
+        let ids = [
+            "air",
+            "ground_corner",
+            "ground_flat",
+            "ground_run",
+            "pillar_corner",
+            "pillar_run",
+            "solid",
+            "wall_outer_corner",
+            "wall_run",
+        ];
+        let mut out: Vec<Module> = ids
+            .iter()
+            .map(|id| {
+                let text = std::fs::read_to_string(dir.join(format!("{id}.json"))).unwrap();
+                serde_json::from_str(&text).unwrap()
+            })
             .collect();
         out.sort_by(|a, b| a.id.cmp(&b.id));
         out
@@ -1441,5 +1469,34 @@ mod kit_tests {
                 "modules: layer stroke: c (turn 0, mirror 0) has no mate after it",
             ]
         );
+    }
+}
+
+#[cfg(test)]
+mod stairs_tests {
+    use super::*;
+
+    /// Stairs are a step: the low slab full and two side-by-side high blocks, any way round.
+    #[test]
+    fn stairs_must_be_a_step() {
+        let stairs = |high: &str| Module {
+            id: "stairs".into(),
+            mesh: "models/stairs.glb".into(),
+            stairs: true,
+            occupancy: Some(Occupancy {
+                low: "1111".into(),
+                high: high.into(),
+            }),
+            ..Default::default()
+        };
+        let said = |m: &Module| m.problems(&|_| true).into_iter().filter(|p| p.starts_with("stairs")).count();
+        for high in ["0011", "1100", "0101", "1010"] {
+            assert_eq!(said(&stairs(high)), 0, "{high}");
+        }
+        for high in ["0001", "0110", "1111", "0000"] {
+            assert_eq!(said(&stairs(high)), 1, "{high}");
+        }
+        assert_eq!(said(&Module { occupancy: None, ..stairs("0011") }), 1);
+        assert_eq!(said(&Module { stairs: false, ..stairs("0110") }), 0);
     }
 }

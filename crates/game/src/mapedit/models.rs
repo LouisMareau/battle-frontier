@@ -62,6 +62,36 @@ impl MapEditor {
                 },
             }
         }
+        // the volume layer's module models, under their own keys (`laid::model_key`): what's
+        // laid on the map is drawn with them, plain boxes until they're in
+        for e in content.modules.entries().iter().filter(|e| !e.value.mesh.is_empty()) {
+            let key = world::laid::model_key(&e.value.id);
+            if self.models.contains_key(&key) || self.model_failed.contains(&key) {
+                continue;
+            }
+            let path = e.space.asset(&e.value.mesh);
+            self.files.request(&path);
+            match self.files.get(&path) {
+                Load::Pending => {}
+                Load::Failed(err) => {
+                    self.status = format!("{}'s model: {err}", e.value.id);
+                    self.model_failed.insert(key);
+                }
+                Load::Ready(bytes) => match load_model(&bytes, &path) {
+                    Ok(m) => {
+                        for (k, img) in &m.images {
+                            r.add_texture(&rs.device, &rs.queue, k, &img.rgba, img.width, img.height, true);
+                        }
+                        self.models.insert(key, m);
+                        self.need_buildings = true;
+                    }
+                    Err(err) => {
+                        self.status = format!("{}'s model ({path}): {err}", e.value.id);
+                        self.model_failed.insert(key);
+                    }
+                },
+            }
+        }
         // the parts of rigged models that move with their rig: the renderer keeps them, the
         // frames say the pose; sent again when the prop is made toon or not
         for (id, m) in self.models.iter().filter(|(_, m)| !m.skinned.is_empty()) {

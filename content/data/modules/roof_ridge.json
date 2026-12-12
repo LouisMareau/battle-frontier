@@ -1,0 +1,15 @@
+{
+  "id": "roof_ridge",
+  "layer": "volume",
+  "mesh": "models/roof_ridge.glb",
+  "weight": 3,
+  "mirror": true,
+  "occupancy": {
+    "low": "1111",
+    "high": "0000"
+  },
+  "tags": {
+    "east": "ridge",
+    "west": "ridge"
+  }
+}

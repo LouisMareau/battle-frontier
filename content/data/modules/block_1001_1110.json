@@ -1,0 +1,12 @@
+{
+  "id": "block_1001_1110",
+  "layer": "volume",
+  "mesh": "models/block_1001_1110.glb",
+  "weight": 1,
+  "mirror": true,
+  "plain": true,
+  "occupancy": {
+    "low": "1001",
+    "high": "1110"
+  }
+}

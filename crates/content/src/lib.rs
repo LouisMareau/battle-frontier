@@ -17,6 +17,7 @@ pub mod building;
 pub mod model;
 pub mod module;
 pub mod ramp;
+pub mod recipe;
 pub mod script;
 pub mod socket;
 
@@ -29,6 +30,7 @@ pub use building::*;
 pub use model::*;
 pub use module::*;
 pub use ramp::*;
+pub use recipe::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -92,10 +94,11 @@ record!(World, "worlds");
 record!(Template, "templates");
 record!(Fx, "fx");
 record!(Module, "modules");
+record!(Recipe, "recipes");
 
-pub const COLLECTIONS: [&str; 20] = [
+pub const COLLECTIONS: [&str; 21] = [
     "types", "creatures", "moves", "abilities", "items", "natures", "growth_rates", "egg_groups", "regions", "encounters", "parties",
-    "settings", "terrains", "props", "maps", "spawns", "worlds", "templates", "fx", "modules",
+    "settings", "terrains", "props", "maps", "spawns", "worlds", "templates", "fx", "modules", "recipes",
 ];
 
 #[derive(Clone, Debug)]
@@ -296,6 +299,8 @@ pub struct Content {
     pub fx: Collection<Fx>,
     /// the pieces the map's solver lays (WFC)
     pub modules: Collection<Module>,
+    /// patterns of blocks that force a tag on the modules laid there (volume layer)
+    pub recipes: Collection<Recipe>,
     /// what couldn't be read
     pub problems: Vec<String>,
 }
@@ -383,6 +388,7 @@ impl Content {
             "templates" => go!(templates),
             "fx" => go!(fx),
             "modules" => go!(modules),
+            "recipes" => go!(recipes),
             other => return Err(format!("{path}: no collection named \"{other}\"")),
         }
         Ok(())
@@ -465,6 +471,7 @@ impl Content {
             "templates" => go!(templates),
             "fx" => go!(fx),
             "modules" => go!(modules),
+            "recipes" => go!(recipes),
             _ => false,
         }
     }
@@ -506,6 +513,7 @@ impl Content {
         self.templates.sort_by_key(|t| t.id.clone());
         self.fx.sort_by_key(|f| f.id.clone());
         self.modules.sort_by_key(|m| m.id.clone());
+        self.recipes.sort_by_key(|r| r.id.clone());
     }
 
     /// One space's records as the files they're kept in: "<collection>/<id>.json" (under
@@ -522,7 +530,7 @@ impl Content {
                 $(texts(&self.$field, space, &mut out);)*
             };
         }
-        all!(types, creatures, moves, abilities, items, natures, growth_rates, egg_groups, regions, encounters, parties, settings, terrains, props, maps, spawns, worlds, templates, fx, modules);
+        all!(types, creatures, moves, abilities, items, natures, growth_rates, egg_groups, regions, encounters, parties, settings, terrains, props, maps, spawns, worlds, templates, fx, modules, recipes);
         out
     }
 
@@ -562,6 +570,7 @@ impl Content {
         count!(templates, "templates");
         count!(fx, "fx");
         count!(modules, "modules");
+        count!(recipes, "recipes");
         out
     }
 
@@ -686,6 +695,13 @@ impl Content {
         for layer in [ModuleLayer::Volume, ModuleLayer::Stroke, ModuleLayer::Detail] {
             for p in module::kit_problems(self.modules.iter(), layer) {
                 need(false, p);
+            }
+        }
+        for r in self.recipes.iter() {
+            let own = r.problems();
+            let kit = if own.is_empty() { r.kit_problems(self.modules.iter()) } else { vec![] };
+            for p in own.into_iter().chain(kit) {
+                need(false, format!("recipes/{}: {p}", r.id));
             }
         }
         let member = |m: &Member, at: &str, out: &mut Vec<String>| {
@@ -1059,6 +1075,13 @@ impl Content {
         for b in &cells.blocks {
             if (b.slab as i32) < lo || b.slab as i32 + 1 > hi {
                 out.push(format!("{at}: the block at {}, {} slab {}: blocks are within levels {lo} to {hi}", b.at[0], b.at[1], b.slab));
+            }
+            // a block fills open space: above the cell's top or in one of its voids
+            let top = cells.level.get((b.at[1] * w + b.at[0]) as usize).copied().unwrap_or(ABYSS);
+            let first = cells.voids.partition_point(|v| (v.at[1], v.at[0]) < (b.at[1], b.at[0]));
+            let dug = cells.voids[first..].iter().take_while(|v| v.at == b.at).any(|v| v.from <= b.slab && b.slab < v.to);
+            if top != ABYSS && b.slab < top && !dug {
+                out.push(format!("{at}: the block at {}, {} slab {} is in the ground (the cell's top is {top}): a block fills open space", b.at[0], b.at[1], b.slab));
             }
         }
         for s in &cells.strokes {

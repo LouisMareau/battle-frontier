@@ -1,0 +1,16 @@
+{
+  "id": "stairs",
+  "layer": "volume",
+  "mesh": "models/stairs.glb",
+  "weight": 3,
+  "mirror": true,
+  "stairs": true,
+  "occupancy": {
+    "low": "1111",
+    "high": "0011"
+  },
+  "tags": {
+    "east": "stairs",
+    "west": "stairs"
+  }
+}

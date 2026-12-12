@@ -1,0 +1,256 @@
+// The Blocks tool in the built site's map editor, on a made-up flat map served in the bundle,
+// seen from the south. A house is built: two drags along the ground lay two rows of five blocks
+// (one undo step each), a drag over the first row's tops lays a second course on it (not a
+// stack: the stroke goes by the blocks as they were when it began), a click on the second row's
+// south face puts a step out in front; the pieces round each change are laid at once (the
+// `modules` of the volume layer), none marked unsolved. Saved as format 4 with the blocks, the
+// pieces and the `wfc` header, the file passes the content check. A block taken out with Remove
+// changes only the pieces in its window in the saved file; Remove on the ground is refused,
+// saying why, and makes no undo step; undo puts the block back and the saved file is the house's
+// byte for byte; undo again takes back the step (a click) and then the whole second course (a
+// drag), redo brings both again. The saved house opened again shows the same blocks and pieces
+// and saves the same bytes. With --webgl, the page without WebGPU (WebGL 2).
+// Screenshots to screenshots/blocks-*.png (blocks-webgl-*.png). Exits 1 when something fails.
+//     node tools/blockcheck.mjs [--webgl]
+import { spawnSync } from 'node:child_process';
+import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { Browser } from './cdp.mjs';
+import { serve } from './serve.mjs';
+
+const root = fileURLToPath(new URL('..', import.meta.url));
+const webgl = process.argv.includes('--webgl');
+const shots = join(root, 'screenshots');
+const downloads = join(root, 'build', 'downloads-blocks');
+mkdirSync(shots, { recursive: true });
+rmSync(downloads, { recursive: true, force: true });
+mkdirSync(downloads, { recursive: true });
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+let failed = 0;
+const check = (what, ok, detail = '') => {
+  console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}${detail ? `: ${detail}` : ''}`);
+  if (!ok) failed++;
+};
+
+// the map: 16 x 12 of grass on level 0
+const W = 16;
+const H = 12;
+let map = { id: 'block_test', name: 'Block test', width: W, height: H, legend: { g: 'grass' }, terrain: Array.from({ length: H }, () => 'g'.repeat(W)), levels: Array.from({ length: H }, () => '0'.repeat(W)) };
+let levelHeight = 1;
+const rewrite = (path, body) => {
+  if (path !== 'content/bundle.json') return body;
+  const bundle = JSON.parse(body.toString('utf8'));
+  bundle.files['maps/block_test.json'] = map;
+  const world = bundle.files['settings/world.json'];
+  levelHeight = ((world.character_height ?? 1.5) + (world.level_padding ?? 0.5)) / 2;
+  return Buffer.from(JSON.stringify(bundle));
+};
+
+const server = await serve(0, { rewrite });
+const browser = await Browser.launch({ width: 1400, height: 900, port: 9539, profiles: join(root, 'build', 'chrome'), args: ['--ignore-gpu-blocklist', '--use-angle=d3d11', '--enable-unsafe-webgpu', '--mute-audio'] });
+const url = `http://127.0.0.1:${server.address().port}/index.html?saves=downloads`;
+const data = (key) => browser.evaluate(`document.body.dataset[${JSON.stringify(key)}] ?? ''`);
+const cmd = async (c) => {
+  await browser.evaluate(`(document.body.dataset.cmd = ${JSON.stringify(c)}, true)`);
+  await sleep(250);
+};
+const at = async (name) => (await data(name)).split(',').map(Number);
+const press = async (name, wait = 400) => {
+  const [x, y] = await at(name);
+  if (!(x > 0 && y > 0)) throw new Error(`${name} isn't on screen`);
+  await browser.click(x, y);
+  await sleep(wait);
+};
+// where a point of the world is on the screen
+const screen = async (x, y, z) => {
+  await cmd(`point:${x},${y},${z}`);
+  await sleep(150);
+  return at('point');
+};
+// the pointer over a point of the world (a stroke's button held or not): the face the tool is on
+const hover = async (x, y, z, buttons = 0) => {
+  const p = await screen(x, y, z);
+  await browser.move(...p, buttons);
+  await sleep(300);
+  return { p, hit: await data('blockhit') };
+};
+// over a cell's top, `level` levels up
+const top = (x, z, level, buttons = 0) => hover(x + 0.5, level * levelHeight, z + 0.5, buttons);
+const click = async (aim) => {
+  await browser.click(...aim.p);
+  await sleep(600);
+  return data('status');
+};
+// a stroke: pressed over the first cell's top, dragged over the others, let go
+const stroke = async (cells, level) => {
+  await top(cells[0][0], cells[0][1], level);
+  await browser.press();
+  await sleep(300);
+  for (const [x, z] of cells.slice(1)) await top(x, z, level, 1);
+  await browser.release();
+  await sleep(600);
+};
+const shot = (name) => browser.screenshot(join(shots, `blocks-${webgl ? 'webgl-' : ''}${name}.png`));
+const blocks = async () => new Set((await data('blocks')).split(';').filter(Boolean));
+const same = (a, b) => a.size === b.size && [...a].every((v) => b.has(v));
+const show = (s) => [...s].sort().join(' ');
+const key = async (k, mods) => {
+  await browser.key(k, mods);
+  await sleep(600);
+};
+// saved: the map's file as downloaded (its text and its record)
+const save = async () => {
+  rmSync(join(downloads, 'block_test.json'), { force: true });
+  await press('uiSave');
+  await sleep(1500);
+  const text = readFileSync(join(downloads, 'block_test.json'), 'utf8');
+  return { text, map: JSON.parse(text) };
+};
+const openMap = async () => {
+  await browser.goto(url);
+  await browser.waitFor('document.body.dataset.state === "menu"', { timeout: webgl ? 240000 : 90000, what: 'the menu' });
+  await cmd('map:block_test');
+  await browser.waitFor('document.body.dataset.state === "maps" && document.body.dataset.map === "block_test"', { timeout: 60000, what: 'the test map' });
+  await sleep(1500);
+  if ((await data('layout')).includes('assets=bottom')) await press('uiAssets');
+  await browser.click(700, 889); // the status bar: the canvas gets the keys
+  await key('9');
+};
+
+// the house: rows z 5 and 6 from x 4 to 8, a second course on row 5, a step south of 6, 6
+const row = (z) => [4, 5, 6, 7, 8].map((x) => [x, z]);
+const cellsOf = (cells, s) => cells.map(([x, z]) => `${x},${z},${s}`);
+const house = new Set([...cellsOf(row(5), 0), ...cellsOf(row(6), 0), ...cellsOf(row(5), 1), '6,7,0']);
+const GONE = '6,5,1';
+
+try {
+  await browser.viewport(1400, 900);
+  await browser.downloadsTo(downloads);
+  if (webgl) await browser.send('Page.addScriptToEvaluateOnNewDocument', { source: "Object.defineProperty(Navigator.prototype, 'gpu', { get: () => undefined, configurable: true });" });
+  await openMap();
+  const backend = await data('backend');
+  check(webgl ? 'on WebGL 2' : 'on WebGPU', webgl ? !/webgpu/i.test(backend) : /webgpu/i.test(backend), backend);
+  check('the Blocks tool', (await data('tool')) === 'blocks', await data('tool'));
+  await press('uiBlocksAdd');
+  await cmd('view:6,6,22,0,55');
+  await sleep(600);
+
+  // 1. the house built: two rows dragged on the ground, a course on the first, a step
+  const aim = await top(4, 5, 0);
+  check('over the ground: its top face', aim.hit === '4,5,-1;0,1,0', aim.hit);
+  await stroke(row(5), 0);
+  check('a drag lays a row of five', same(await blocks(), new Set(cellsOf(row(5), 0))), show(await blocks()));
+  check('  the pieces round it laid at once', Number(await data('volume')) > 0, await data('volume'));
+  await sleep(900);
+  const drawn = Number(await data('moduleverts'));
+  check('  and drawn at once', drawn > 0, await data('moduleverts'));
+  await stroke(row(6), 0);
+  const onTop = await top(5, 5, 1);
+  check('over the first row: a block\'s top face', onTop.hit === '5,5,0;0,1,0', onTop.hit);
+  await stroke(row(5), 1);
+  check('a drag over its tops lays a second course, not a stack', same(await blocks(), new Set([...cellsOf(row(5), 0), ...cellsOf(row(6), 0), ...cellsOf(row(5), 1)])), show(await blocks()));
+  const face = await hover(6.5, 0.5 * levelHeight, 7.0);
+  check('over the second row\'s south face', face.hit === '6,6,0;0,0,1', face.hit);
+  let said = await click(face);
+  check('  a click puts a step out in front', same(await blocks(), house), `${show(await blocks())} (${said})`);
+  check('  its pieces laid round it', /^Blocks: 6, 7 level 0 added, \d+ pieces round it laid$/.test(said), said);
+  check('  nothing marked unsolved', (await data('blockunsolved')) === '', await data('blockunsolved'));
+  await sleep(900);
+  check('  the house drawn: more of the pieces than the first row', Number(await data('moduleverts')) > drawn, `${await data('moduleverts')} vertices, ${drawn} after the first row`);
+  const laid = Number(await data('volume'));
+  await browser.move(1300, 450);
+  await cmd('view:6,6,16,25,40');
+  await sleep(1500);
+  await shot('1-house');
+
+  // 2. saved: format 4, the blocks, the pieces, the header; the content check passes it
+  const built = await save();
+  check('saved as format 4', built.map.format === 4, String(built.map.format));
+  const savedBlocks = new Set((built.map.blocks ?? []).map((b) => `${b.at[0]},${b.at[1]},${b.slab}`));
+  check('  with the house\'s blocks', same(savedBlocks, house), show(savedBlocks));
+  const pieces = (m) => (m.modules ?? []).filter((p) => p.layer === 'volume');
+  check('  and its pieces', pieces(built.map).length === laid && laid > 0, `${pieces(built.map).length} saved, ${laid} laid`);
+  check('  the volume header', built.map.wfc?.volume?.seed === 1, JSON.stringify(built.map.wfc));
+  const checkRoot = join(root, 'build', 'blockcheck-root');
+  rmSync(checkRoot, { recursive: true, force: true });
+  cpSync(join(root, 'content'), join(checkRoot, 'content'), { recursive: true });
+  writeFileSync(join(checkRoot, 'content', 'data', 'maps', 'block_test.json'), built.text);
+  const run = spawnSync('cargo', ['run', '-q', '-p', 'engine-content', '--bin', 'content', '--', 'check'], { cwd: root, env: { ...process.env, GAME_ROOT: checkRoot }, encoding: 'utf8' });
+  const told = `${run.stdout ?? ''}${run.stderr ?? ''}`;
+  const problems = told.split('\n').filter((l) => l.startsWith('problem') && l.includes('block_test'));
+  check('  the saved map passes the content check', problems.length === 0 && run.status !== null, problems.join('; ') || `exit ${run.status}`);
+  rmSync(checkRoot, { recursive: true, force: true });
+
+  // 3. a block taken out: only the pieces in its window change in the saved file
+  await press('uiBlocksRemove');
+  await cmd('view:6,6,22,0,55');
+  await sleep(600);
+  const gone = await top(6, 5, 2);
+  check('Remove: over the course\'s top', gone.hit === '6,5,1;0,1,0', gone.hit);
+  said = await click(gone);
+  check('  a click takes it out', !(await blocks()).has(GONE) && (await blocks()).size === house.size - 1, `${show(await blocks())} (${said})`);
+  const removed = await save();
+  // the saved diff, line by line (a record a line; a comma gained or lost isn't a change)
+  const count = new Map();
+  for (const [t, k] of [[built.text, 1], [removed.text, -1]]) {
+    for (const l of t.split('\n').map((l) => l.trim().replace(/,$/, ''))) count.set(l, (count.get(l) ?? 0) + k);
+  }
+  const changed = [...count].filter(([, n]) => n !== 0).map(([l]) => l);
+  // the window: the block's eight nodes (corners 6..7 by 5..6, slabs 0 and 1), 2 cells and a
+  // slab round them
+  const inWindow = (p) => p.at[0] >= 4 && p.at[0] <= 9 && p.at[1] >= 3 && p.at[1] <= 8 && p.slab >= -1 && p.slab <= 2;
+  const stray = changed.filter((l) => {
+    try {
+      const r = JSON.parse(l);
+      return r.layer === 'volume' ? !inWindow(r) : `${r.at?.[0]},${r.at?.[1]},${r.slab}` !== GONE;
+    } catch {
+      return true;
+    }
+  });
+  check('  the saved diff: the block\'s line and pieces in its window, nothing else', changed.some((l) => l.includes('"layer"')) && stray.length === 0, `${changed.length} lines changed; stray: ${stray.join(' | ')}`);
+
+  // 4. Remove on the ground: refused, saying why, no undo step
+  const ground = await top(12, 2, 0);
+  said = await click(ground);
+  check('Remove on the ground is refused, saying why', said === 'Blocks: that\'s the ground, not a block', said);
+
+  // 5. undo: the block back (the refused click made no step), the file the house's byte for byte
+  await key('z', { ctrl: true });
+  check('undo puts the block back', same(await blocks(), house), show(await blocks()));
+  const undone = await save();
+  check('  saved, the house\'s file byte for byte', undone.text === built.text, `${undone.text.length} bytes, ${built.text.length} before`);
+  await key('z', { ctrl: true });
+  check('undo again takes back the step (a click)', !(await blocks()).has('6,7,0') && (await blocks()).size === house.size - 1, show(await blocks()));
+  await key('z', { ctrl: true });
+  check('  and again the whole second course (a drag)', same(await blocks(), new Set([...cellsOf(row(5), 0), ...cellsOf(row(6), 0)])), show(await blocks()));
+  await key('y', { ctrl: true });
+  await key('y', { ctrl: true });
+  check('redo brings both again', same(await blocks(), house), show(await blocks()));
+  await browser.move(1300, 450);
+  await cmd('view:6,6,16,25,40');
+  await sleep(1500);
+  await shot('2-undone');
+
+  // 6. opened again: the same blocks and pieces, the same bytes saved
+  map = built.map;
+  await openMap();
+  check('opened again: the same blocks', same(await blocks(), house), show(await blocks()));
+  check('  the same pieces', Number(await data('volume')) === laid, await data('volume'));
+  check('  and drawn', Number(await data('moduleverts')) > 0, await data('moduleverts'));
+  const again = await save();
+  check('  saved again, the same bytes', again.text === built.text);
+  await browser.move(1300, 450);
+  await cmd('view:6,6,16,25,40');
+  await sleep(1500);
+  await shot('3-reopened');
+  if (browser.errors.length) {
+    failed++;
+    console.log('PAGE ERRORS:\n' + browser.errors.join('\n'));
+  }
+} finally {
+  await browser.close();
+  server.close();
+}
+console.log(failed ? `${failed} failed` : 'all good');
+process.exit(failed ? 1 : 0);

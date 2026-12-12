@@ -79,10 +79,22 @@ fn the_kit_map_lays_every_module_beside_ones_it_fits() {
         }
     }
     assert!(pairs > 200, "{pairs} pairs");
-    // every module of the kit is laid
+    // every module of the sample kit is laid (the starter house kit beside it has its own map,
+    // `block_house`)
     let mut used: Vec<&str> = cells.modules.iter().map(|p| p.module.as_str()).collect();
     used.sort();
     used.dedup();
-    let kit: Vec<&str> = content.modules.iter().map(|m| m.id.as_str()).collect();
-    assert_eq!(used, kit);
+    let sample = [
+        "air",
+        "ground_corner",
+        "ground_flat",
+        "ground_run",
+        "pillar_corner",
+        "pillar_run",
+        "solid",
+        "wall_outer_corner",
+        "wall_run",
+    ];
+    assert_eq!(used, sample);
+    assert!(sample.iter().all(|id| content.modules.get(id).is_some()));
 }

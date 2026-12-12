@@ -87,6 +87,8 @@ pub(super) struct GpuState {
     /// the props layer's vertices, by square (a hook for the checks: it grows when a model
     /// comes late)
     props_vertices: BTreeMap<(i32, i32), usize>,
+    /// the laid modules' vertices, by square (a hook for the checks: what's laid is drawn)
+    module_vertices: BTreeMap<(i32, i32), usize>,
     /// the maps around it when its edges were last built (`Around::version`)
     around: u64,
 }
@@ -661,6 +663,15 @@ impl Feed<'_> {
             own.hash(&mut all);
             self.cuts.get(i).copied().flatten().map(|c| (c.top, c.low)).hash(h);
         }
+        // the laid modules, drawn with the buildings: each in its node's square, with whether
+        // its model is in yet (boxes until then)
+        for p in &self.map.modules {
+            let (x, z) = world::laid::node_cell(self.map, p.at);
+            let h = by.entry(square(x, z)).or_default();
+            let loaded = self.models.contains_key(&world::laid::model_key(&p.module));
+            (p, loaded).hash(h);
+            (p, loaded).hash(&mut all);
+        }
         let changed = std::mem::replace(&mut gpu.lit_buildings, all.finish()) != all.finish();
         // (the buildings gone: forgotten)
         if gpu.building_digests.len() > 2 * self.map.buildings.len() + 16 {
@@ -753,6 +764,10 @@ impl Feed<'_> {
                 if let Some((b, floor)) = self.draft.filter(|(b, _)| square(b.at[0], b.at[1]) == s) {
                     m.append(&building(b, self.content, lh, Some(Cut { top: floor, low: Sides::NONE }), self.models), Mat4::IDENTITY);
                 }
+                // the volume layer's modules as laid: drawn, never solved here
+                let laid = world::laid::modules_region(self.map, self.content, lh, self.models, reg);
+                self.gpu.module_vertices.insert(s, laid.plain.vertices.len() + laid.textured.values().map(|m| m.vertices.len()).sum::<usize>());
+                m.append(&laid, Mat4::IDENTITY);
                 r.set_chunk(device, id, "buildings", s, &models::batches(&m));
             }
         }
@@ -924,6 +939,7 @@ pub(super) fn stream(r: &mut SceneRenderer, rs: &eframe::egui_wgpu::RenderState,
             }
         }
         f.gpu.props_vertices.remove(&s);
+        f.gpu.module_vertices.remove(&s);
     }
     // the squares in reach, nearest first and in full, as many as the frame's budget allows
     let over = || crate::platform::now_ms() - start > BUDGET_MS;
@@ -1053,6 +1069,7 @@ impl MapEditor {
         crate::platform::set_hook("squares", &format!("{held}/{total}"));
         crate::platform::set_hook("far", &self.gpu.built.get(FAR).map(|b| b.len()).unwrap_or(0).to_string());
         crate::platform::set_hook("propsverts", &self.gpu.props_vertices.values().sum::<usize>().to_string());
+        crate::platform::set_hook("moduleverts", &self.gpu.module_vertices.values().sum::<usize>().to_string());
     }
 }
 

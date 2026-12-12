@@ -25,6 +25,7 @@ pub mod sounds;
 pub mod spawn;
 pub mod templates;
 pub mod trees;
+pub mod volume;
 pub mod water;
 pub mod wfc;
 pub mod wfc_bench;
@@ -147,6 +148,9 @@ pub struct WorldMap {
     pub ambience: Vec<Ambience>,
     /// the props that are doors (openings you can walk through), from `know_doors`
     pub door_props: Vec<String>,
+    /// the volume modules one walks up (`Module::stairs`) and the blocks each fills, from
+    /// `know_doors`
+    pub stair_modules: Vec<(String, u8)>,
     /// the characters the record used, so a saved map keeps its legend
     legend: BTreeMap<String, String>,
     /// stored as chunk files this many cells a side (0: as rows in the record)
@@ -184,6 +188,7 @@ impl WorldMap {
             events: vec![],
             ambience: vec![],
             door_props: vec![],
+            stair_modules: vec![],
             legend: BTreeMap::new(),
             chunk: 0,
         }
@@ -224,6 +229,7 @@ impl WorldMap {
             events: m.events.clone(),
             ambience: m.ambience.clone(),
             door_props: vec![],
+            stair_modules: vec![],
             legend: m.legend.clone(),
             chunk: m.chunk,
         };
@@ -285,9 +291,16 @@ impl WorldMap {
         }
     }
 
-    /// Learns which props are doors (for `wall_between`).
+    /// Learns which props are doors (for `wall_between`) and which modules are stairs (for
+    /// `stairs_between`).
     pub fn know_doors(&mut self, content: &Content) {
         self.door_props = content.props.iter().filter(|p| p.category == "door").map(|p| p.id.clone()).collect();
+        self.stair_modules = content
+            .modules
+            .iter()
+            .filter(|m| m.stairs && m.layer == content::ModuleLayer::Volume)
+            .filter_map(|m| Some((m.id.clone(), content::socket::occupancy_code(m)?)))
+            .collect();
     }
 
     /// The index of a terrain in this map, added if it's new.
@@ -660,11 +673,65 @@ impl WorldMap {
     }
 
     /// The floors one can stand on in a cell, lowest first: each void's, then its top (none
-    /// on the Abyss or off the map).
+    /// on the Abyss or off the map). Blocks are ground too: one covers the floor it stands on,
+    /// its top is a floor where nothing fills the slab above, and one overhead roofs a floor.
     pub fn footings(&self, x: i32, z: i32) -> impl Iterator<Item = Footing> + '_ {
         let top = self.ground_at(x, z);
         let voids = if top.is_some() { self.voids_at(x, z) } else { &[] };
-        voids.iter().map(|v| Footing { level: v.from, room: Some(v.to.saturating_sub(v.from)) }).chain(top.map(|level| Footing { level, room: None }))
+        let ground = voids.iter().map(|v| Footing { level: v.from, room: Some(v.to.saturating_sub(v.from)) }).chain(top.map(|level| Footing { level, room: None }));
+        let blocks = self.blocks_in(x, z);
+        if blocks.is_empty() || top.is_none() {
+            return Floors::Ground(ground);
+        }
+        // levels that may be floors: the ground's, and each block's top
+        let mut levels: Vec<Level> = ground.map(|f| f.level).chain(blocks.iter().map(|b| b.slab.saturating_add(1))).collect();
+        levels.sort_unstable();
+        levels.dedup();
+        let filled = |s: Level| self.solid(x, z, s) || self.block_at(x, z, s).is_some();
+        let highest = blocks.iter().map(|b| b.slab).max().unwrap_or(Level::MIN).max(top.unwrap_or(0));
+        let floors = levels
+            .into_iter()
+            .filter(|&l| filled(l.saturating_sub(1)) && !filled(l))
+            .map(|level| Footing { level, room: (level..=highest).find(|&s| filled(s)).map(|s| s - level) })
+            .collect::<Vec<_>>();
+        Floors::Built(floors.into_iter())
+    }
+
+    /// A cell's blocks, lowest first (none off the map).
+    fn blocks_in(&self, x: i32, z: i32) -> &[content::Block] {
+        let lo = self.blocks.partition_point(|b| (b.at[1], b.at[0]) < (z, x));
+        &self.blocks[lo..lo + self.blocks[lo..].partition_point(|b| b.at == [x, z])]
+    }
+
+    /// The volume module laid at node `at`, slab `s`.
+    pub fn laid_at(&self, at: [i32; 2], s: Level) -> Option<&content::ModulePut> {
+        let key = (content::ModuleLayer::Volume.name(), at[1], at[0], s);
+        self.modules.binary_search_by(|p| p.key().cmp(&key)).ok().map(|i| &self.modules[i])
+    }
+
+    /// Do laid stairs carry one from floor `a` of a cell to floor `b` of the next, a level up
+    /// or down? Stairs at either node of the side the two cells share, with their high blocks
+    /// on the higher cell's side and their low slab under the lower floor (`Module::stairs`).
+    pub fn stairs_between(&self, from: (i32, i32), a: Level, to: (i32, i32), b: Level) -> bool {
+        if self.stair_modules.is_empty() || (a as i32 - b as i32).abs() != 1 {
+            return false;
+        }
+        let high = if b > a { to } else { from };
+        let s = a.min(b).saturating_sub(1);
+        // the side's two nodes, and the high blocks (nw 1, ne 2, sw 4, se 8) the higher side has
+        let (nodes, want) = if to.1 != from.1 {
+            let z = from.1.max(to.1);
+            ([[from.0, z], [from.0 + 1, z]], if high.1 == z { 0b1100 } else { 0b0011 })
+        } else {
+            let x = from.0.max(to.0);
+            ([[x, from.1], [x, from.1 + 1]], if high.0 == x { 0b1010 } else { 0b0101 })
+        };
+        nodes.iter().filter_map(|&at| self.laid_at(at, s)).any(|p| {
+            self.stair_modules.iter().any(|(id, code)| {
+                let c = laid::laid_code(*code, p.turn, p.flip);
+                *id == p.module && c & 0xf == 0xf && c >> 4 == want
+            })
+        })
     }
 
     /// A cell's floors as ramps see them (`content::Floors`: its voids' and its top), for
@@ -745,14 +812,11 @@ impl WorldMap {
         Ok(())
     }
 
-    /// Does something stand on a cell's top: flooring, a jump's end, a placed prop or a
-    /// character on its level?
+    /// Does something stand on a cell's top: flooring, a jump's end, a placed prop, a
+    /// character on its level or a block?
     fn stood_on(&self, x: i32, z: i32, content: &Content) -> bool {
         let Some(top) = self.level_at(x, z) else { return false };
-        self.floor_at(x, z).is_some()
-            || self.jump_end(x, z)
-            || self.actors.iter().any(|a| a.at == [x, z] && a.level == top)
-            || self.props.iter().any(|p| p.level == top && self.footprint(p, content).contains(&(x, z)))
+        self.stood_at(x, z, top, content) || self.block_at(x, z, top).is_some()
     }
 
     /// Digs out slab `s` of a cell (the ground between levels `s` and `s + 1`): the top slab
@@ -794,12 +858,71 @@ impl WorldMap {
         Ok(dug)
     }
 
+    /// Where the block at slab `s` of a cell is in `blocks`, or where it would go.
+    fn block_index(&self, x: i32, z: i32, s: Level) -> Result<usize, usize> {
+        self.blocks.binary_search_by_key(&(z, x, s), content::Block::key)
+    }
+
+    /// The volume layer's block at slab `s` of a cell, if there's one.
+    pub fn block_at(&self, x: i32, z: i32, s: Level) -> Option<&content::Block> {
+        self.block_index(x, z, s).ok().map(|i| &self.blocks[i])
+    }
+
+    /// Does something stand on level `level` of a cell: a placed prop or a character, or on
+    /// its top flooring or a jump's end?
+    fn stood_at(&self, x: i32, z: i32, level: Level, content: &Content) -> bool {
+        let top = self.level_at(x, z) == Some(level);
+        (top && (self.floor_at(x, z).is_some() || self.jump_end(x, z)))
+            || self.actors.iter().any(|a| a.at == [x, z] && a.level == level)
+            || self.props.iter().any(|p| p.level == level && self.footprint(p, content).contains(&(x, z)))
+    }
+
+    /// Fills slab `s` of a cell (the space between levels `s` and `s + 1`) with a block of the
+    /// volume layer, kept in `blocks`' order; the inverse of `remove_block`, as `dig` is of
+    /// the ground. A block fills open space only: above the top or in a void, within the
+    /// world's levels, on a cell that could be dug (`diggable`: not water, a ramp, a building
+    /// nor the Abyss), with nothing standing in that slab and no block there yet. Gives the
+    /// block put (the one cell changed); nothing changes when it's refused.
+    pub fn add_block(&mut self, block: content::Block, min_level: Level, max_level: Level, content: &Content) -> Result<content::Block, NoBlock> {
+        let ([x, z], s) = (block.at, block.slab);
+        self.diggable(x, z, content)?;
+        if s < min_level || s as i32 + 1 > max_level as i32 {
+            return Err(NoBlock::Beyond);
+        }
+        if self.solid(x, z, s) {
+            return Err(NoBlock::Ground);
+        }
+        let Err(i) = self.block_index(x, z, s) else { return Err(NoBlock::Taken) };
+        if self.stood_at(x, z, s, content) {
+            return Err(NoBlock::InTheWay);
+        }
+        self.blocks.insert(i, block.clone());
+        Ok(block)
+    }
+
+    /// Takes the block out of slab `s` of a cell: gives it (its style too, to put it back),
+    /// or nothing changes when there's none or something stands on it.
+    pub fn remove_block(&mut self, x: i32, z: i32, s: Level, content: &Content) -> Result<content::Block, NoBlock> {
+        let i = self.block_index(x, z, s).map_err(|_| NoBlock::Empty)?;
+        if self.stood_at(x, z, s + 1, content) {
+            return Err(NoBlock::StoodOn);
+        }
+        Ok(self.blocks.remove(i))
+    }
+
     /// How high floor `floor` of a cell is halfway along its side towards (dx, dz), in levels:
     /// a void's floor is flat, or a ramp dug on it its (smooth) height there, a level down at
     /// its foot; the top is `edge_level`'s. None if the cell has no such floor.
     pub fn edge_level_on(&self, x: i32, z: i32, (dx, dz): (i32, i32), floor: Level) -> Option<f32> {
         let top = self.ground_at(x, z)?;
+        // a block's top is flat
+        if self.block_at(x, z, floor.saturating_sub(1)).is_some() {
+            return Some(floor as f32);
+        }
         if top == floor {
+            if self.block_at(x, z, top).is_some() {
+                return None;
+            }
             return self.edge_level(x, z, (dx, dz));
         }
         if !self.voids_at(x, z).iter().any(|v| v.from == floor) {
@@ -814,7 +937,8 @@ impl WorldMap {
     /// The floor a step from floor `floor` of a cell onto the next lands on, if the player can
     /// take it: one level with it where the two cells meet, with room above both, and on the
     /// next cell's top nothing in the way (`blocked`, a building's wall, as `can_step`); under
-    /// ground nothing is built. On a map with no voids, `can_step` from the cell's top.
+    /// ground nothing is built. Laid stairs (`stairs_between`) carry one a level up or down.
+    /// On a map with no voids and no blocks, `can_step` from the cell's top.
     pub fn step_on(&self, blocked: &[bool], from: (i32, i32), floor: Level, to: (i32, i32)) -> Option<Level> {
         let d = (to.0 - from.0, to.1 - from.1);
         if !self.footings(from.0, from.1).any(|f| f.level == floor && f.walkable()) {
@@ -826,20 +950,22 @@ impl WorldMap {
             .filter(|f| f.walkable())
             .find(|f| {
                 let level_with = self.edge_level_on(to.0, to.1, (-d.0, -d.1), f.level).is_some_and(|e| (a - e).abs() < 0.5);
-                level_with && (f.room.is_some() || (!blocked[b] && !self.wall_between(from, to, floor)))
+                (level_with || self.stairs_between(from, floor, to, f.level)) && (f.room.is_some() || (!blocked[b] && !self.wall_between(from, to, floor)))
             })
             .map(|f| f.level)
     }
 
     /// The dug floors one can walk on but never reach on foot from the ground under the sky,
     /// as (x, z, floor), in the map's order: a sealed cavern, a tunnel with no mouth, one a
-    /// ramp's missing from. Walked from every top not `blocked`, through `step_on` only.
+    /// ramp's missing from, a block roofing a floor no one can get under. Walked from every
+    /// floor under the sky (a top, or a block's) not `blocked`, through `step_on` only.
     pub fn unreached_floors(&self, blocked: &[bool]) -> Vec<(i32, i32, Level)> {
         let mut seen: std::collections::HashSet<(i32, i32, Level)> = std::collections::HashSet::new();
         let mut queue = std::collections::VecDeque::new();
         for z in 0..self.height as i32 {
             for x in 0..self.width as i32 {
-                if let (Some(top), Some(i)) = (self.ground_at(x, z), self.index(x, z)) {
+                let sky = self.footings(x, z).find(|f| f.room.is_none()).map(|f| f.level);
+                if let (Some(top), Some(i)) = (sky, self.index(x, z)) {
                     if !blocked[i] && seen.insert((x, z, top)) {
                         queue.push_back((x, z, top));
                     }
@@ -888,6 +1014,24 @@ impl Footing {
     }
 }
 
+/// A cell's floors (`WorldMap::footings`): the ground's as they are, or worked out with the
+/// cell's blocks.
+enum Floors<A> {
+    Ground(A),
+    Built(std::vec::IntoIter<Footing>),
+}
+
+impl<A: Iterator<Item = Footing>> Iterator for Floors<A> {
+    type Item = Footing;
+
+    fn next(&mut self) -> Option<Footing> {
+        match self {
+            Floors::Ground(a) => a.next(),
+            Floors::Built(b) => b.next(),
+        }
+    }
+}
+
 /// What a dig did (`WorldMap::dig`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Dug {
@@ -928,6 +1072,49 @@ impl NoDig {
             NoDig::AboveTop => "above the ground",
             NoDig::BelowMin => "below the lowest level",
             NoDig::StoodOn => "something stands on it",
+        }
+    }
+}
+
+/// Why adding or removing a block changed nothing (`WorldMap::add_block`, `remove_block`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoBlock {
+    /// the cell can't take one, as it can't be dug (off the map, the Abyss, water, a ramp,
+    /// a building)
+    Cell(NoDig),
+    /// the slab is the cell's ground
+    Ground,
+    /// a block is there already
+    Taken,
+    /// the slab is outside the world's levels
+    Beyond,
+    /// a prop, a character, flooring or a jump's end is in that slab
+    InTheWay,
+    /// no block there to remove
+    Empty,
+    /// something stands on the block
+    StoodOn,
+}
+
+impl From<NoDig> for NoBlock {
+    fn from(why: NoDig) -> NoBlock {
+        NoBlock::Cell(why)
+    }
+}
+
+impl NoBlock {
+    /// Why, in the editor's words.
+    pub fn why(self) -> &'static str {
+        match self {
+            NoBlock::Cell(NoDig::Abyss) => "the Abyss holds nothing",
+            NoBlock::Cell(NoDig::Water) => "no blocks on water",
+            NoBlock::Cell(why) => why.why(),
+            NoBlock::Ground => "that's the ground",
+            NoBlock::Taken => "a block is there already",
+            NoBlock::Beyond => "outside the world's levels",
+            NoBlock::InTheWay => "something is in the way",
+            NoBlock::Empty => "no block there",
+            NoBlock::StoodOn => "something stands on it",
         }
     }
 }
@@ -1332,6 +1519,221 @@ mod tests {
         assert_eq!(m.dig(6, 2, 3, -20, &c), Ok(Dug::Lowered));
         assert_ne!(m.level, before.0);
         assert_eq!(m.voids, before.1);
+    }
+
+    fn block(x: i32, z: i32, slab: Level) -> content::Block {
+        content::Block { at: [x, z], slab, style: String::new() }
+    }
+
+    /// The map's files as text: the record and its chunk files.
+    fn saved(m: &WorldMap) -> (String, Vec<String>) {
+        let (map, chunks) = m.records();
+        (content::to_text(&map), chunks.iter().map(content::to_text).collect())
+    }
+
+    #[test]
+    fn blocks_fill_open_space_and_go_back_out() {
+        let c = dig_content();
+        for chunk in [0, 8] {
+            let mut m = WorldMap::new("t", "Test", 12, 9, "grass");
+            m.chunk = chunk;
+            m.level.fill(2);
+            m.dig(4, 4, 0, -20, &c).unwrap();
+            let was = saved(&m);
+            assert!(!was.0.contains("blocks") && was.1.iter().all(|t| !t.contains("blocks")), "no blocks, no list");
+            // on the top, on a block, in a void; given back as put, kept in order
+            let put = [block(9, 5, 2), block(1, 1, 2), block(1, 1, 3), block(4, 4, 0)];
+            for b in &put {
+                assert_eq!(m.add_block(b.clone(), -20, 9, &c).as_ref(), Ok(b));
+            }
+            let brick = content::Block { style: "brick".into(), ..block(1, 1, 4) };
+            m.add_block(brick.clone(), -20, 9, &c).unwrap();
+            assert_eq!(m.blocks, [block(1, 1, 2), block(1, 1, 3), brick.clone(), block(4, 4, 0), block(9, 5, 2)]);
+            assert_eq!(m.block_at(1, 1, 4), Some(&brick));
+            assert_eq!(m.block_at(1, 1, 5), None);
+            // saved and read back: the same blocks, written the same again
+            let blocked = saved(&m);
+            let (rec, chunks) = m.records();
+            let back = WorldMap::from_chunks(&rec, &chunks);
+            assert_eq!((back.blocks.as_slice(), &back.voids, &back.level), (m.blocks.as_slice(), &m.voids, &m.level));
+            assert_eq!(saved(&back), blocked);
+            assert_eq!(rec.format, content::WFC_FORMAT);
+            // taken back out in another order: the map as it was, to the byte
+            for &(x, z, s) in &[(1, 1, 3), (9, 5, 2), (4, 4, 0), (1, 1, 2)] {
+                assert_eq!(m.remove_block(x, z, s, &c).map(|b| b.key()), Ok((z, x, s)));
+            }
+            assert_eq!(m.remove_block(1, 1, 4, &c), Ok(brick), "its style too");
+            assert_eq!(saved(&m), was, "chunk {chunk}");
+        }
+    }
+
+    #[test]
+    fn what_cant_take_a_block_stays_as_it_is() {
+        let c = dig_content();
+        let mut m = WorldMap::new("t", "Test", 8, 4, "grass");
+        m.level.fill(4);
+        let abyss = m.index(0, 0).unwrap();
+        m.level[abyss] = content::ABYSS;
+        let pond = m.terrain_index("pond");
+        m.terrain[1] = pond;
+        m.ramps.push(Ramp { at: [2, 0], ..Default::default() });
+        m.buildings.push(Building { id: "hut".into(), at: [3, 0], level: 4, cells: vec!["#".into()], floors: vec![content::Floor::default()], ..Default::default() });
+        m.dig(5, 2, 1, -20, &c).unwrap();
+        m.add_block(block(6, 3, 4), -20, 9, &c).unwrap();
+        let before = m.clone();
+        let refused = |m: &mut WorldMap, x: i32, z: i32, s: Level| m.add_block(block(x, z, s), -20, 9, &c);
+        for (x, why) in [(0, NoDig::Abyss), (1, NoDig::Water), (2, NoDig::Ramp), (3, NoDig::Building), (8, NoDig::Off)] {
+            assert_eq!(refused(&mut m, x, 0, 4), Err(NoBlock::Cell(why)), "{x}");
+        }
+        assert_eq!(refused(&mut m, 4, 1, 3), Err(NoBlock::Ground), "the top slab");
+        assert_eq!(refused(&mut m, 5, 2, 0), Err(NoBlock::Ground), "under a void");
+        assert_eq!(refused(&mut m, 6, 3, 4), Err(NoBlock::Taken));
+        assert_eq!((refused(&mut m, 4, 1, 9), refused(&mut m, 4, 1, -21)), (Err(NoBlock::Beyond), Err(NoBlock::Beyond)));
+        // what stands in the slab: flooring and a jump's end on the top, a character on its level
+        m.set_floor(4, 1, Some(("stone", 0, false)), false);
+        m.jumps.push(content::Jump { from: [5, 1], to: [7, 1], one_way: false });
+        m.actors.push(Actor { id: "kid".into(), at: [6, 2], level: 4, ..Default::default() });
+        m.actors.push(Actor { id: "mole".into(), at: [5, 2], level: 1, ..Default::default() });
+        let stood = m.clone();
+        for (x, z, s) in [(4, 1, 4), (5, 1, 4), (7, 1, 4), (6, 2, 4), (5, 2, 1)] {
+            assert_eq!(refused(&mut m, x, z, s), Err(NoBlock::InTheWay), "{x}, {z}");
+        }
+        // over them it's free; a block on the top keeps the ground from being dug away
+        assert!(refused(&mut m, 4, 1, 5).is_ok() && refused(&mut m, 6, 2, 5).is_ok());
+        assert_eq!(m.dig(6, 3, 3, -20, &c), Err(NoDig::StoodOn));
+        // nothing to take out, or something stands on it
+        assert_eq!(m.remove_block(6, 3, 5, &c), Err(NoBlock::Empty));
+        m.actors.push(Actor { id: "cat".into(), at: [6, 3], level: 5, ..Default::default() });
+        assert_eq!(m.remove_block(6, 3, 4, &c), Err(NoBlock::StoodOn));
+        m.actors.pop();
+        m.remove_block(4, 1, 5, &c).unwrap();
+        m.remove_block(6, 2, 5, &c).unwrap();
+        assert_eq!(saved(&m), saved(&stood));
+        // refused: nothing changed
+        assert_eq!((m.blocks.as_slice(), &m.level, &m.voids), (before.blocks.as_slice(), &before.level, &before.voids));
+        assert_eq!(NoBlock::Cell(NoDig::Water).why(), "no blocks on water");
+    }
+
+    #[test]
+    fn blocks_are_floors_and_roofs() {
+        let c = dig_content();
+        let mut m = WorldMap::new("t", "Test", 6, 3, "grass");
+        m.level.fill(2);
+        m.dig(3, 1, 0, -20, &c).unwrap();
+        for b in [block(1, 1, 2), block(1, 1, 3), block(2, 1, 4), block(3, 1, 0)] {
+            m.add_block(b, -20, 9, &c).unwrap();
+        }
+        let at = |x: i32| m.footings(x, 1).collect::<Vec<_>>();
+        // a column of two on the top: its top is the floor, the ground under it is covered
+        assert_eq!(at(1), [Footing { level: 4, room: None }]);
+        // one floating two up: the ground is a floor roofed two levels up, the block's top the sky's
+        assert_eq!(at(2), [Footing { level: 2, room: Some(2) }, Footing { level: 5, room: None }]);
+        // one filling a void: no floor in there any more
+        assert_eq!(at(3), [Footing { level: 2, room: None }]);
+        // a cell without blocks as before
+        assert_eq!(at(0), [Footing { level: 2, room: None }]);
+        // a block's top is flat; a covered top has no edge
+        assert_eq!((m.edge_level_on(1, 1, (1, 0), 4), m.edge_level_on(1, 1, (1, 0), 2)), (Some(4.0), None));
+        // the walk starts from the sky floors: the floor under the floating block is reached
+        // from beside it, and none is left unreached
+        let blocked = vec![false; 18];
+        assert_eq!(m.unreached_floors(&blocked), []);
+        assert_eq!(m.step_on(&blocked, (0, 1), 2, (1, 1)), None, "up two levels");
+        assert_eq!(m.step_on(&blocked, (2, 0), 2, (2, 1)), Some(2), "in under the block");
+    }
+
+    /// A step of blocks: a row one high in front of a row two high. Laid stairs on the side they
+    /// share carry one up and down, as turned; without them, no way up.
+    #[test]
+    fn stairs_carry_one_a_level() {
+        let c = dig_content();
+        let mut m = WorldMap::new("t", "Test", 6, 4, "grass");
+        for x in 1..=3 {
+            for b in [block(x, 1, 0), block(x, 2, 0), block(x, 2, 1)] {
+                m.add_block(b, -20, 9, &c).unwrap();
+            }
+        }
+        let blocked = vec![false; 24];
+        let up = |m: &WorldMap, x: i32| m.step_on(&blocked, (x, 1), 1, (x, 2));
+        assert_eq!((1..=3).map(|x| up(&m, x)).collect::<Vec<_>>(), [None, None, None]);
+        // stairs (high blocks south, as written) at node [2, 2]: the columns either side of it
+        let stairs = (String::from("stairs"), 0x0f | 0b1100 << 4);
+        m.stair_modules = vec![stairs.clone()];
+        let laid = |turn: u8| content::ModulePut { layer: content::ModuleLayer::Volume, at: [2, 2], slab: 0, module: "stairs".into(), turn, flip: false, by_hand: false };
+        m.modules = vec![laid(0)];
+        assert_eq!((1..=3).map(|x| up(&m, x)).collect::<Vec<_>>(), [Some(2), Some(2), None]);
+        assert_eq!(m.step_on(&blocked, (1, 2), 2, (1, 1)), Some(1), "and down");
+        assert!(m.stairs_between((2, 1), 1, (2, 2), 2) && !m.stairs_between((2, 1), 1, (2, 2), 3));
+        // from the ground onto the step: no stairs there
+        assert_eq!(m.step_on(&blocked, (1, 0), 0, (1, 1)), None);
+        // turned to face the other way, or not stairs at all: no way up
+        m.modules = vec![laid(2)];
+        assert_eq!(up(&m, 1), None);
+        m.modules = vec![laid(0)];
+        m.stair_modules = vec![];
+        assert_eq!(up(&m, 1), None);
+        // learnt from the content: a module marked stairs
+        let mut with = c.clone();
+        with.modules.put(content::Module { id: "stairs".into(), stairs: true, occupancy: Some(content::Occupancy { low: "1111".into(), high: "0011".into() }), ..Default::default() }, content::Space::Content);
+        m.know_doors(&with);
+        assert_eq!(m.stair_modules, [stairs]);
+        assert_eq!(up(&m, 1), Some(2));
+    }
+
+    /// Every committed map and the block house: what `unreached_floors` says is exactly the
+    /// roofed floors a walk from every sky floor through `step_on` never reaches; on the house
+    /// each laid stairs module carries one up a level.
+    #[test]
+    fn walkability_agrees_with_unreached_floors() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let content = content::disk::load(&root);
+        let mut seen_house = false;
+        for id in content.maps.iter().map(|m| m.id.clone()).collect::<Vec<_>>() {
+            let m = load_map(&root, &content, &id).unwrap();
+            let blocked = m.blocked(&content);
+            let mut reached = std::collections::BTreeSet::new();
+            let mut queue = vec![];
+            for z in 0..m.height as i32 {
+                for x in 0..m.width as i32 {
+                    if let Some(f) = m.footings(x, z).find(|f| f.room.is_none()) {
+                        if !blocked[m.index(x, z).unwrap()] && reached.insert((x, z, f.level)) {
+                            queue.push((x, z, f.level));
+                        }
+                    }
+                }
+            }
+            while let Some((x, z, f)) = queue.pop() {
+                for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                    if let Some(g) = m.step_on(&blocked, (x, z), f, (x + dx, z + dz)) {
+                        if reached.insert((x + dx, z + dz, g)) {
+                            queue.push((x + dx, z + dz, g));
+                        }
+                    }
+                }
+            }
+            let mut want = vec![];
+            for z in 0..m.height as i32 {
+                for x in 0..m.width as i32 {
+                    want.extend(m.footings(x, z).filter(|f| f.room.is_some() && f.walkable() && !reached.contains(&(x, z, f.level))).map(|f| (x, z, f.level)));
+                }
+            }
+            assert_eq!(m.unreached_floors(&blocked), want, "{id}");
+            if id == "block_house" {
+                seen_house = true;
+                assert!(!m.stair_modules.is_empty());
+                let mut stairs = 0;
+                for p in m.modules.iter().filter(|p| p.module == "stairs") {
+                    let (lo, hi) = (p.slab + 1, p.slab + 2);
+                    let [x, z] = p.at;
+                    let cells = [(x - 1, z - 1), (x, z - 1), (x - 1, z), (x, z)];
+                    let goes = cells.iter().any(|&a| cells.iter().any(|&b| (a.0 - b.0).abs() + (a.1 - b.1).abs() == 1 && m.step_on(&blocked, a, lo, b) == Some(hi)));
+                    assert!(goes, "the stairs at {:?} slab {} carry one up", p.at, p.slab);
+                    stairs += 1;
+                }
+                assert!(stairs > 0);
+            }
+        }
+        assert!(seen_house);
     }
 
     #[test]

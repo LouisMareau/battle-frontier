@@ -110,6 +110,19 @@ it starts, a debug build only with `game --register-links`; `reg delete
 HKCU\Software\Classes\battlefrontier /f` takes it away): Blender opens the same way, on
 the project the desktop game was started in;
 
+## Blocks
+
+**Blocks** (key 9) builds with blocks, a cell and a level at a time, and the editor lays the walls, corners, roofs and stairs round them for you. It has two modes, **Add** and **Remove**.
+
+- **Add:** point at the face of a block or of the ground. A light blue square shows the face and where the block will go; click and the block goes against it. On a top it goes up, on a side it goes out. Drag to lay a run of blocks.
+- **Remove:** click a block to take it out. Drag to take out each block the pointer crosses, at the height it is on. Clicking the ground does nothing.
+- **Red square:** the tool can't work there. Blocks go in open space only: not on water, a ramp, a building or the Abyss, not where a prop, a character, a floor or a jump stands in the way, and not past the map's levels. The status line says which. A refused click changes nothing and makes no undo step.
+- **One click or one drag is one undo step.** Undo puts the blocks and their pieces back exactly. A drag works on the blocks as they were when it began, so a run along a top stays on that top.
+- **What gets laid:** after each change only the pieces in a small area round it are laid again from the kit, and everything farther away stays as it was. The new pieces show at once. The map saves them with the blocks (`docs/maps.md`, **Volume layer: blocks and their pieces**).
+- **When the pieces can't be laid:** the old ones stay, their spots are marked in red, and the panel says how many. **Re-roll** lays the marked spots again with another seed (one undo step). The red marks are never saved. The starter kit can't fail, so this only shows up with a stricter kit (`docs/modules.md`).
+
+<!-- checked: dbc756f | crates/game/src/mapedit/blocks.rs, crates/game/src/mapedit.rs, crates/world/src/volume/window.rs -->
+
 ## Trees, Build and Walk
 
 **Trees** paints tree areas and edits their settings; **Build** draws a building's

@@ -77,10 +77,10 @@ fn wfc(layers: &[&str]) -> std::collections::BTreeMap<String, Wfc> {
 /// The lists as an editor might hold them: out of order.
 fn give_lists(cells: &mut Cells) {
     cells.blocks = vec![
-        block(3, 1, 1),
-        block(2, 1, 1),
-        block(2, 0, 2),
-        block(2, 0, 1),
+        block(1, 1, 1),
+        block(0, 1, 1),
+        block(0, 0, 2),
+        block(0, 0, 1),
     ];
     cells.strokes = vec![
         stroke("river", &[[0, 7], [11, 7]]),
@@ -114,10 +114,10 @@ fn a_row_map_with_the_lists_is_format_4_in_order_and_byte_stable() {
     assert_eq!(
         saved.blocks,
         [
-            block(2, 0, 1),
-            block(2, 0, 2),
-            block(2, 1, 1),
-            block(3, 1, 1)
+            block(0, 0, 1),
+            block(0, 0, 2),
+            block(0, 1, 1),
+            block(1, 1, 1)
         ],
         "row by row, then up"
     );
@@ -141,7 +141,7 @@ fn a_row_map_with_the_lists_is_format_4_in_order_and_byte_stable() {
     let saved_text = to_text(&saved);
     for line in [
         "\"format\": 4,",
-        "    { \"at\": [2, 0], \"slab\": 1 },",
+        "    { \"at\": [0, 0], \"slab\": 1 },",
         // a stroke's points one a line: a point moved is a line changed
         "    {\n      \"style\": \"path\",\n      \"points\": [\n        [1, 1],\n        [5, 1],\n        [5, 7]\n      ]\n    },",
         "    { \"layer\": \"volume\", \"at\": [2, 1], \"slab\": 1, \"module\": \"wall_outer_corner\", \"turn\": 1, \"flip\": true, \"by_hand\": true },",
@@ -192,20 +192,20 @@ fn a_row_map_with_the_lists_is_format_4_in_order_and_byte_stable() {
     let mut twice = again.clone();
     twice.blocks.push(Block {
         style: "brick".into(),
-        ..block(2, 0, 1)
+        ..block(0, 0, 1)
     });
     twice.blocks.insert(
         0,
         Block {
             style: "stone".into(),
-            ..block(2, 0, 1)
+            ..block(0, 0, 1)
         },
     );
     let kept = back.with_rows(&twice);
     assert_eq!(
         kept.blocks
             .iter()
-            .filter(|b| b.at == [2, 0] && b.slab == 1)
+            .filter(|b| b.at == [0, 0] && b.slab == 1)
             .map(|b| b.style.as_str())
             .collect::<Vec<_>>(),
         ["stone"]
@@ -494,7 +494,7 @@ fn bad_lists_and_a_stale_module_are_said() {
         ("the block at 6, 3 is off the map", Box::new(|m| m.blocks.push(block(6, 3, 1)))),
         ("modules: volume node [7, 4] is off the map (nodes 0 to 6, 0 to 4)", Box::new(|m| m.modules.push(laid("wall_run", 7, 4, 1, 0)))),
         ("the blocks aren't in order (row by row, then up)", Box::new(|m| m.blocks.reverse())),
-        ("two blocks at 2, 0 slab 1: one a place (a save keeps the first)", Box::new(|m| m.blocks.insert(0, block(2, 0, 1)))),
+        ("two blocks at 0, 0 slab 1: one a place (a save keeps the first)", Box::new(|m| m.blocks.insert(0, block(0, 0, 1)))),
         ("the modules aren't in order (by layer, row by row, then up)", Box::new(|m| m.modules.reverse())),
         ("the strokes aren't in order (by style, then points)", Box::new(|m| m.strokes.reverse())),
         ("wfc detail: nothing on that layer: remove it", Box::new(|m| _ = m.wfc.insert("detail".into(), Wfc { seed: 1, v: 1 }))),
@@ -505,7 +505,18 @@ fn bad_lists_and_a_stale_module_are_said() {
         ("modules: volume node [3, 1] slab 1: turn 4: 0 to 3", Box::new(|m| m.modules[2].turn = 4)),
         ("modules: volume node [3, 1] slab 1: \"rail\" is a stroke module", Box::new(|m| m.modules[2].module = "rail".into())),
         ("modules: volume node [3, 1] slab 8: a node's two slabs are within levels -20 to 9", Box::new(|m| m.modules[2].slab = 8)),
-        ("the block at 3, 1 slab 9: blocks are within levels -20 to 9", Box::new(|m| m.blocks[3].slab = 9)),
+        ("the block at 1, 1 slab 9: blocks are within levels -20 to 9", Box::new(|m| m.blocks[3].slab = 9)),
+        // the cell 2, 0 is 4 levels up: slab 3 is its ground, slab 4 is open above it
+        ("the block at 2, 0 slab 3 is in the ground (the cell's top is 4): a block fills open space", Box::new(|m| {
+            m.blocks.extend([block(2, 0, 3), block(2, 0, 4)]);
+            m.blocks.sort_by_key(Block::key);
+        })),
+        // a void opens the ground: a block in it is in open space, one under it isn't
+        ("the block at 2, 1 slab 0 is in the ground (the cell's top is 4)", Box::new(|m| {
+            m.voids.push(Void { at: [2, 1], from: 1, to: 3 });
+            m.blocks.extend([block(2, 1, 0), block(2, 1, 1), block(2, 1, 2)]);
+            m.blocks.sort_by_key(Block::key);
+        })),
         ("the stroke \"path\" from [1, 1]: a stroke has two points or more", Box::new(|m| m.strokes[0].points.truncate(1))),
         ("the stroke \"path\" from [1, 1]: width 9: 1 to 8 cells", Box::new(|m| m.strokes[0].width = 9)),
         ("the stroke \"path\" from [1, 1]: the point [5, 9] is off the map (half cells: 0 to 12, 0 to 8)", Box::new(|m| m.strokes[0].points[2] = [5, 9])),

@@ -17,6 +17,7 @@ mod assets;
 mod build;
 mod builds;
 mod claude;
+mod blocks;
 mod dig;
 mod dock;
 mod events;
@@ -122,10 +123,11 @@ enum Tool {
     Zones,
     Events,
     Dig,
+    Blocks,
 }
 
 impl Tool {
-    const ALL: [(Tool, &'static str, &'static str); 8] = [
+    const ALL: [(Tool, &'static str, &'static str); 9] = [
         (Tool::Select, "Select", "Pick a prop to move (drag), turn (Q/E), scale or delete it."),
         (Tool::Ground, "Ground", "Paint terrain; the borders draw themselves. With \"set the level\", painted cells rise or sink to the level you chose."),
         (Tool::Place, "Place", "Put a prop from the database at the chosen level. Shift: off the grid."),
@@ -134,6 +136,7 @@ impl Tool {
         (Tool::Zones, "Zones", "Paint the areas creatures roam, say who lives there by time of day, and drag links from treelines to zones."),
         (Tool::Events, "Events", "Put actors on the map (people, creatures, things with ways of their own) and events on cells, each with a script: dialog, choices, moves, the camera, sounds, flags, warps, battles."),
         (Tool::Dig, "Dig", "Take out the block of ground under the pointer: a top lowers the cell a level, a cliff face or a hollow's wall opens a hollow. Drag: one block from each cell crossed."),
+        (Tool::Blocks, "Blocks", "Build with blocks: Add puts one against the face under the pointer, Remove takes one out; drag for a run. The pieces round them (walls, corners, roofs, stairs) are laid from the kit."),
     ];
 
     fn key(self) -> &'static str {
@@ -146,6 +149,7 @@ impl Tool {
             Tool::Zones => "zones",
             Tool::Events => "events",
             Tool::Dig => "dig",
+            Tool::Blocks => "blocks",
         }
     }
 }
@@ -230,6 +234,8 @@ pub struct MapEditor {
     jump: jumps::JumpTool,
     /// the Dig tool: the block under the pointer and its stroke
     dig: dig::DigTool,
+    /// the Blocks tool: Add or Remove, the face under the pointer, the pieces marked unsolved
+    blocks: blocks::BlockTool,
     /// where new games start, being picked on the map (the map panel's New game)
     start_pick: welcome::StartPick,
     /// signed in with GitHub, and what's published as a pull request (the top bar's Publish)
@@ -840,6 +846,7 @@ impl MapEditor {
             floorer: floors::Floorer::default(),
             jump: jumps::JumpTool::default(),
             dig: dig::DigTool::default(),
+            blocks: blocks::BlockTool::default(),
             start_pick: Default::default(),
             publisher: Default::default(),
             reviewer: Default::default(),
@@ -1217,6 +1224,7 @@ impl MapEditor {
         self.selected = None;
         self.area = None;
         self.dig = Default::default();
+        (self.blocks.hit, self.blocks.unsolved) = (None, vec![]);
         self.width_edit = self.map.width as u16;
         self.height_edit = self.map.height as u16;
         self.worlds.levels.clear();
@@ -1258,6 +1266,7 @@ impl MapEditor {
         self.undo.clear();
         self.redo.clear();
         self.dig = Default::default();
+        (self.blocks.hit, self.blocks.unsolved) = (None, vec![]);
         self.width_edit = self.map.width as u16;
         self.height_edit = self.map.height as u16;
         let flags = std::mem::take(&mut self.story.flags);
@@ -1309,6 +1318,7 @@ impl MapEditor {
     fn keep_selection(&mut self) {
         self.spawner.reset();
         self.floorer.unsolved.clear();
+        self.blocks.unsolved.clear();
         if let Some(d) = &mut self.draft {
             d.unsolved.clear();
         }
@@ -2132,6 +2142,7 @@ impl MapEditor {
         // the Dig tool (the checks): the block under the pointer, the hollows
         crate::platform::set_hook("dighit", &self.dig.hit.map(|(x, z, s)| format!("{x},{z},{s}")).unwrap_or_default());
         crate::platform::set_hook("voids", &self.map.voids.iter().map(|v| format!("{},{},{},{}", v.at[0], v.at[1], v.from, v.to)).collect::<Vec<_>>().join(";"));
+        self.blocks_hooks();
         self.ramp_hooks();
         self.jump_hooks();
         // a pull request chosen to review: the app opens it in an editor of its own; the review
@@ -2455,6 +2466,7 @@ impl MapEditor {
             Tool::Zones => self.zones_panel(ui),
             Tool::Events => self.events_panel(ui),
             Tool::Dig => self.dig_panel(ui),
+            Tool::Blocks => self.blocks_panel(ui),
         }
         ui.add_space(8.0);
     }
@@ -2950,7 +2962,7 @@ impl MapEditor {
             self.save();
             return;
         }
-        for (k, t) in [(egui::Key::Num1, Tool::Select), (egui::Key::Num2, Tool::Ground), (egui::Key::Num3, Tool::Place), (egui::Key::Num4, Tool::Trees), (egui::Key::Num5, Tool::Build), (egui::Key::Num6, Tool::Zones), (egui::Key::Num7, Tool::Events), (egui::Key::Num8, Tool::Dig)] {
+        for (k, t) in [(egui::Key::Num1, Tool::Select), (egui::Key::Num2, Tool::Ground), (egui::Key::Num3, Tool::Place), (egui::Key::Num4, Tool::Trees), (egui::Key::Num5, Tool::Build), (egui::Key::Num6, Tool::Zones), (egui::Key::Num7, Tool::Events), (egui::Key::Num8, Tool::Dig), (egui::Key::Num9, Tool::Blocks)] {
             if pressed(k) {
                 self.tool = t;
             }
@@ -3076,6 +3088,9 @@ impl MapEditor {
         if self.tool != Tool::Dig {
             self.dig.hit = None;
         }
+        if self.tool != Tool::Blocks || !hovered {
+            self.blocks.hit = None;
+        }
         // what's under the pointer
         self.plane_hit = None;
         self.ground_hit = None;
@@ -3127,6 +3142,9 @@ impl MapEditor {
             }
             if self.stroke && self.tool == Tool::Dig {
                 self.dig_stroke_ends();
+            }
+            if self.stroke && self.tool == Tool::Blocks {
+                self.blocks_stroke_ends();
             }
             if self.stroke && self.stroke_ground {
                 self.need_ground = true;
@@ -3235,6 +3253,9 @@ impl MapEditor {
             }
             Tool::Dig => {
                 self.dig_input(origin, dir, response.hovered(), primary_pressed, primary_down);
+            }
+            Tool::Blocks => {
+                self.blocks_input(origin, dir, response.hovered(), primary_pressed, primary_down);
             }
             Tool::Select if self.tpl.capturing => {
                 self.capture_view(primary_pressed && response.hovered(), primary_down, primary_released);
@@ -3425,6 +3446,7 @@ impl MapEditor {
             }
             Tool::Build => self.build_shapes(&mut shapes, &mut overlays),
             Tool::Dig => self.dig_shapes(&mut overlays),
+            Tool::Blocks => self.blocks_shapes(&mut overlays),
             Tool::Select | Tool::Zones | Tool::Events => {}
         }
         self.zones_shapes(&mut shapes);

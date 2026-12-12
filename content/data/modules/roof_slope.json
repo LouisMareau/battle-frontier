@@ -1,0 +1,15 @@
+{
+  "id": "roof_slope",
+  "layer": "volume",
+  "mesh": "models/roof_slope.glb",
+  "weight": 3,
+  "mirror": true,
+  "occupancy": {
+    "low": "0011",
+    "high": "0000"
+  },
+  "tags": {
+    "east": "roof",
+    "west": "roof"
+  }
+}

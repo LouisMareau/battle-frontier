@@ -58,6 +58,7 @@ fn rows(content: &Content, collection: &str) -> Vec<Row> {
         "worlds" => rows_of(&content.worlds),
         "templates" => rows_of(&content.templates),
         "modules" => rows_of(&content.modules),
+        "recipes" => rows_of(&content.recipes),
         _ => vec![],
     }
 }

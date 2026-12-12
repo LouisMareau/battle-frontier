@@ -255,7 +255,7 @@ only the files that change.
 
 **Saved form.** A map can keep what the editor's solver (wave function collapse) laid on a grid of nodes, a node being the corner where four cells meet (see `docs/modules.md`). It is saved in four parts, each left out when empty, after `floors`, in this order:
 
-- `blocks`, the volume layer's input: `{ "at": [4, 7], "slab": 3 }`, a cell and the slab on it, with an optional `style`. One block to a place, kept in order: row by row (z, then x), then up.
+- `blocks`, the volume layer's input: `{ "at": [4, 7], "slab": 3 }`, a cell and the slab on it, with an optional `style`. One block to a place, kept in order: row by row (z, then x), then up. A block fills open space only (above the cell's top or in a void, never its ground); adding one is the inverse of digging a slab, refused where a dig would be (water, a ramp, a building, the Abyss) or where something stands in that slab (more in a later section).
 - `strokes`, the curve input: `{ "style": "path", "points": [[8, 14], [10, 14]], "width": 2, "seed_salt": 0 }`. `points` are in half cells from the map's north-west corner (`width` 1 and `seed_salt` 0 are left out), two or more of them. Kept in order by style, then points.
 - `modules`, what was laid: `{ "layer": "volume", "at": [5, 8], "slab": 0, "module": "wall_outer_corner", "turn": 1 }`. `at` is the node, from `[0, 0]` to the map's width and height; `slab` is the low slab of the node's two. `turn` (0 to 3, quarter turns clockwise), `flip` (mirrored first) and `by_hand` (put by hand, and kept as it is whenever the solver runs again) are left out when they are 0 or false. Kept in order by layer (its name), then row by row, then up.
 - `wfc`, one entry per layer that has something laid: `"wfc": { "volume": { "seed": 1, "v": 1 } }`, the seed it was laid with and `v`, the solver's version then.
@@ -273,6 +273,24 @@ The sample is `content/data/maps/module_kit.json`: nine modules laid beside the 
 The content check also reports a block outside the world's levels, a stroke with fewer than two points or off the map, a module turned past 3, or flipped when its module has no `mirror`, a module of another layer, two entries in one place, a list out of order, a layer with something laid and no `wfc` entry (or an entry with nothing laid), and `v` 0.
 
 <!-- checked: 2987a72 | crates/content/src/model.rs, crates/content/src/lib.rs, crates/world/src/laid.rs, content/data/maps/module_kit.json -->
+
+## Volume layer: blocks and their pieces
+
+**What it is.** The editor's Blocks tool (`docs/editor.md`) saves one thing you chose, the `blocks`, and one thing the solver made from them, the `modules` of layer `volume`. Every corner where blocks meet (a node, see above) holds the eight blocks round it. Its piece must fill exactly those blocks, so the pieces always follow the blocks.
+
+**Adding and removing.** `add_block` puts a block in open space and `remove_block` takes it out and hands back its style, so undo is exact. Add is refused where a dig is (water, a ramp, a building, the Abyss), where the slab is ground, where a block already is, past the map's levels, and where a floor, a jump end, a prop or a character is in the way. Remove is refused on an empty place or under a prop or character. A dig that would leave a block floating is refused. The content check reports a block in the ground ("the block at x, z slab s is in the ground (the cell's top is T): a block fills open space"); a block inside a void is fine.
+
+**Window solving.** An edit lays again only its **window**: the nodes within 2 cells of the changed blocks (and one slab up and down), plus any node that has a block and no piece. The nodes just outside the window keep their pieces and bind its edge. A piece put by hand (`by_hand`) is never moved. If the window can't be laid it grows to 4, 6 and then 8 cells. The solve is seeded from the map's id, the layer, the `wfc` seed, the window's first node and the solver's version, so the same edit on the same map gives the same pieces everywhere. What is laid replaces only the `modules` records inside the window, in order and all at once: a record outside is never touched, and one inside that keeps its module is written back as it was. So the saved diff of a one-block edit shows only records near it.
+
+**The starter kit has no global constraints.** It holds a plain piece for every one of the 55 ways eight blocks can be filled, and a plain piece mates with any neighbour. So with the starter kit a window can't fail: every paint or remove commits. Global constraints (a minimum count of a piece, or a link that must stay connected) are only in code so far (`Rules::globals`); there is no data form for them yet.
+
+**When a window can't be laid (decision D2).** With a kit that has such constraints, a window that fails even at 8 cells lays nothing. The map keeps its old pieces there, the editor marks the nodes unsolved (never saved) and offers Re-roll, and no piece that breaks a rule is ever written. The edit to the blocks itself stays.
+
+**Recipes.** A recipe (`content/data/recipes/<id>.json`, see `docs/modules.md`) is data that narrows the window's nodes before the solve. It is checked by the content check; the game never reads it.
+
+**The game.** It draws the saved pieces and never solves. A block's top is a floor to walk on, a block overhead roofs the floor under it, and a laid `stairs` piece carries you one level up or down. `solid` stays about the terrain only; blocks count as ground for walking. The test map is `content/data/maps/block_house.json`, a two-storey house with a `wfc` header of seed 1.
+
+<!-- checked: dbc756f | crates/world/src/volume.rs, crates/world/src/volume/window.rs, crates/world/src/lib.rs, crates/content/src/lib.rs, crates/content/src/recipe.rs, content/data/maps/block_house.json -->
 
 ## Flooring out of doors
 

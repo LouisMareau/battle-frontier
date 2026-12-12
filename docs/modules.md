@@ -40,6 +40,7 @@ So `"low": "0001"` fills only the south-east block of the low slab. `"high": "00
 | `weight` | how often the solver picks it, 1 to 65535 |
 | `mirror` | `true` if its mirror image may be used too (left out when `false`) |
 | `plain` | `true` for a piece with no tags: the solver's fall-back (left out when `false`) |
+| `stairs` | `true` for a step one walks up and down a level: its low slab full, two side-by-side blocks of the high one (low `1111`, high `0011` turned); the content check refuses any other blocks (left out when `false`) |
 | `occupancy` | `low` and `high`, as above (volume only) |
 | `tags` | words on its faces (volume only; below) |
 | `sockets` | words on every face of a `stroke` or `detail` module (below) |
@@ -126,7 +127,7 @@ A **dead variant** (the `has no mate` line) is checked for the whole kit togethe
 
 ## The sample kit
 
-`content/data/modules/` holds nine modules, all `volume`, with placeholder models of one box per filled block. Together they make 27 variants, and no variant is dead.
+The sample kit is nine of the modules in `content/data/modules/` (the starter house kit below adds the rest), all `volume`, with placeholder models of one box per filled block. Together they make 27 variants, and no variant is dead.
 
 | id | low / high | tags | plain | weight |
 | --- | --- | --- | --- | --- |
@@ -154,6 +155,43 @@ Say you want a plain module: a piece with no tags that any neighbour of the righ
 6. Read the check. If it says `has no mate` for your module, the shape of one of its faces has no partner in the kit: add the module that fits it (the ground under a pillar, for instance). If it says nothing but the coverage note, the kit is closed, and the count has gone up by one.
 
 If your module has tags, it also needs a plain module with the same blocks in the kit (the check says so), so the solver can fall back on it.
+
+## The starter house kit
+
+The game's kit, in `content/data/modules/` beside the sample modules, is meant for blocks that make a house. It has a plain module for each of the 55 ways a node's eight blocks can be filled (`block_<low>_<high>`, for example `block_0011_0000`), so any blocks can be laid. On top are 8 decorated pieces with tags: `house_wall`, `house_window`, `house_corner`, `house_inner_corner`, `roof_slope`, `roof_end`, `roof_ridge` and `stairs` (the last four weigh 3 so they show up). It has no global constraints. Their models are placeholder boxes from `tools/make_module_meshes.py`, grey for plain and brick for decorated, not real models yet. The check's coverage note reads `55 of 70 turn classes (15 lack one), 55 of 55 with mirrors (0 lack one)`: the 15 are mirror images, which mirrored plain modules cover.
+
+### Author a kit
+
+1. **Start with coverage.** Give every class of blocks your buildings use a plain module (`"plain": true`, `"mirror": true`, no tags). The check's coverage note says what is missing. With all 55, any blocks can be laid.
+2. **Decorate.** Copy a plain module's blocks into a new file, give it `tags` on the faces that should only meet the same word (`"west": "house", "east": "house"`), a `weight`, and a mesh. A tagged face mates only a face with the same word or a face with none, so the plain module keeps the kit closed.
+3. **Make the model** (a placeholder by `make_module_meshes.py`, or a `.glb` in the node's cube), then `content -- format` and `content -- check`.
+4. **Read the check** (the table above). `has no mate` means a decorated face has no partner: add one or fix the tag.
+5. **Try it** in the editor: Blocks tool, build something, and see which pieces come out.
+6. A **stairs** piece needs `"stairs": true` with low `1111` and high a turn of `0011`.
+
+### Write a recipe
+
+A recipe says: where the blocks make this pattern, the marked nodes must take a piece carrying this tag. It is a file `content/data/recipes/<id>.json`:
+
+```json
+{
+  "id": "chimney",
+  "layer": "volume",
+  "turns": true,
+  "pattern": [
+    { "at": [0, 0, 0], "occupancy": { "low": "1111", "high": "0000" }, "tag": "chimney" },
+    { "at": [1, 0, 0], "occupancy": { "low": "1111", "high": "0000" } },
+    { "at": [-1, 0, 0], "occupancy": { "low": "1111", "high": "0000" } }
+  ]
+}
+```
+
+- `at` is a node offset from the pattern's origin: east, south, up, at most 4 each way. `occupancy` is the blocks that node must hold. `tag` (a plain name, no sign, no `@k`) forces a node to take a piece with that tag on a face; a node with no tag only has to match. `turns: true` also looks for the pattern turned.
+- A recipe narrows choices before the solve and never breaks a rule: where it would leave a node with no piece, it is passed over there.
+- The check says: `its id must be lowercase letters, digits and _`, `an empty pattern: it matches nothing`, `no node of its pattern has a tag: it forces nothing`, `pattern [x, z, y]: twice`, `more than 4 nodes from its origin`, `a tag on a node holding no block`, and, against the kit, `no volume module fills low 1111, high 0000 with the tag "chimney" on a face: it's never forced`. Only volume recipes are applied so far.
+- The game ships no recipe yet.
+
+<!-- checked: dbc756f | crates/content/src/recipe.rs, crates/world/src/volume/window.rs, content/data/modules/ -->
 
 *The page's steps follow the check's own messages and the sample kit's files. I have not added a new module while writing it: the first one to do so should say here whether a step was missing.*
 

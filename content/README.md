@@ -6,8 +6,8 @@ like code. This is what the public game ships.
 - `data/<collection>/<id>.json`: the records. Collections: `types`, `creatures`, `moves`,
   `abilities`, `items`, `natures`, `growth_rates`, `egg_groups`, `regions`, `encounters`,
   `parties`, and for the world `settings`, `terrains`, `props`, `maps`, `spawns`, `worlds`,
-  `templates`, `fx`, `modules`. Fields: `crates/content/src/model.rs` (the source of truth;
-  `modules` in `crates/content/src/module.rs`).
+  `templates`, `fx`, `modules`, `recipes`. Fields: `crates/content/src/model.rs` (the source
+  of truth; `modules` in `crates/content/src/module.rs`, `recipes` in `crates/content/src/recipe.rs`).
 - `assets/`: the pictures and sounds the records name. Paths in records are relative to
   this folder (`"front": "creatures/emberkit/front.png"` is `content/assets/creatures/emberkit/front.png`).
 - `bundle.json`: generated for the browser (`cargo run -p engine-content --bin content -- bundle content`,
@@ -133,6 +133,13 @@ how many of the 70 ways to fill a node (55 counting mirrors) the plain modules c
 sample kit is the nine modules here, laid out in `maps/module_kit.json`; their placeholder
 meshes (a box per filled block) come from `python tools/make_module_meshes.py`. How to write
 one, and how to add one to the kit: `docs/modules.md`.
+
+`recipes/<id>.json` are patterns of the volume layer: `id`, `layer` (`volume`), `turns` (also
+look for it turned) and `pattern`, a list of nodes, each `at` ([east, south, up] from the
+pattern's origin, 4 at most each way), `occupancy` (as a module's) and, on the nodes to
+force, `tag`: where a map's blocks show the pattern, a tagged node may only take a module with
+that tag on a face (when one fits there). The check names a wrong record, and a tagged node no
+volume module could take (no module fills its blocks with that tag).
 
 `content chunk MAP` converts a map, `unchunk MAP` converts it back. Worlds (`data/worlds/`)
 place maps as pieces on one grid of cells; pieces may touch (a seam, walked across where the

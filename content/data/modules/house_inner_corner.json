@@ -1,0 +1,15 @@
+{
+  "id": "house_inner_corner",
+  "layer": "volume",
+  "mesh": "models/house_inner_corner.glb",
+  "weight": 2,
+  "mirror": true,
+  "occupancy": {
+    "low": "0111",
+    "high": "0111"
+  },
+  "tags": {
+    "north": "house",
+    "west": "house"
+  }
+}

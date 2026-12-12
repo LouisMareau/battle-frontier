@@ -1,0 +1,15 @@
+{
+  "id": "roof_end",
+  "layer": "volume",
+  "mesh": "models/roof_end.glb",
+  "weight": 3,
+  "mirror": true,
+  "occupancy": {
+    "low": "0001",
+    "high": "0000"
+  },
+  "tags": {
+    "east": "roof",
+    "south": "roof"
+  }
+}
