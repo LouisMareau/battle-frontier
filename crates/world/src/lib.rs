@@ -23,6 +23,7 @@ pub mod spawn;
 pub mod templates;
 pub mod trees;
 pub mod water;
+pub mod wfc;
 
 /// How many times the solvers have run (wave function collapse: `floors::lay`,
 /// `railings::collapse`), for the tests that check where they run: a floor laid or a railing
