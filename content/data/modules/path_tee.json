@@ -1,0 +1,12 @@
+{
+  "id": "path_tee",
+  "layer": "stroke",
+  "mesh": "models/path_tee.glb",
+  "weight": 1,
+  "sockets": {
+    "east": "path",
+    "south": "path",
+    "west": "path"
+  },
+  "style": "path"
+}

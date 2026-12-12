@@ -1,0 +1,7 @@
+{
+  "id": "wall_dot",
+  "layer": "stroke",
+  "mesh": "models/wall_dot.glb",
+  "weight": 1,
+  "style": "wall"
+}

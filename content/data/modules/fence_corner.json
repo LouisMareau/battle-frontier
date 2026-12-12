@@ -1,0 +1,12 @@
+{
+  "id": "fence_corner",
+  "layer": "stroke",
+  "mesh": "models/fence_corner.glb",
+  "weight": 1,
+  "sockets": {
+    "east": "fence",
+    "south": "fence"
+  },
+  "style": "fence",
+  "post": true
+}

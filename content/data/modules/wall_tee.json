@@ -1,0 +1,12 @@
+{
+  "id": "wall_tee",
+  "layer": "stroke",
+  "mesh": "models/wall_tee.glb",
+  "weight": 1,
+  "sockets": {
+    "east": "wall",
+    "south": "wall",
+    "west": "wall"
+  },
+  "style": "wall"
+}

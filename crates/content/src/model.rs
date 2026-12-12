@@ -840,11 +840,81 @@ pub struct Settings {
     /// the Bag's pockets and their room
     #[serde(skip_serializing_if = "is_default")]
     pub bag: BagSettings,
+    /// the styles a stroke can be drawn in (`Stroke::style`), by name
+    #[serde(skip_serializing_if = "is_default")]
+    pub strokes: StrokeStyles,
 }
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { id: "world".into(), character_height: 1.5, level_padding: 0.5, max_level: 9, min_level: -20, toon: Toon::default(), start: Start::default(), wind: Wind::default(), light: Radiance::default(), lifeforce: 100, lifeforce_ko_cap: 20, bag: BagSettings::default() }
+        Settings { id: "world".into(), character_height: 1.5, level_padding: 0.5, max_level: 9, min_level: -20, toon: Toon::default(), start: Start::default(), wind: Wind::default(), light: Radiance::default(), lifeforce: 100, lifeforce_ko_cap: 20, bag: BagSettings::default(), strokes: StrokeStyles::default() }
+    }
+}
+
+/// The stroke styles (`Settings::strokes`), by name: a new style is a new name. Unsaid, the
+/// four to start with: a dirt path, a river, a wall and a fence.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct StrokeStyles(pub BTreeMap<String, StrokeStyle>);
+
+impl Default for StrokeStyles {
+    fn default() -> StrokeStyles {
+        let style = |kind: &str, terrain: &str, width: [u8; 2], max_run: u8| StrokeStyle { kind: kind.into(), terrain: terrain.into(), width, max_run };
+        StrokeStyles(BTreeMap::from([
+            ("path".into(), style("path", "dirt", [1, 4], 0)),
+            ("river".into(), style("river", "water", [1, 6], 0)),
+            ("wall".into(), style("wall", "", [1, 1], 0)),
+            ("fence".into(), style("fence", "", [1, 1], 3)),
+        ]))
+    }
+}
+
+/// What a stroke style is: its `kind` says what it does to the ground ("path": paints its cells
+/// `terrain`; "river": lowers them and floods them with `terrain`, a water; "wall", "fence":
+/// nothing, only modules down the chain), `width` the cells wide it can be (least, most), and
+/// `max_run` (a fence) the most cells between two posts (0: no rule).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StrokeStyle {
+    pub kind: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub terrain: String,
+    pub width: [u8; 2],
+    #[serde(skip_serializing_if = "is_default")]
+    pub max_run: u8,
+}
+
+impl Default for StrokeStyle {
+    fn default() -> StrokeStyle {
+        StrokeStyle { kind: "path".into(), terrain: String::new(), width: [1, 1], max_run: 0 }
+    }
+}
+
+impl StrokeStyle {
+    /// The kinds a style can be.
+    pub const KINDS: [&'static str; 4] = ["path", "river", "wall", "fence"];
+
+    /// Whether its strokes change the ground (a path's terrain, a river's bed and water).
+    pub fn grounds(&self) -> bool {
+        matches!(self.kind.as_str(), "path" | "river")
+    }
+
+    /// What's wrong with it, the terrains aside (they are checked where a stroke uses it).
+    pub fn problems(&self) -> Vec<String> {
+        let mut out = vec![];
+        if !Self::KINDS.contains(&self.kind.as_str()) {
+            out.push(format!("kind \"{}\": one of {}", self.kind, Self::KINDS.join(", ")));
+        }
+        if self.width[0] < 1 || self.width[0] > self.width[1] || self.width[1] > 8 {
+            out.push(format!("width {} to {}: 1 to 8 cells, the least first", self.width[0], self.width[1]));
+        }
+        if self.grounds() == self.terrain.is_empty() {
+            out.push(match self.grounds() {
+                true => format!("a {} needs a terrain", self.kind),
+                false => format!("a {} changes no ground, so no terrain", self.kind),
+            });
+        }
+        out
     }
 }
 
@@ -2083,6 +2153,10 @@ pub struct Map {
     /// never solves; by layer, row by row then up; chunked maps keep theirs in the chunks
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub modules: Vec<ModulePut>,
+    /// the ground the strokes changed, as it was before any of them (see `Under`), row by row;
+    /// chunked maps keep theirs in the chunks
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub under: Vec<Under>,
     /// each layer's solve (by layer name): its seed, and the solver's version it was laid with
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub wfc: BTreeMap<String, Wfc>,
@@ -2197,9 +2271,9 @@ impl Default for Ambience {
 
 /// The latest form of a map's file this build reads and writes: 2 added `voids`, 3 the
 /// buildings' laid railings (`Floor::railings`), 4 the solver's lists (`blocks`, `strokes`,
-/// `modules`, `wfc`). A map is saved in the oldest form that holds it: without any, as
-/// before, with no `format`.
-pub const MAP_FORMAT: u8 = WFC_FORMAT;
+/// `modules`, `wfc`), 5 the ground under the strokes (`under`). A map is saved in the oldest
+/// form that holds it: without any, as before, with no `format`.
+pub const MAP_FORMAT: u8 = CURVE_FORMAT;
 
 /// The form that added `voids`.
 pub const VOID_FORMAT: u8 = 2;
@@ -2210,6 +2284,10 @@ pub const RAIL_FORMAT: u8 = 3;
 /// The form that added `blocks`, `strokes`, `modules` and `wfc`: a build that reads 3 would
 /// open such a map and drop them on its next save.
 pub const WFC_FORMAT: u8 = 4;
+
+/// The form that added `under` (the ground under paths and rivers): a build that reads 4
+/// would drop it on its next save, and deleting a stroke could no longer give the ground back.
+pub const CURVE_FORMAT: u8 = 5;
 
 /// Chunk files: how many cells a side.
 pub const CHUNK: u16 = 64;
@@ -2253,6 +2331,10 @@ pub struct Chunk {
     /// the square: on the map's last column or row that's the square's size
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub modules: Vec<ModulePut>,
+    /// the ground under the strokes on the square's cells (see `Under`), `at` within the
+    /// square; row by row
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub under: Vec<Under>,
 }
 
 impl Chunk {
@@ -2277,6 +2359,7 @@ impl Chunk {
             && self.blocks.is_empty()
             && self.strokes.is_empty()
             && self.modules.is_empty()
+            && self.under.is_empty()
     }
 }
 
@@ -2295,14 +2378,18 @@ pub struct Cells {
     pub blocks: Vec<Block>,
     pub strokes: Vec<Stroke>,
     pub modules: Vec<ModulePut>,
+    /// the ground under the strokes, in map cells, sorted by `Under::key`
+    pub under: Vec<Under>,
 }
 
 impl Cells {
     /// The form of the file these cells need: none (as ever) without voids or the solver's
-    /// lists, `VOID_FORMAT` with voids, `WFC_FORMAT` with any of the lists (the map's own may
-    /// need a later one: `Map::format_for`).
+    /// lists, `VOID_FORMAT` with voids, `WFC_FORMAT` with any of the lists, `CURVE_FORMAT`
+    /// with ground under strokes (the map's own may need a later one: `Map::format_for`).
     pub fn format(&self) -> u8 {
-        if !(self.blocks.is_empty() && self.strokes.is_empty() && self.modules.is_empty()) {
+        if !self.under.is_empty() || self.strokes.iter().any(|s| !s.anchors.is_empty()) {
+            CURVE_FORMAT
+        } else if !(self.blocks.is_empty() && self.strokes.is_empty() && self.modules.is_empty()) {
             WFC_FORMAT
         } else if self.voids.is_empty() {
             0
@@ -2324,6 +2411,14 @@ impl Cells {
         modules.sort_by_key(ModulePut::key);
         modules.dedup_by_key(|m| m.key());
         (blocks, strokes, modules)
+    }
+
+    /// The ground under the strokes as a save keeps it: row by row, the first of two at a cell.
+    pub fn sorted_under(&self) -> Vec<Under> {
+        let mut under = self.under.clone();
+        under.sort_by_key(Under::key);
+        under.dedup_by_key(|u| u.key());
+        under
     }
 }
 
@@ -2395,9 +2490,16 @@ impl Map {
                     }
                 }
                 out.strokes.extend(c.strokes.iter().filter(|s| self.stroke_square(s) == Some((c.chunk[0], c.chunk[1]))).cloned());
+                for u in &c.under {
+                    let (mx, mz) = (at.0 as i32 + u.at[0], at.1 as i32 + u.at[1]);
+                    if (0..n as i32).contains(&u.at[0]) && (0..n as i32).contains(&u.at[1]) && on_map(mx, mz) {
+                        out.under.push(Under { at: [mx, mz], ..u.clone() });
+                    }
+                }
             }
         } else {
             out.voids = self.voids.iter().filter(|v| on_map(v.at[0], v.at[1])).copied().collect();
+            out.under = self.under.iter().filter(|u| on_map(u.at[0], u.at[1])).cloned().collect();
             out.blocks = self.blocks.iter().filter(|b| on_map(b.at[0], b.at[1])).cloned().collect();
             out.modules = self.modules.iter().filter(|m| on_lattice(m.at[0], m.at[1])).cloned().collect();
             out.strokes = self.strokes.clone();
@@ -2436,6 +2538,7 @@ impl Map {
         }
         out.voids.sort_by_key(Void::key);
         (out.blocks, out.strokes, out.modules) = out.sorted_lists();
+        out.under = out.sorted_under();
         out
     }
 
@@ -2448,13 +2551,13 @@ impl Map {
         Some((keep(x, self.width), keep(z, self.height)))
     }
 
-    /// The form of the file this map needs with `cells`: `WFC_FORMAT` with any of the solver's
-    /// lists or a `wfc` header, else `RAIL_FORMAT` once a building has its railings laid, else
-    /// the cells' own.
+    /// The form of the file this map needs with `cells`: `CURVE_FORMAT` with ground under
+    /// strokes, `WFC_FORMAT` with any of the solver's lists or a `wfc` header, else
+    /// `RAIL_FORMAT` once a building has its railings laid, else the cells' own.
     pub fn format_for(&self, cells: &Cells) -> u8 {
         let railed = self.buildings.iter().any(|b| b.floors.iter().any(|f| !f.railings.is_empty()));
-        if cells.format() == WFC_FORMAT || !self.wfc.is_empty() {
-            WFC_FORMAT
+        if cells.format() >= WFC_FORMAT || !self.wfc.is_empty() {
+            cells.format().max(WFC_FORMAT)
         } else if railed {
             RAIL_FORMAT
         } else {
@@ -2515,6 +2618,7 @@ impl Map {
             blocks,
             strokes,
             modules,
+            under: cells.sorted_under(),
             terrain: rows(&|i| chars.get(&cells.terrain[i]).copied().unwrap_or('?')),
             levels: rows(&|i| level_char(cells.level[i])),
             areas: if cells.area.iter().any(|&a| a > 0) { rows(&|i| if cells.area[i] == 0 { '.' } else { marks.get(cells.area[i] as usize - 1).copied().unwrap_or('?') }) } else { vec![] },
@@ -2539,6 +2643,7 @@ impl Map {
             blocks: vec![],
             strokes: vec![],
             modules: vec![],
+            under: vec![],
             areas: vec![],
             zone_cells: vec![],
             ..self.clone()
@@ -2546,6 +2651,7 @@ impl Map {
         let mut voids = cells.voids.clone();
         voids.sort_by_key(Void::key);
         let (blocks, strokes, modules) = cells.sorted_lists();
+        let under = cells.sorted_under();
         let (w, h) = (self.width as usize, self.height as usize);
         let n = size as usize;
         let (gx, gz) = header.chunk_grid();
@@ -2580,6 +2686,11 @@ impl Map {
                         .iter()
                         .filter(|m| node_square(m.at[0], self.width, size) == cx as i32 && node_square(m.at[1], self.height, size) == cz as i32)
                         .map(|m| ModulePut { at: [m.at[0] - x0 as i32, m.at[1] - z0 as i32], ..m.clone() })
+                        .collect(),
+                    under: under
+                        .iter()
+                        .filter(|u| (x0 as i32..x1 as i32).contains(&u.at[0]) && (z0 as i32..z1 as i32).contains(&u.at[1]))
+                        .map(|u| Under { at: [u.at[0] - x0 as i32, u.at[1] - z0 as i32], ..u.clone() })
                         .collect(),
                 };
                 if !c.is_blank() {
@@ -3009,6 +3120,28 @@ impl Block {
     }
 }
 
+/// What lay on a cell before any stroke changed its ground (`Map::under`): its terrain (an id,
+/// as chunk files number their own), its top and its voids (`[from, to]`, lowest first).
+/// Written once, when a path or river first covers the cell, and dropped when none covers it
+/// any more and the ground is put back: a cell's ground under strokes is always worked out
+/// again from this and the strokes on it (`world::stroke_ground`), so deleting one gives it back.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Under {
+    pub at: [i32; 2],
+    pub terrain: String,
+    pub level: Level,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub voids: Vec<[Level; 2]>,
+}
+
+impl Under {
+    /// The order it's kept in: row by row; one a cell.
+    pub fn key(&self) -> (i32, i32) {
+        (self.at[1], self.at[0])
+    }
+}
+
 fn is_one_cell(v: &u8) -> bool {
     *v == 1
 }
@@ -3027,11 +3160,15 @@ pub struct Stroke {
     pub width: u8,
     #[serde(skip_serializing_if = "is_default")]
     pub seed_salt: u32,
+    /// what a path joins (`PathAnchor::parse`): its cells must be one piece from each to the
+    /// others, or the stroke says where the gap is
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub anchors: Vec<String>,
 }
 
 impl Default for Stroke {
     fn default() -> Stroke {
-        Stroke { style: String::new(), points: vec![], width: 1, seed_salt: 0 }
+        Stroke { style: String::new(), points: vec![], width: 1, seed_salt: 0, anchors: vec![] }
     }
 }
 
@@ -3039,6 +3176,41 @@ impl Stroke {
     /// The cell its first point is in (a point on an edge or corner: the cell south-east of it).
     pub fn cell(&self) -> Option<[i32; 2]> {
         self.points.first().map(|p| [p[0].div_euclid(2), p[1].div_euclid(2)])
+    }
+}
+
+/// A named place a path joins (`Stroke::anchors`): `cell:<x>,<z>`, `actor:<id>` (the map's
+/// actor's cell) or `start` (where new games begin, on its map).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PathAnchor {
+    Cell([i32; 2]),
+    Actor(String),
+    Start,
+}
+
+impl PathAnchor {
+    /// The words an anchor is written in.
+    pub const GRAMMAR: &'static str = "cell:<x>,<z>, actor:<id> or start";
+
+    pub fn parse(text: &str) -> Option<PathAnchor> {
+        if text == "start" {
+            return Some(PathAnchor::Start);
+        }
+        if let Some(id) = text.strip_prefix("actor:").filter(|id| !id.is_empty()) {
+            return Some(PathAnchor::Actor(id.into()));
+        }
+        let (x, z) = text.strip_prefix("cell:")?.split_once(',')?;
+        Some(PathAnchor::Cell([x.trim().parse().ok()?, z.trim().parse().ok()?]))
+    }
+
+    /// Its cell on the map `map` (with `actors`), `start` being the world's; none where it
+    /// isn't on that map.
+    pub fn cell(&self, map: &str, actors: &[Actor], start: &Start) -> Option<[i32; 2]> {
+        match self {
+            PathAnchor::Cell(c) => Some(*c),
+            PathAnchor::Actor(id) => actors.iter().find(|a| &a.id == id).map(|a| a.at),
+            PathAnchor::Start => (start.map == map).then_some(start.at),
+        }
     }
 }
 

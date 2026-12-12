@@ -1,0 +1,11 @@
+{
+  "id": "path_line",
+  "layer": "stroke",
+  "mesh": "models/path_line.glb",
+  "weight": 1,
+  "sockets": {
+    "east": "path",
+    "west": "path"
+  },
+  "style": "path"
+}

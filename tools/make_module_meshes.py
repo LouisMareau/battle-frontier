@@ -1,8 +1,11 @@
-"""Placeholder meshes for the modules (content/data/modules/*.json): one box for each block a
-module fills, in its node's cube (one cell wide, one level high, its middle the origin; x
-east, y up, z south, as the game lays it). Plain modules come out stone grey, tagged ones a
-warmer brick, so a test map shows which is which. Writes the .glb its `mesh` names under
-content/assets/; a module with no mesh (nothing or everything filled) is skipped.
+"""Placeholder meshes for the modules (content/data/modules/*.json): for a volume module one box
+for each block it fills, in its node's cube (one cell wide, one level high, its middle the
+origin; x east, y up, z south, as the game lays it). Plain modules come out stone grey, tagged
+ones a warmer brick, so a test map shows which is which. A stroke module is drawn on its cell's
+ground (the cell's middle at the ground the origin): a middle piece and an arm to each side it
+has a socket on, by its style (a flat dirt path, a stone wall, a wooden fence with two rails and
+a post where it has `post`). Writes the .glb its `mesh` names under content/assets/; a module
+with no mesh (nothing or everything filled) is skipped.
 
     python tools/make_module_meshes.py
 """
@@ -53,6 +56,54 @@ def boxes(occupancy, height):
     return pos, nor, idx
 
 
+def cuboids(boxes_lo_hi):
+    """Positions, normals and indices of boxes given as (low corner, high corner)."""
+    pos, nor, idx = [], [], []
+    for lo, hi in boxes_lo_hi:
+        for normal, corners in FACES:
+            base = len(pos)
+            for cx, cy, cz in corners:
+                pos.append(tuple(lo[i] + (hi[i] - lo[i]) * c for i, c in enumerate((cx, cy, cz))))
+                nor.append(normal)
+            idx += [base, base + 1, base + 2, base, base + 2, base + 3]
+    return pos, nor, idx
+
+
+# a stroke style's look: (half the width of its middle and arms, its height, its colour)
+STROKE_LOOKS = {
+    "path": (0.3, 0.04, [0.55, 0.42, 0.28, 1.0]),
+    "wall": (0.15, 1.5, PLAIN),
+    "fence": (0.03, 0.0, [0.5, 0.33, 0.2, 1.0]),
+}
+# where each side's arm goes: (axis, sign)
+ARMS = {"north": (2, -1), "east": (0, 1), "south": (2, 1), "west": (0, -1)}
+
+
+def stroke_boxes(m, height):
+    """A stroke module's boxes: its middle and an arm to each open side (a fence's two rails),
+    and a fence's post."""
+    half, tall, _ = STROKE_LOOKS.get(m.get("style"), STROKE_LOOKS["path"])
+    sides = list(m.get("sockets", {}))
+    out = []
+    if m.get("style") == "fence":
+        ys = [(0.35 * height, 0.42 * height), (0.65 * height, 0.72 * height)]
+    else:
+        ys = [(0.0, tall * height)]
+        out.append(((-half, ys[0][0], -half), (half, ys[0][1], half)))
+    for side in sides:
+        axis, sign = ARMS[side]
+        for y0, y1 in ys:
+            lo, hi = [-half, y0, -half], [half, y1, half]
+            if sign > 0:
+                lo[axis], hi[axis] = -half, 0.5
+            else:
+                lo[axis], hi[axis] = -0.5, half
+            out.append((tuple(lo), tuple(hi)))
+    if m.get("post") or (m.get("style") == "fence" and not sides):
+        out.append(((-0.08, 0.0, -0.08), (0.08, 0.9 * height, 0.08)))
+    return out
+
+
 def glb(pos, nor, idx, color):
     """A one-mesh glTF binary."""
     bin_pos = b"".join(struct.pack("<3f", *p) for p in pos)
@@ -91,12 +142,17 @@ def main():
     height = level_height()
     for path in sorted((DATA / "modules").glob("*.json")):
         m = json.loads(path.read_text(encoding="utf-8"))
-        if not m.get("mesh") or m.get("layer") != "volume":
+        if not m.get("mesh") or m.get("layer") not in ("volume", "stroke"):
             continue
-        pos, nor, idx = boxes(m["occupancy"], height)
+        if m["layer"] == "stroke":
+            pos, nor, idx = cuboids(stroke_boxes(m, height))
+            color = STROKE_LOOKS.get(m.get("style"), STROKE_LOOKS["path"])[2]
+        else:
+            pos, nor, idx = boxes(m["occupancy"], height)
+            color = PLAIN if m.get("plain") else TAGGED
         out = ASSETS / m["mesh"]
         out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_bytes(glb(pos, nor, idx, PLAIN if m.get("plain") else TAGGED))
+        out.write_bytes(glb(pos, nor, idx, color))
         print(f"{out.relative_to(ROOT).as_posix()}: {len(idx) // 36} boxes")
 
 

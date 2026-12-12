@@ -1,0 +1,7 @@
+{
+  "id": "path_dot",
+  "layer": "stroke",
+  "mesh": "models/path_dot.glb",
+  "weight": 1,
+  "style": "path"
+}

@@ -1,0 +1,11 @@
+{
+  "id": "wall_corner",
+  "layer": "stroke",
+  "mesh": "models/wall_corner.glb",
+  "weight": 1,
+  "sockets": {
+    "east": "wall",
+    "south": "wall"
+  },
+  "style": "wall"
+}

@@ -364,7 +364,7 @@ fn a_later_format_is_refused_and_format_4_is_read() {
         ..m.clone()
     })
     .unwrap();
-    assert_eq!(c.add(Space::Content, "maps/hillside.json", later).unwrap_err(), "maps/hillside.json: this map was made by a newer editor (format 5; this one reads up to 4)");
+    assert_eq!(c.add(Space::Content, "maps/hillside.json", later).unwrap_err(), "maps/hillside.json: this map was made by a newer editor (format 6; this one reads up to 5)");
     let mut cells = m.cells(&[]);
     give_lists(&mut cells);
     let saved = Map {
@@ -393,12 +393,13 @@ fn a_later_format_is_refused_and_format_4_is_read() {
 /// A project with the hillside's terrains and prop, and a few modules.
 fn project() -> Content {
     let mut c = Content::default();
-    for t in ["grass", "stones"] {
+    // the default stroke styles' terrains: a path's dirt, a river's water
+    for (t, walk) in [("grass", "walk"), ("stones", "walk"), ("dirt", "walk"), ("water", "water")] {
         c.terrains.put(
             Terrain {
                 id: t.into(),
                 pattern: t.into(),
-                walk: "walk".into(),
+                walk: walk.into(),
                 ..Default::default()
             },
             Space::Content,
@@ -518,7 +519,10 @@ fn bad_lists_and_a_stale_module_are_said() {
             m.blocks.sort_by_key(Block::key);
         })),
         ("the stroke \"path\" from [1, 1]: a stroke has two points or more", Box::new(|m| m.strokes[0].points.truncate(1))),
-        ("the stroke \"path\" from [1, 1]: width 9: 1 to 8 cells", Box::new(|m| m.strokes[0].width = 9)),
+        ("the stroke \"path\" from [1, 1]: width 9: a path stroke is 1 to 4 cells wide", Box::new(|m| m.strokes[0].width = 9)),
+        ("the stroke \"path\" from [1, 1]: width 5: a path stroke is 1 to 4 cells wide", Box::new(|m| m.strokes[0].width = 5)),
+        ("the stroke \"moat\" from [1, 1]: no such style (fence, path, river, wall)", Box::new(|m| m.strokes[0].style = "moat".into())),
+        ("the stroke \"path\" from [1, 1]: the point [5, 1] twice in a row: remove one", Box::new(|m| m.strokes[0].points.insert(1, [5, 1]))),
         ("the stroke \"path\" from [1, 1]: the point [5, 9] is off the map (half cells: 0 to 12, 0 to 8)", Box::new(|m| m.strokes[0].points[2] = [5, 9])),
     ];
     for (word, edit) in &cases {
@@ -546,6 +550,117 @@ fn bad_lists_and_a_stale_module_are_said() {
             "{p:?}"
         );
     }
+}
+
+/// A stroke's style is the world's: its terrain must be there and be water for a river only,
+/// and a style of the world's own is checked with the settings.
+#[test]
+fn stroke_styles_are_the_worlds_and_their_terrains_are_checked() {
+    let (m, _) = hillside();
+    let mut cells = m.cells(&[]);
+    give_lists(&mut cells);
+    let good = Map {
+        wfc: wfc(&["volume", "stroke"]),
+        ..m.clone()
+    }
+    .with_rows(&cells);
+    let mut c = project();
+    c.terrains.remove("dirt");
+    assert_eq!(
+        said(&c, &good),
+        [r#"maps/hillside: the stroke "path" from [1, 1]: its style's terrain "dirt": no such terrain"#]
+    );
+    // the world's own styles: a path of water, and a style of its own
+    let mut c = project();
+    let mut world = Settings::default();
+    world.strokes.0.get_mut("path").unwrap().terrain = "water".into();
+    world.strokes.0.insert(
+        "moat".into(),
+        StrokeStyle {
+            kind: "ditch".into(),
+            width: [3, 2],
+            ..Default::default()
+        },
+    );
+    c.settings.put(world, Space::Content);
+    let mut p = c.validate();
+    p.retain(|p| p.starts_with("settings/") || p.starts_with("maps/hillside"));
+    assert_eq!(
+        p,
+        [
+            r#"settings/world: strokes: "moat": kind "ditch": one of path, river, wall, fence"#,
+            r#"settings/world: strokes: "moat": width 3 to 2: 1 to 8 cells, the least first"#,
+        ]
+    );
+    let mut c2 = c.clone();
+    c2.maps.put(good.clone(), Space::Content);
+    assert_eq!(
+        c2.validate().into_iter().filter(|p| p.starts_with("maps/hillside")).collect::<Vec<_>>(),
+        [r#"maps/hillside: the stroke "path" from [1, 1]: its style's terrain "water" is water, and it's a path"#]
+    );
+    // the default styles aren't written in the world's file
+    let text = to_text(&Settings::default());
+    assert!(!text.contains("strokes"), "{text}");
+}
+
+/// A path's anchors: written in their words, on this map, on a path only, and in format 5; a
+/// stroke module's style is one of the world's.
+#[test]
+fn anchors_and_module_styles_are_checked() {
+    let (m, _) = hillside();
+    let mut cells = m.cells(&[]);
+    give_lists(&mut cells);
+    let good = Map {
+        wfc: wfc(&["volume", "stroke"]),
+        ..m.clone()
+    }
+    .with_rows(&cells);
+    let c = project();
+    let anchored = |anchors: &[&str], river: bool| {
+        let mut m = good.clone();
+        let i = if river { 1 } else { 0 };
+        m.strokes[i].anchors = anchors.iter().map(|a| a.to_string()).collect();
+        m.format = CURVE_FORMAT;
+        m
+    };
+    assert_eq!(said(&c, &anchored(&["cell:1,1", "cell:5,3"], false)), Vec::<String>::new());
+    // anchors make a map format 5
+    let mut old = anchored(&["cell:1,1"], false);
+    let cells = old.cells(&[]);
+    assert_eq!((cells.format(), old.format_for(&cells)), (CURVE_FORMAT, CURVE_FORMAT));
+    old.format = WFC_FORMAT;
+    assert_eq!(
+        said(&c, &old),
+        ["maps/hillside: it has strokes with anchors, so its format is 5 (an older editor would drop them)"]
+    );
+    assert_eq!(
+        said(&c, &anchored(&["door", "actor:bo", "start", "cell:9,1"], false)),
+        [
+            r#"maps/hillside: the stroke "path" from [1, 1]: the anchor "door": cell:<x>,<z>, actor:<id> or start"#,
+            r#"maps/hillside: the stroke "path" from [1, 1]: the anchor "actor:bo" isn't on this map"#,
+            r#"maps/hillside: the stroke "path" from [1, 1]: the anchor "start" isn't on this map"#,
+            r#"maps/hillside: the stroke "path" from [1, 1]: the anchor "cell:9,1" is off the map (9, 1)"#,
+        ]
+    );
+    assert_eq!(
+        said(&c, &anchored(&["cell:0,3"], true)),
+        [r#"maps/hillside: the stroke "river" from [0, 7]: anchors: only a path joins anchors"#]
+    );
+    // a stroke module of a style the world hasn't
+    let mut c2 = c.clone();
+    c2.modules.put(
+        Module {
+            id: "moat_end".into(),
+            layer: ModuleLayer::Stroke,
+            style: "moat".into(),
+            mesh: "models/moat_end.glb".into(),
+            ..Default::default()
+        },
+        Space::Content,
+    );
+    assert!(c2.validate().contains(
+        &r#"modules/moat_end: style "moat": no such stroke style (fence, path, river, wall)"#.to_string()
+    ));
 }
 
 /// The chunk files' own checks (from disk): records that aren't the square's, out of order,

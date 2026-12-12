@@ -1,0 +1,13 @@
+{
+  "id": "fence_tee",
+  "layer": "stroke",
+  "mesh": "models/fence_tee.glb",
+  "weight": 1,
+  "sockets": {
+    "east": "fence",
+    "south": "fence",
+    "west": "fence"
+  },
+  "style": "fence",
+  "post": true
+}

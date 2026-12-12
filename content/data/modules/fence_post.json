@@ -1,0 +1,12 @@
+{
+  "id": "fence_post",
+  "layer": "stroke",
+  "mesh": "models/fence_post.glb",
+  "weight": 1,
+  "sockets": {
+    "east": "fence",
+    "west": "fence"
+  },
+  "style": "fence",
+  "post": true
+}

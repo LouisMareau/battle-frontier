@@ -1,0 +1,13 @@
+{
+  "id": "wall_cross",
+  "layer": "stroke",
+  "mesh": "models/wall_cross.glb",
+  "weight": 1,
+  "sockets": {
+    "north": "wall",
+    "east": "wall",
+    "south": "wall",
+    "west": "wall"
+  },
+  "style": "wall"
+}

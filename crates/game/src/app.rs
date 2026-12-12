@@ -1113,6 +1113,12 @@ impl GameApp {
                         ed.set_brush(arg);
                     }
                 }
+                // the checks: a stroke drawn, changed or deleted as the Strokes tool does it
+                "stroke" => {
+                    if let Some(ed) = self.editor_mut() {
+                        ed.stroke_command(arg);
+                    }
+                }
                 "requests" => {
                     if let Some(ed) = self.editor_mut() {
                         ed.open_requests();

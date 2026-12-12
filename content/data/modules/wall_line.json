@@ -1,0 +1,11 @@
+{
+  "id": "wall_line",
+  "layer": "stroke",
+  "mesh": "models/wall_line.glb",
+  "weight": 1,
+  "sockets": {
+    "east": "wall",
+    "west": "wall"
+  },
+  "style": "wall"
+}

@@ -33,6 +33,13 @@ pub fn node_centre(p: &ModulePut, level_height: f32) -> Vec3 {
     )
 }
 
+/// Where a laid stroke module stands: its cell's middle (`at` is the cell), on the cell's
+/// ground as the map has it now (read when drawing: the ground under a stroke can change).
+pub fn cell_centre(map: &WorldMap, p: &ModulePut, level_height: f32) -> Vec3 {
+    let level = map.ground_at(p.at[0], p.at[1]).unwrap_or(0);
+    Vec3::new(p.at[0] as f32 + 0.5, level as f32 * level_height, p.at[1] as f32 + 0.5)
+}
+
 /// How a laid module is drawn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Look {
@@ -121,8 +128,12 @@ pub fn node_cell(map: &WorldMap, at: [i32; 2]) -> (i32, i32) {
 pub fn modules_region(map: &WorldMap, content: &Content, level_height: f32, models: &Models, region: [i32; 4]) -> Scene {
     let mut out = Scene::default();
     let inside = |(x, z): (i32, i32)| x >= region[0] && z >= region[1] && x < region[2] && z < region[3];
+    // (a stroke piece's `at` is its cell, which `node_cell` keeps)
     for p in map.modules.iter().filter(|p| inside(node_cell(map, p.at))) {
-        let centre = node_centre(p, level_height);
+        let centre = match p.layer {
+            ModuleLayer::Stroke => cell_centre(map, p, level_height),
+            _ => node_centre(p, level_height),
+        };
         match look(map, content, p, models) {
             Look::Model => {
                 if let Some(model) = models.get(&model_key(&p.module)) {
@@ -394,7 +405,7 @@ mod tests {
         let root = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
         let content = content::disk::load(root);
         let mut seen = 0;
-        for m in content.modules.iter().filter(|m| !m.mesh.is_empty()) {
+        for m in content.modules.iter().filter(|m| !m.mesh.is_empty() && m.layer == ModuleLayer::Volume) {
             let bytes = std::fs::read(root.join("content/assets").join(&m.mesh)).unwrap();
             let model = crate::gltf_in::load_model(&bytes, &model_key(&m.id)).unwrap();
             let code = occupancy_code(m).unwrap();

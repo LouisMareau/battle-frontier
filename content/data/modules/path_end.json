@@ -1,0 +1,10 @@
+{
+  "id": "path_end",
+  "layer": "stroke",
+  "mesh": "models/path_end.glb",
+  "weight": 1,
+  "sockets": {
+    "west": "path"
+  },
+  "style": "path"
+}

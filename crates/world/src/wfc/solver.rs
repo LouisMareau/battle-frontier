@@ -239,6 +239,7 @@ pub fn solve(problem: Problem, seed: u64, budgets: Budgets) -> Result<Result<Sol
 impl Solver {
     /// Readies a solve (each propagator's `init` runs here); solves nothing yet.
     pub fn new(mut problem: Problem, seed: u64, budgets: Budgets) -> Result<Solver, BuildError> {
+        crate::solves::WFC.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut core = Core::new(&problem);
         let mut init_fail = None;
         let Problem { graph, compat, weights, props, .. } = &mut problem;

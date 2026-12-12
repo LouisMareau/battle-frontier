@@ -26,9 +26,7 @@ pub enum ModuleLayer {
 }
 
 /// The faces a key of `tags` or `sockets` can name, in the order they're written.
-pub const FACES: [&str; 8] = [
-    "north", "east", "south", "west", "up", "down", "prev", "next",
-];
+pub const FACES: [&str; 6] = ["north", "east", "south", "west", "up", "down"];
 
 impl ModuleLayer {
     pub fn name(self) -> &'static str {
@@ -39,12 +37,13 @@ impl ModuleLayer {
         }
     }
 
-    /// The faces of a module of this layer. (The stroke and detail lists are provisional: their
-    /// cards fix them.)
+    /// The faces of a module of this layer: a stroke module's are the four sides of its cell,
+    /// open where it has a socket (the chain goes on that way). (The detail list is
+    /// provisional: its card fixes it.)
     pub fn faces(self) -> &'static [&'static str] {
         match self {
             ModuleLayer::Volume | ModuleLayer::Detail => &FACES[..6],
-            ModuleLayer::Stroke => &FACES[6..],
+            ModuleLayer::Stroke => &FACES[..4],
         }
     }
 }
@@ -153,9 +152,16 @@ pub struct Module {
     /// tags on its faces (volume layer; a face without one mates any)
     #[serde(default, skip_serializing_if = "Faces::is_empty")]
     pub tags: Faces,
-    /// sockets on its faces (the other layers; every face of the layer has one)
+    /// sockets on its faces (the other layers; every face of the detail layer has one, a
+    /// stroke module only its open sides)
     #[serde(default, skip_serializing_if = "Faces::is_empty")]
     pub sockets: Faces,
+    /// the stroke style it's laid for (`Settings::strokes`; stroke layer only)
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub style: String,
+    /// a post stands in it (stroke layer): a style's `max_run` counts the cells between posts
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub post: bool,
     /// modules it's never laid beside (by id, in any turn), written in order
     #[serde(
         default,
@@ -178,6 +184,8 @@ impl Default for Module {
             occupancy: None,
             tags: Faces::default(),
             sockets: Faces::default(),
+            style: String::new(),
+            post: false,
             not_next_to: vec![],
         }
     }
@@ -250,7 +258,15 @@ impl Module {
                 ));
             }
         }
-        if self.layer != ModuleLayer::Volume {
+        match (self.layer == ModuleLayer::Stroke, self.style.is_empty()) {
+            (true, true) => out.push("no style: a stroke module says the stroke style it's laid for".to_string()),
+            (false, false) => out.push(format!("style \"{}\" on the {layer} layer: only stroke modules have one", self.style)),
+            _ => {}
+        }
+        if self.post && self.layer != ModuleLayer::Stroke {
+            out.push(format!("post on the {layer} layer: only stroke modules have posts"));
+        }
+        if self.layer == ModuleLayer::Detail {
             for face in faces.iter().filter(|f| self.sockets.get(f).is_none()) {
                 out.push(format!(
                     "sockets: none on {face} (every face of the {layer} layer has one)"
@@ -299,8 +315,7 @@ impl ModuleLayer {
     /// The face (by its index in `faces`) a neighbour shows back through face `face`.
     pub fn opposite(self, face: usize) -> usize {
         match self {
-            ModuleLayer::Volume | ModuleLayer::Detail => [2, 3, 0, 1, 5, 4][face],
-            ModuleLayer::Stroke => [1, 0][face],
+            ModuleLayer::Volume | ModuleLayer::Detail | ModuleLayer::Stroke => [2, 3, 0, 1, 5, 4][face],
         }
     }
 }
@@ -371,9 +386,10 @@ impl ModuleVariant {
 /// A module's variants, in (turn, flip) order. Generated with the mirror outer and the turn
 /// inner (`(0, 0), (1, 0), (2, 0), (3, 0), (0, 1), ...`), keeping the first of each distinct
 /// (occupancy, tags), so a mirrored mesh is laid only where no turn of the plain one does;
-/// the mirror only if the module has `mirror`. Each gets `weight * 840 / variants`. Only volume
-/// modules turn and mirror (the other layers' symmetry waits for their cards): one variant.
-/// None for a record the content check refuses (occupancy or a tag it can't read).
+/// the mirror only if the module has `mirror`. Each gets `weight * 840 / variants`. Stroke
+/// modules turn and mirror their four sockets the same way (distinct socket lists kept); detail
+/// modules have one variant (their symmetry waits for their card). None for a record the
+/// content check refuses (occupancy or a tag it can't read).
 pub fn module_variants(m: &Module) -> Vec<ModuleVariant> {
     let mut kept: Vec<(u8, bool, u8, Vec<Option<Tag>>)> = vec![];
     if m.layer == ModuleLayer::Volume {
@@ -399,7 +415,21 @@ pub fn module_variants(m: &Module) -> Vec<ModuleVariant> {
                 socket => faces.push(socket.and_then(Result::ok)),
             }
         }
-        kept.push((0, false, 0, faces));
+        if m.layer == ModuleLayer::Stroke {
+            let flips: &[bool] = if m.mirror { &[false, true] } else { &[false] };
+            let mut seen: Vec<Vec<Option<Tag>>> = vec![];
+            for &flip in flips {
+                for turn in 0..4 {
+                    let f = stroke_faces(&faces, turn, flip);
+                    if !seen.contains(&f) {
+                        kept.push((turn, flip, 0, f.clone()));
+                        seen.push(f);
+                    }
+                }
+            }
+        } else {
+            kept.push((0, false, 0, faces));
+        }
     }
     kept.sort_by_key(|&(turn, flip, ..)| (turn, flip));
     let share = (u64::from(m.weight) * u64::from(MODULE_WEIGHT_SCALE) / kept.len() as u64)
@@ -418,6 +448,20 @@ pub fn module_variants(m: &Module) -> Vec<ModuleVariant> {
         .collect()
 }
 
+/// A stroke module's sockets (north, east, south, west) laid mirrored first if `flip` (east and
+/// west swap, each socket mirrored), then turned `turn` quarters clockwise (north goes east).
+pub fn stroke_faces(faces: &[Option<Tag>], turn: u8, flip: bool) -> Vec<Option<Tag>> {
+    let mut f: Vec<Option<Tag>> = faces.to_vec();
+    if flip {
+        f = vec![f[0].clone(), f[3].clone(), f[2].clone(), f[1].clone()];
+        f.iter_mut().flatten().for_each(|t| *t = t.mirrored());
+    }
+    for _ in 0..turn % 4 {
+        f = vec![f[3].clone(), f[0].clone(), f[1].clone(), f[2].clone()];
+    }
+    f
+}
+
 /// The variants of a layer's modules, in (module id, turn, flip) order whatever order the
 /// modules come in: the solver's variant `i` is the `i`th.
 pub fn layer_variants<'a>(
@@ -432,7 +476,7 @@ pub fn layer_variants<'a>(
 /// Where a face of a layer looks, as the kit check says it: "to the north", "above"...
 pub fn toward(layer: ModuleLayer, face: usize) -> &'static str {
     match layer {
-        ModuleLayer::Volume | ModuleLayer::Detail => [
+        ModuleLayer::Volume | ModuleLayer::Detail | ModuleLayer::Stroke => [
             "to the north",
             "to the east",
             "to the south",
@@ -440,13 +484,13 @@ pub fn toward(layer: ModuleLayer, face: usize) -> &'static str {
             "above",
             "below",
         ][face],
-        ModuleLayer::Stroke => ["before it", "after it"][face],
     }
 }
 
 /// The variants nothing can stand beside, by arc consistency over the whole kit: a variant with
-/// no living mate beyond some face dies, and so on until nothing more dies. Each as (its index
-/// in `variants`, the first face it had no mate on), in the variants' order.
+/// no living mate beyond some face dies, and so on until nothing more dies (a stroke module's
+/// closed side needs no mate: nothing is laid beyond it). Each as (its index in `variants`, the
+/// first face it had no mate on), in the variants' order.
 pub fn dead_variants(variants: &[ModuleVariant]) -> Vec<(usize, usize)> {
     let n = variants.len();
     let faces = variants.first().map_or(0, |v| v.faces.len());
@@ -469,7 +513,8 @@ pub fn dead_variants(variants: &[ModuleVariant]) -> Vec<(usize, usize)> {
             if dead[a].is_some() {
                 continue;
             }
-            if let Some(f) = (0..faces).find(|&f| mates[a][f].iter().all(|&b| dead[b].is_some())) {
+            let closed = |f: usize| variants[a].layer == ModuleLayer::Stroke && variants[a].faces[f].is_none();
+            if let Some(f) = (0..faces).find(|&f| !closed(f) && mates[a][f].iter().all(|&b| dead[b].is_some())) {
                 dead[a] = Some(f);
                 changed = true;
             }
@@ -716,24 +761,55 @@ mod variant_tests {
             }
         }
         let rail = module(
-            r#"{ "id": "rail", "layer": "stroke", "mesh": "r.glb", "weight": 3, "sockets": { "prev": "rail", "next": "rail" } }"#,
+            r#"{ "id": "rail", "layer": "stroke", "style": "fence", "mesh": "r.glb", "weight": 3, "sockets": { "west": "rail", "east": "rail" } }"#,
         );
         let end = module(
-            r#"{ "id": "end", "layer": "stroke", "mesh": "e.glb", "weight": 1, "sockets": { "prev": "rail" } }"#,
+            r#"{ "id": "end", "layer": "stroke", "style": "fence", "mesh": "e.glb", "weight": 1, "sockets": { "west": "rail" } }"#,
         );
         let vs = layer_variants([&rail, &end], ModuleLayer::Stroke);
+        // the end turns four ways; the rail two (a half turn is the rail again)
         assert_eq!(
             keys(&vs),
             [
-                ("end".into(), 0, false, 840),
-                ("rail".into(), 0, false, 2520)
+                ("end".into(), 0, false, 210),
+                ("end".into(), 1, false, 210),
+                ("end".into(), 2, false, 210),
+                ("end".into(), 3, false, 210),
+                ("rail".into(), 0, false, 1260),
+                ("rail".into(), 1, false, 1260)
             ]
         );
-        assert!(vs[1].mates(1, &vs[1]) && vs[1].mates(0, &vs[1]));
+        let (east, west) = (1, 3);
+        assert!(vs[4].mates(east, &vs[4]) && vs[4].mates(west, &vs[4]));
+        // the end open to the west ends a rail to its west; turned twice, it ends one to its east
+        assert!(vs[4].mates(east, &vs[0]) && vs[2].mates(east, &vs[4]));
         assert!(
-            !vs[1].mates(0, &vs[0]),
-            "the end has no socket on next: it meets nothing there"
+            !vs[4].mates(west, &vs[0]),
+            "the end has no socket on east: it meets nothing there"
         );
+        // across the rail, north and south, nothing meets: the sides are closed
+        assert!(!vs[4].mates(0, &vs[5]));
+    }
+
+    /// A stroke module's sockets turn clockwise (north goes east) and mirror east for west.
+    #[test]
+    fn stroke_sockets_turn_and_mirror() {
+        let t = |s: &str| Some(Tag::parse(s).unwrap());
+        let faces = vec![t("a"), t("b+"), None, None];
+        assert_eq!(stroke_faces(&faces, 1, false), [None, t("a"), t("b+"), None]);
+        assert_eq!(stroke_faces(&faces, 0, true), [t("a"), None, None, t("b-")]);
+        assert_eq!(stroke_faces(&faces, 3, true), [None, None, t("b-"), t("a")]);
+        assert_eq!(stroke_faces(&faces, 4, false), faces);
+        // a corner piece with mirror: its mirror is a turn of it, so four variants
+        let corner = module(
+            r#"{ "id": "c", "layer": "stroke", "style": "path", "mesh": "c.glb", "weight": 1, "mirror": true, "sockets": { "east": "p", "south": "p" } }"#,
+        );
+        assert_eq!(module_variants(&corner).len(), 4);
+        // a cross is the same every way: one variant
+        let cross = module(
+            r#"{ "id": "x", "layer": "stroke", "style": "path", "mesh": "x.glb", "weight": 1, "mirror": true, "sockets": { "north": "p", "east": "p", "south": "p", "west": "p" } }"#,
+        );
+        assert_eq!(module_variants(&cross).len(), 1);
     }
 }
 
@@ -765,7 +841,7 @@ mod tests {
 
     fn rail() -> Module {
         let sockets = Faces(
-            [("prev", "rail"), ("next", "rail")]
+            [("west", "rail"), ("east", "rail")]
                 .into_iter()
                 .map(|(k, v)| (k.into(), v.into()))
                 .collect(),
@@ -773,6 +849,7 @@ mod tests {
         Module {
             id: "rail".into(),
             layer: ModuleLayer::Stroke,
+            style: "fence".into(),
             mesh: "models/rail.glb".into(),
             sockets,
             ..Default::default()
@@ -831,9 +908,10 @@ mod tests {
         assert!(
             text.contains(
                 "\"sockets\": {
-    \"prev\": \"rail\",
-    \"next\": \"rail\"
-  }"
+    \"east\": \"rail\",
+    \"west\": \"rail\"
+  },
+  \"style\": \"fence\""
             ),
             "{text}"
         );
@@ -939,11 +1017,11 @@ mod tests {
     fn a_tag_on_a_face_there_isnt_is_said() {
         let mut m = corner();
         m.tags.0.insert("top".into(), "stone".into());
-        m.tags.0.insert("prev".into(), "stone".into());
+        m.tags.0.insert("next".into(), "stone".into());
         assert_eq!(
             said(&m),
             [
-                r#"tags "prev": no such face (north, east, south, west, up, down)"#,
+                r#"tags "next": no such face (north, east, south, west, up, down)"#,
                 r#"tags "top": no such face (north, east, south, west, up, down)"#
             ]
         );
@@ -969,15 +1047,28 @@ mod tests {
 
     #[test]
     fn a_socket_missing_on_another_layer_is_said() {
+        // a stroke module is open only where it has sockets: an end has one, a lone dot none
         let mut m = rail();
-        m.sockets.0.remove("next");
+        m.sockets.0.remove("east");
+        assert!(said(&m).is_empty(), "{:?}", said(&m));
+        m.sockets.0.clear();
+        assert!(said(&m).is_empty(), "{:?}", said(&m));
+        // a stroke module says its style, and only a stroke module has one, or a post
         assert_eq!(
-            said(&m),
-            ["sockets: none on next (every face of the stroke layer has one)"]
+            said(&Module { style: String::new(), ..rail() }),
+            ["no style: a stroke module says the stroke style it's laid for"]
+        );
+        assert_eq!(
+            said(&Module { style: "fence".into(), post: true, ..corner() }),
+            [
+                "style \"fence\" on the volume layer: only stroke modules have one",
+                "post on the volume layer: only stroke modules have posts"
+            ]
         );
         let detail = Module {
             layer: ModuleLayer::Detail,
             sockets: Faces::default(),
+            style: String::new(),
             ..rail()
         };
         assert_eq!(said(&detail).len(), 6, "{:?}", said(&detail));
@@ -1214,8 +1305,8 @@ mod kit_tests {
     use std::path::Path;
 
     /// The sample kit as committed (`content/data/modules/`), by id.
-    /// The sample kit's nine committed modules (the starter house kit beside them is the world
-    /// crate's to test: `volume::tests`).
+    /// The sample kit's nine committed modules and the stroke pieces (the starter house kit
+    /// beside them is the world crate's to test: `volume::tests`).
     fn sample() -> Vec<Module> {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content/data/modules");
         let ids = [
@@ -1236,6 +1327,13 @@ mod kit_tests {
                 serde_json::from_str(&text).unwrap()
             })
             .collect();
+        // and the stroke pieces (path, wall, fence) beside them
+        for e in std::fs::read_dir(&dir).unwrap().flatten() {
+            let m: Module = serde_json::from_str(&std::fs::read_to_string(e.path()).unwrap()).unwrap();
+            if m.layer == ModuleLayer::Stroke {
+                out.push(m);
+            }
+        }
         out.sort_by(|a, b| a.id.cmp(&b.id));
         out
     }
@@ -1325,7 +1423,12 @@ mod kit_tests {
             );
         }
         let kit = sample();
-        assert_eq!(kit.len(), 9);
+        // the path, wall and fence pieces: an end, a line, a corner, a tee, a cross and a dot
+        // each (the fence's line a run and a post), nothing said of them either
+        let strokes = kit.iter().filter(|m| m.layer == ModuleLayer::Stroke).count();
+        assert_eq!((kit.len() - strokes, strokes), (9, 19));
+        assert_eq!(kit_problems(&kit, ModuleLayer::Stroke), Vec::<String>::new());
+        assert_eq!(layer_variants(&kit, ModuleLayer::Stroke).len(), 3 * (4 + 2 + 4 + 4 + 1 + 1) + 2);
         assert_eq!(layer_variants(&kit, ModuleLayer::Volume).len(), 27);
         assert_eq!(said(&kit), Vec::<String>::new());
         assert_eq!(
@@ -1443,32 +1546,37 @@ mod kit_tests {
         let stroke = |id: &str, prev: &str, next: &str| Module {
             id: id.into(),
             layer: ModuleLayer::Stroke,
+            style: "fence".into(),
             mesh: "models/m.glb".into(),
             sockets: Faces(
-                [("prev", prev), ("next", next)]
+                [("west", prev), ("east", next)]
                     .into_iter()
                     .map(|(k, v)| (k.into(), v.into()))
                     .collect(),
             ),
             ..Default::default()
         };
-        // a.next=x meets b.prev=x; b.next=y meets c.prev=y; c.next=z meets nothing
+        // a.east=x- meets b.west=x+; b.east=y- meets c.west=y+; c.east=z- meets nothing (signed
+        // sockets, so a piece turned round doesn't meet itself); d is a plain run
         let kit = [
-            stroke("a", "w", "x"),
-            stroke("b", "x", "y"),
-            stroke("c", "y", "z"),
+            stroke("a", "w", "x-"),
+            stroke("b", "x+", "y-"),
+            stroke("c", "y+", "z-"),
             stroke("d", "w", "w"),
         ];
         let vs = layer_variants(&kit, ModuleLayer::Stroke);
-        assert_eq!(dead_variants(&vs), [(0, 1), (1, 1), (2, 1)]);
-        assert_eq!(
-            kit_problems(&kit, ModuleLayer::Stroke),
-            [
-                "modules: layer stroke: a (turn 0, mirror 0) has no mate after it",
-                "modules: layer stroke: b (turn 0, mirror 0) has no mate after it",
-                "modules: layer stroke: c (turn 0, mirror 0) has no mate after it",
-            ]
-        );
+        let dead: Vec<(String, u8, usize)> = dead_variants(&vs).into_iter().map(|(i, f)| (vs[i].module.clone(), vs[i].turn, f)).collect();
+        // each turn of a, b and c dies on the face its east socket turned to
+        let mut want = vec![];
+        for id in ["a", "b", "c"] {
+            for turn in 0..4u8 {
+                want.push((id.to_string(), turn, (1 + turn as usize) % 4));
+            }
+        }
+        assert_eq!(dead, want);
+        let said = kit_problems(&kit, ModuleLayer::Stroke);
+        assert_eq!(said.len(), 12);
+        assert_eq!(said[0], "modules: layer stroke: a (turn 0, mirror 0) has no mate to the east");
     }
 }
 

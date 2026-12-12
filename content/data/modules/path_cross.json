@@ -1,0 +1,13 @@
+{
+  "id": "path_cross",
+  "layer": "stroke",
+  "mesh": "models/path_cross.glb",
+  "weight": 1,
+  "sockets": {
+    "north": "path",
+    "east": "path",
+    "south": "path",
+    "west": "path"
+  },
+  "style": "path"
+}

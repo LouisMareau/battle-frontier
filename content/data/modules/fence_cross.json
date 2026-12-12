@@ -1,0 +1,14 @@
+{
+  "id": "fence_cross",
+  "layer": "stroke",
+  "mesh": "models/fence_cross.glb",
+  "weight": 1,
+  "sockets": {
+    "north": "fence",
+    "east": "fence",
+    "south": "fence",
+    "west": "fence"
+  },
+  "style": "fence",
+  "post": true
+}

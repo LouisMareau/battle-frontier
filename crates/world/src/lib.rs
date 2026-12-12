@@ -5,6 +5,7 @@
 pub mod anim;
 pub mod bake;
 pub mod buildings;
+pub mod curves;
 pub mod dive;
 pub mod events;
 pub mod floors;
@@ -23,6 +24,8 @@ pub mod railings;
 pub mod ramps;
 pub mod sounds;
 pub mod spawn;
+pub mod stroke_ground;
+pub mod stroke_layer;
 pub mod templates;
 pub mod trees;
 pub mod volume;
@@ -38,10 +41,18 @@ pub mod solves {
 
     pub static FLOORS: AtomicUsize = AtomicUsize::new(0);
     pub static RAILINGS: AtomicUsize = AtomicUsize::new(0);
+    /// every solve of the shared solver core (each `Solver` made): floors, railings, blocks,
+    /// strokes, each window of a re-solve
+    pub static WFC: AtomicUsize = AtomicUsize::new(0);
 
     /// (floors laid, railings put together) so far.
     pub fn so_far() -> (usize, usize) {
         (FLOORS.load(Ordering::Relaxed), RAILINGS.load(Ordering::Relaxed))
+    }
+
+    /// The shared solver's runs so far, whatever layer they were for.
+    pub fn wfc() -> usize {
+        WFC.load(Ordering::Relaxed)
     }
 }
 
@@ -138,6 +149,9 @@ pub struct WorldMap {
     pub blocks: Vec<content::Block>,
     pub strokes: Vec<content::Stroke>,
     pub modules: Vec<content::ModulePut>,
+    /// the ground under paths and rivers as it was before them (`Map::under`, `strokes`),
+    /// sorted by `Under::key`
+    pub under: Vec<content::Under>,
     pub wfc: BTreeMap<String, content::Wfc>,
     /// 0: none, else 1 + the index in `zones`
     pub zone: Vec<u8>,
@@ -180,6 +194,7 @@ impl WorldMap {
             blocks: vec![],
             strokes: vec![],
             modules: vec![],
+            under: vec![],
             wfc: BTreeMap::new(),
             zone: vec![0; width * height],
             zones: vec![],
@@ -221,6 +236,7 @@ impl WorldMap {
             blocks: cells.blocks,
             strokes: cells.strokes,
             modules: cells.modules,
+            under: cells.under,
             wfc: m.wfc.clone(),
             zone: cells.zone,
             zones: m.zones.clone(),
@@ -283,6 +299,7 @@ impl WorldMap {
             blocks: self.blocks.clone(),
             strokes: self.strokes.clone(),
             modules: self.modules.clone(),
+            under: self.under.clone(),
         };
         if self.chunk > 0 {
             header.with_chunks(&cells)
@@ -367,6 +384,7 @@ impl WorldMap {
         // the solver's records the map no longer holds go (a stroke runs on as drawn)
         self.blocks.retain(|b| b.at[0] < width as i32 && b.at[1] < height as i32);
         self.modules.retain(|m| m.at[0] <= width as i32 && m.at[1] <= height as i32);
+        self.under.retain(|u| u.at[0] < width as i32 && u.at[1] < height as i32);
     }
 
     /// Where one lands jumping from a cell the way `d` (a cell at a time), if a jump goes from

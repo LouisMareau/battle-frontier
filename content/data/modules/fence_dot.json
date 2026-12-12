@@ -1,0 +1,8 @@
+{
+  "id": "fence_dot",
+  "layer": "stroke",
+  "mesh": "models/fence_dot.glb",
+  "weight": 1,
+  "style": "fence",
+  "post": true
+}

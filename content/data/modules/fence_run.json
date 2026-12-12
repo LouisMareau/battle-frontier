@@ -1,0 +1,11 @@
+{
+  "id": "fence_run",
+  "layer": "stroke",
+  "mesh": "models/fence_run.glb",
+  "weight": 3,
+  "sockets": {
+    "east": "fence",
+    "west": "fence"
+  },
+  "style": "fence"
+}

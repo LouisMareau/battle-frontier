@@ -581,12 +581,12 @@ mod tests {
         }
     }
 
-    /// A stroke module with a socket missing meets nothing on that face (and the content check
-    /// says so), where a volume module with a tag missing meets anything.
+    /// A stroke module with a socket missing meets nothing on that face (a closed side: the
+    /// chain doesn't go on that way), where a volume module with a tag missing meets anything.
     #[test]
     fn a_missing_socket_off_the_volume_layer_meets_nothing() {
         let rail = module(
-            r#"{ "id": "rail", "layer": "stroke", "mesh": "models/rail.glb", "weight": 1, "sockets": { "prev": "rail" } }"#,
+            r#"{ "id": "rail", "layer": "stroke", "style": "fence", "mesh": "models/rail.glb", "weight": 1, "sockets": { "west": "rail" } }"#,
         );
         let socket = |face: &str| {
             rail.sockets
@@ -595,17 +595,15 @@ mod tests {
         };
         assert!(tags_mate(
             ModuleLayer::Stroke,
-            socket("prev").as_ref(),
-            socket("prev").as_ref()
+            socket("west").as_ref(),
+            socket("west").as_ref()
         ));
         assert!(!tags_mate(
             ModuleLayer::Stroke,
-            socket("next").as_ref(),
-            socket("prev").as_ref()
+            socket("east").as_ref(),
+            socket("west").as_ref()
         ));
-        assert!(rail.problems(&|_| true).contains(
-            &"sockets: none on next (every face of the stroke layer has one)".to_string()
-        ));
+        assert!(rail.problems(&|_| true).is_empty());
         assert_eq!(
             Tuple::of(&rail),
             None,

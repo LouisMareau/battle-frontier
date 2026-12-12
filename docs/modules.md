@@ -35,7 +35,7 @@ So `"low": "0001"` fills only the south-east block of the low slab. `"high": "00
 | Field | What it says |
 | --- | --- |
 | `id` | the module's name; other records and maps refer to it |
-| `layer` | `volume` (blocks of the building), `stroke` or `detail`. Only `volume` is built so far |
+| `layer` | `volume` (blocks of the building), `stroke` (pieces down a drawn path, wall or fence: one a cell) or `detail`. `detail` isn't built yet |
 | `mesh` | the `.glb` under `content/assets/`, drawn at the node. Empty only for a module that fills nothing or everything |
 | `weight` | how often the solver picks it, 1 to 65535 |
 | `mirror` | `true` if its mirror image may be used too (left out when `false`) |
@@ -43,7 +43,9 @@ So `"low": "0001"` fills only the south-east block of the low slab. `"high": "00
 | `stairs` | `true` for a step one walks up and down a level: its low slab full, two side-by-side blocks of the high one (low `1111`, high `0011` turned); the content check refuses any other blocks (left out when `false`) |
 | `occupancy` | `low` and `high`, as above (volume only) |
 | `tags` | words on its faces (volume only; below) |
-| `sockets` | words on every face of a `stroke` or `detail` module (below) |
+| `sockets` | words on every face of a `detail` module; on a `stroke` module, on each side (`north`, `east`, `south`, `west`) the stroke goes on through, and none on a closed side (below) |
+| `style` | the stroke style a `stroke` module is laid for (`path`, `wall`, `fence`: the world's `strokes`); stroke modules only |
+| `post` | `true` for a `stroke` piece with a post in it: a fence's `max_run` counts the cells between posts (left out when `false`) |
 | `not_next_to` | module ids it is never laid beside, in any turn; written in order |
 
 A field with its default value is left out when the file is saved. Run `cargo run -p engine-content --bin content -- format` and the files keep the standard layout.
@@ -97,7 +99,7 @@ Two tags mate when their names are equal and:
 
 Turning a module adds one to every `@k` (`cap@1` becomes `cap@2`); the signs stay. Mirroring a module flips every sign (`rim-@3` becomes `rim+@1`) and turns `@k` into `4 - k` (`cap@1` becomes `cap@3`; `cap@0` and `cap@2` stay). So a module with a chiral tag gets a different mirror image only if it says `mirror: true`.
 
-**A face with no tag mates anything** on the volume layer: leave a face out of `tags` and it fits any neighbour whose shape fits. This is how a plain module serves as a fall-back. Only the volume layer works so. A `stroke` or `detail` module carries a socket on every face (`sockets`, same words), and an absent one is an error, because nothing could say what it mates.
+**A face with no tag mates anything** on the volume layer: leave a face out of `tags` and it fits any neighbour whose shape fits. This is how a plain module serves as a fall-back. Only the volume layer works so. A `detail` module carries a socket on every face (`sockets`, same words), and an absent one is an error, because nothing could say what it mates. A `stroke` module's sockets say where it's open: a cell of a stroke takes only a piece open exactly on the sides its stroke goes on through (an end one side, a line two opposite, a corner two others, a tee three, a cross four, a lone cell none), turned to fit, and along the stroke the two sockets that face each other must mate.
 
 `not_next_to` lists the modules a module is never laid beside, in any turn or mirror. It works both ways, so naming a module in one is enough.
 
@@ -113,7 +115,8 @@ Each message is printed with `modules/<id>: ` in front for a module, or as the `
 | `tags "top": no such face (north, east, south, west, up, down)` | use one of the six faces |
 | `tags north: "Stone" is not a tag (...)` | write the tag as in the grammar above |
 | `tags east: "cap@1": @k points a profile on up and down only` | move `@k` to `up` or `down`, or drop it |
-| `sockets: none on next (every face of the stroke layer has one)` | put a socket on each face of that layer |
+| `sockets: none on north (every face of the detail layer has one)` | put a socket on each face of that layer |
+| `no style: a stroke module says the stroke style it's laid for` | add `style` |
 | `plain, so it has no tags, sockets or not_next_to` | a plain module is untagged: drop `plain`, or the tags |
 | `no mesh: only a module filling nothing or everything draws none` | name its `.glb`; the check also says when the file is missing |
 | `not_next_to "arch", no such module` | fix the id, or remove it |

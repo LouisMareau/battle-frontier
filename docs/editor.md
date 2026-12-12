@@ -123,6 +123,30 @@ the project the desktop game was started in;
 
 <!-- checked: dbc756f | crates/game/src/mapedit/blocks.rs, crates/game/src/mapedit.rs, crates/world/src/volume/window.rs -->
 
+## Strokes
+
+**Strokes** (key 0) draws paths, rivers, walls and fences as lines of points. The editor changes the ground under paths and rivers, and lays a piece in every cell a stroke goes through. It has two modes, **Draw** and **Edit**.
+
+- **Draw:** pick a **Style** (the world's stroke styles, `path`, `river`, `wall` and `fence` to start with) and, when the style allows more than one, a **Width** in cells (a path 1 to 4, a river 1 to 6, a wall or fence 1). Click points on the map. **Enter**, a double click or **Finish** ends the stroke, which needs two points or more. Backspace or Delete takes back the last point, and **Cancel** or Esc drops the stroke. Nothing changes on the map until the stroke ends.
+- **Edit:** click a cell a stroke goes through to pick it (where strokes cross, the one last in the map's list, which is kept in order by style and then by points). Its cells light up and its points show as white marks. Drag a point to move it. **Narrower** and **Wider** change its width. **Re-roll** lays its pieces again with another `seed_salt`. **Delete** (or the Delete key) takes it away and gives its ground back. Esc lets it go. On a path, **Anchors** takes the places it must join, one a line (below), and **Set the anchors** keeps them.
+- **Strokes are snapped to cells. They will not feel gridless.** A point snaps to the nearest middle, edge or corner of a cell, and a stroke goes through whole cells, side to side, never corner to corner: a diagonal stroke is a staircase of cells. The pieces sit in the middle of their cells. This is a grid tool with a line to draw it. It is not the free-hand, smoothly curving paths and walls of games like Tiny Glade, and we don't claim their technique.
+- **What each style does to the ground.** A **path** paints its cells with its terrain (dirt) at their level, and fords any water it crosses. A **river** digs its cells down to one flat bed and fills them with water (below and in `docs/maps.md`). A **wall** or a **fence** leaves the ground alone and only lays its pieces. In the game, walls and fences are drawn and don't stop anyone walking yet.
+- **Junction kinds.** Strokes of one style that go through the same cell join there. Each cell's piece is the one open exactly on the sides its strokes go on through: an **end** (one side), a **line** (two opposite), a **corner** (two others), a **tee** (three), a **cross** (four), or a single piece (none). A fence has a post at least every 3 cells. Two different styles can't share a cell (a wall across a path is refused, below).
+- **One change is one undo step.** Drawing, moving a point, a new width, a re-roll, new anchors and a delete each change the ground and the pieces together, and one Undo takes all of it back.
+- **What gets laid.** After each change only the pieces round the stroke as it was and as it is are laid again, along with those of other styles whose strokes go through the cells whose ground it changed. Everything farther away stays as it was, byte for byte.
+- **When the ground can't be changed.** A path can't go on the Abyss or a building, though it crosses ramps. A river is dug with the Dig tool's own dig, so it can't go anywhere that dig refuses: a ramp, a building, the Abyss, a top something stands on (flooring, a jump's end, a prop, a character, a block) or below the world's lowest level. The status line says where ("Stroke: the river can't go on 4, 7: a ramp is there"), and nothing changes. No undo step is made.
+- **When the pieces can't be laid** (design decision D2): the ground is changed, but the old pieces stay. The panel says why ("The path pieces weren't laid (2 cells marked): …") and the cells the report names are marked in red until that style is laid again. The marks are never saved. The reports are:
+  - two anchors of a path on parts that don't meet: "The path from 1, 1 can't join "cell:0,0" and "cell:6,4": a gap of 6 cells between 3, 0 and 6, 4". The two nearest cells are marked. Draw the path on across the gap, or change the anchors.
+  - an anchor that isn't on the map, or isn't on the path or beside it;
+  - a stroke that climbs or drops between two cells ("its pieces are flat");
+  - a cell whose junction kind the kit has no piece for;
+  - two styles in one cell ("one stroke piece a cell");
+  - a window that can't be laid even at its widest: "The path pieces don't fit round N cells: the previous ones stay".
+
+**Anchors.** A path's anchors are places it must join: `cell:x,z` (a cell), `actor:<id>` (where one of the map's characters stands) or `start` (where new games begin, when that is on this map). An anchor counts when it is on one of the path's cells or right beside one. Every anchor of a stroke must be on one connected run of path cells. When they aren't, the stroke reports the gap as above. A path with anchors makes the map format 5 (`docs/maps.md`).
+
+<!-- checked: dbc756f+work | crates/game/src/mapedit/strokes.rs, crates/game/src/mapedit/stroke_edit.rs, crates/game/src/mapedit.rs, crates/world/src/stroke_layer.rs, crates/world/src/stroke_ground.rs, crates/world/src/curves.rs, crates/content/src/model.rs, tools/curvecheck.mjs -->
+
 ## Trees, Build and Walk
 
 **Trees** paints tree areas and edits their settings; **Build** draws a building's

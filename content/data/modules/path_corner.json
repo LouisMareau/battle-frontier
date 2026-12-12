@@ -1,0 +1,11 @@
+{
+  "id": "path_corner",
+  "layer": "stroke",
+  "mesh": "models/path_corner.glb",
+  "weight": 1,
+  "sockets": {
+    "east": "path",
+    "south": "path"
+  },
+  "style": "path"
+}

@@ -67,7 +67,9 @@ const rewrite = (path, body) => {
   return Buffer.from(JSON.stringify(bundle));
 };
 const server = await serve(0, { rewrite });
-const browser = await Browser.launch({ width: 1400, height: 900, port: 9516, profiles: join(root, 'build', 'chrome'), args: ['--ignore-gpu-blocklist', '--use-angle=d3d11', '--enable-unsafe-webgpu'] });
+// tall enough for the Build tool's panel under the toolbox's tools, down to its last button
+const [SW, SH] = [1400, 1000];
+const browser = await Browser.launch({ width: SW, height: SH, port: 9516, profiles: join(root, 'build', 'chrome'), args: ['--ignore-gpu-blocklist', '--use-angle=d3d11', '--enable-unsafe-webgpu'] });
 const data = (key) => browser.evaluate(`document.body.dataset[${JSON.stringify(key)}] ?? ''`);
 const cmd = async (c) => {
   await browser.evaluate(`(document.body.dataset.cmd = ${JSON.stringify(c)}, true)`);
@@ -80,7 +82,7 @@ const at = async (x, y, z) => {
 };
 const press = async (name) => {
   const [x, y] = (await data(name)).split(',').map(Number);
-  if (!(x > 0 && y > 0)) throw new Error(`${name} isn't on screen`);
+  if (!(x > 0 && y > 0 && x < SW && y < SH)) throw new Error(`${name} isn't on screen (${x},${y})`);
   await browser.click(x, y);
   await sleep(200);
 };
@@ -118,7 +120,7 @@ const mismatches = (cells) => {
 };
 
 try {
-  await browser.viewport(1400, 900);
+  await browser.viewport(SW, SH);
   await browser.downloadsTo(downloads);
   // saving downloads each file here, as this check reads them (the browser keeps them otherwise)
   await browser.goto(`http://127.0.0.1:${server.address().port}/index.html?saves=downloads`);

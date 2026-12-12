@@ -315,6 +315,20 @@ fn solver_lists(blocks: bool, strokes: bool, modules: bool, wfc: bool) -> String
     }
 }
 
+/// What's out of place in a map's (or a chunk's) ground under strokes, `w` by `h` cells (a
+/// chunk's square): a cell off it, or out of order, or twice.
+fn under_order(under: &[Under], (w, h): (i32, i32)) -> Vec<String> {
+    let mut out = vec![];
+    for u in under.iter().filter(|u| u.at[0] < 0 || u.at[1] < 0 || u.at[0] >= w || u.at[1] >= h) {
+        out.push(format!("under: the cell {}, {} is off the map (or its square): it's dropped", u.at[0], u.at[1]));
+    }
+    for pair in under.windows(2).filter(|p| p[0].key() >= p[1].key()) {
+        let what = if pair[0].key() == pair[1].key() { "there twice: one a cell (a save keeps the first)" } else { "out of order (row by row): a save puts it in order" };
+        out.push(format!("under: the cell {}, {} is {what}", pair[1].at[0], pair[1].at[1]));
+    }
+    out
+}
+
 /// What's out of order in a map's (or a chunk's) solver lists, as a save would put them: each
 /// sorted by its key, one record a place.
 fn solver_order(blocks: &[Block], strokes: &[Stroke], modules: &[ModulePut]) -> Vec<String> {
@@ -686,9 +700,14 @@ impl Content {
                 need(false, format!("fx/{}: {p}", f.id));
             }
         }
+        let styles = self.world().strokes;
         for m in self.modules.iter() {
             for p in m.problems(&|id| self.modules.contains(id)) {
                 need(false, format!("modules/{}: {p}", m.id));
+            }
+            if m.layer == ModuleLayer::Stroke && !m.style.is_empty() && !styles.0.contains_key(&m.style) {
+                let known: Vec<&str> = styles.0.keys().map(String::as_str).collect();
+                need(false, format!("modules/{}: style \"{}\": no such stroke style ({})", m.id, m.style, known.join(", ")));
             }
         }
         // each layer's modules as one kit: its size, dead variants, plain fallbacks
@@ -859,6 +878,9 @@ impl Content {
             }
             out.extend(s.wind.problems().into_iter().map(|e| format!("settings/{}: wind: {e}", s.id)));
             out.extend(s.light.problems().into_iter().map(|e| format!("settings/{}: light: {e}", s.id)));
+            for (name, style) in &s.strokes.0 {
+                out.extend(style.problems().into_iter().map(|e| format!("settings/{}: strokes: \"{name}\": {e}", s.id)));
+            }
             let st = &s.start;
             if !st.map.is_empty() {
                 match self.maps.get(&st.map) {
@@ -1087,18 +1109,55 @@ impl Content {
         for s in &cells.strokes {
             let first = s.points.first().map(|p| format!("{p:?}")).unwrap_or_else(|| "nowhere".into());
             let name = format!("the stroke \"{}\" from {first}", s.style);
+            let style = world.strokes.0.get(&s.style);
             if s.style.is_empty() {
                 out.push(format!("{at}: {name}: no style"));
+            } else if style.is_none() {
+                let known: Vec<&str> = world.strokes.0.keys().map(String::as_str).collect();
+                out.push(format!("{at}: {name}: no such style ({})", known.join(", ")));
             }
             if s.points.len() < 2 {
                 out.push(format!("{at}: {name}: a stroke has two points or more"));
             }
-            if !(1..=8).contains(&s.width) {
-                out.push(format!("{at}: {name}: width {}: 1 to 8 cells", s.width));
+            if let Some(p) = s.points.windows(2).find(|p| p[0] == p[1]) {
+                out.push(format!("{at}: {name}: the point {:?} twice in a row: remove one", p[0]));
+            }
+            match style {
+                Some(st) if !(st.width[0]..=st.width[1]).contains(&s.width) => {
+                    out.push(format!("{at}: {name}: width {}: a {} stroke is {} to {} cells wide", s.width, s.style, st.width[0], st.width[1]))
+                }
+                None if !(1..=8).contains(&s.width) => out.push(format!("{at}: {name}: width {}: 1 to 8 cells", s.width)),
+                _ => {}
+            }
+            if let Some(st) = style.filter(|st| st.grounds()) {
+                match self.terrains.get(&st.terrain) {
+                    None => out.push(format!("{at}: {name}: its style's terrain \"{}\": no such terrain", st.terrain)),
+                    Some(t) if (t.walk == "water") != (st.kind == "river") => {
+                        let is = if t.walk == "water" { "is" } else { "isn't" };
+                        out.push(format!("{at}: {name}: its style's terrain \"{}\" {is} water, and it's a {}", st.terrain, st.kind))
+                    }
+                    Some(_) => {}
+                }
             }
             for p in s.points.iter().filter(|p| !(0..=2 * w).contains(&p[0]) || !(0..=2 * h).contains(&p[1])) {
                 out.push(format!("{at}: {name}: the point {p:?} is off the map (half cells: 0 to {}, 0 to {})", 2 * w, 2 * h));
             }
+            if !s.anchors.is_empty() && style.is_some_and(|st| st.kind != "path") {
+                out.push(format!("{at}: {name}: anchors: only a path joins anchors"));
+            }
+            for a in &s.anchors {
+                match PathAnchor::parse(a).map(|p| p.cell(&m.id, &m.actors, &world.start)) {
+                    None => out.push(format!("{at}: {name}: the anchor \"{a}\": {}", PathAnchor::GRAMMAR)),
+                    Some(None) => out.push(format!("{at}: {name}: the anchor \"{a}\" isn't on this map")),
+                    Some(Some(c)) if !(0..w).contains(&c[0]) || !(0..h).contains(&c[1]) => {
+                        out.push(format!("{at}: {name}: the anchor \"{a}\" is off the map ({}, {})", c[0], c[1]))
+                    }
+                    Some(Some(_)) => {}
+                }
+            }
+        }
+        if cells.strokes.iter().any(|s| !s.anchors.is_empty()) && m.format < CURVE_FORMAT {
+            out.push(format!("{at}: it has strokes with anchors, so its format is {CURVE_FORMAT} (an older editor would drop them)"));
         }
         for p in &cells.modules {
             let name = format!("modules: {} node [{}, {}] slab {}", p.layer.name(), p.at[0], p.at[1], p.slab);
@@ -1141,6 +1200,37 @@ impl Content {
         }
         for l in layers.into_iter().filter(|&l| used(l) && !m.wfc.contains_key(l.name())) {
             out.push(format!("{at}: the {} layer has no wfc header (its seed and the solver's version)", l.name()));
+        }
+        out
+    }
+
+    /// A map's ground under its strokes (decoded, in map cells; the order and the cells off
+    /// the map are `under_order`'s): of a terrain that exists, its top within the world's
+    /// levels (never the Abyss: a stroke can't change it) and its voids under it, apart and
+    /// within the levels; and some path or river stroke on the map to have put it there.
+    /// (Which cells a stroke covers is the rasteriser's, in `world`: its tests tie the two.)
+    fn check_under(&self, at: &str, cells: &Cells, world: &Settings) -> Vec<String> {
+        let (lo, hi) = (world.min_level as i32, world.max_level as i32);
+        let mut out = vec![];
+        for u in &cells.under {
+            let name = format!("under: the cell {}, {}", u.at[0], u.at[1]);
+            if !self.terrains.contains(&u.terrain) {
+                out.push(format!("{at}: {name}: terrain \"{}\", no such terrain", u.terrain));
+            }
+            if !(lo..=hi).contains(&(u.level as i32)) {
+                out.push(format!("{at}: {name}: level {}: within levels {lo} to {hi} (a stroke never covers the Abyss)", u.level));
+            }
+            let mut below = Level::MIN;
+            for v in &u.voids {
+                if v[0] >= v[1] || (v[0] as i32) < lo || v[1] >= u.level || v[0] <= below {
+                    out.push(format!("{at}: {name}: the void {} to {}: each a floor under its ceiling, from level {lo}, apart from the others and lowest first, under the top ({})", v[0], v[1], u.level));
+                }
+                below = v[1];
+            }
+        }
+        let grounds = |s: &Stroke| world.strokes.0.get(&s.style).is_some_and(|st| st.grounds());
+        if !cells.under.is_empty() && !cells.strokes.iter().any(grounds) {
+            out.push(format!("{at}: under: ground kept for strokes, but no path or river stroke on the map: remove it"));
         }
         out
     }
@@ -1231,6 +1321,16 @@ impl Content {
         }
         if !m.chunked() && (solved || !m.wfc.is_empty()) {
             out.extend(self.check_solved(&at, m, &m.cells(&[]), world));
+        }
+        if m.chunked() && !m.under.is_empty() {
+            out.push(format!("{at}: chunked, so its ground under strokes goes in the chunk files: remove it"));
+        }
+        if !m.chunked() && !m.under.is_empty() {
+            if m.format < CURVE_FORMAT {
+                out.push(format!("{at}: it has ground under strokes, so its format is {CURVE_FORMAT} (an older editor would drop it)"));
+            }
+            out.extend(under_order(&m.under, (m.width as i32, m.height as i32)).into_iter().map(|p| format!("{at}: {p}")));
+            out.extend(self.check_under(&at, &m.cells(&[]), world));
         }
         if !m.chunked() && !m.voids.is_empty() {
             if m.format < VOID_FORMAT {
@@ -1759,6 +1859,7 @@ pub mod disk {
             let mut dug = false;
             // blocks, strokes, modules in some chunk
             let mut solved = [false; 3];
+            let mut undercut = false;
             for entry in list.flatten() {
                 let name = entry.file_name().to_string_lossy().to_string();
                 if !name.ends_with(".json") {
@@ -1829,6 +1930,11 @@ pub mod disk {
                 solved[0] |= !c.blocks.is_empty();
                 solved[1] |= !c.strokes.is_empty();
                 solved[2] |= !c.modules.is_empty();
+                out.extend(under_order(&c.under, (n as i32, n as i32)).into_iter().map(|p| format!("{at}: chunk {name}: {p}")));
+                undercut |= !c.under.is_empty();
+            }
+            if undercut && m.format < CURVE_FORMAT {
+                out.push(format!("{at}: it has ground under strokes, so its format is {CURVE_FORMAT} (an older editor would drop it)"));
             }
             if dug && m.format < VOID_FORMAT {
                 out.push(format!("{at}: it has voids, so its format is {VOID_FORMAT} (an older editor would drop them)"));
@@ -1843,6 +1949,7 @@ pub mod disk {
                     out.extend(content.check_solved(&at, m, &cells, &world));
                 }
                 out.extend(content.check_voids(&at, m, &cells, &world));
+                out.extend(content.check_under(&at, &cells, &world));
                 out.extend(content.check_ramps(&at, m, &cells, &world));
                 out.extend(content.check_jumps(&at, m, &cells));
                 out.extend(content.check_abyss(&at, m, &cells, &world));
