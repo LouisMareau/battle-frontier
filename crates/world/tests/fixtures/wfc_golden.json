@@ -1,0 +1,313 @@
+{
+  "cases": [
+    {
+      "name": "flagstones",
+      "case": {
+        "name": "flagstones",
+        "set": "flags",
+        "tiles": [
+          {
+            "id": "small",
+            "edges": [
+              "joint",
+              "joint",
+              "joint",
+              "joint"
+            ],
+            "weight": 2.0,
+            "turns": false
+          },
+          {
+            "id": "slab",
+            "edges": [
+              "joint",
+              "joint",
+              "joint",
+              "joint"
+            ],
+            "weight": 1.5,
+            "turns": false
+          },
+          {
+            "id": "long_a",
+            "edges": [
+              "joint",
+              "long",
+              "joint",
+              "joint"
+            ],
+            "weight": 3.0,
+            "turns": true
+          },
+          {
+            "id": "long_b",
+            "edges": [
+              "joint",
+              "joint",
+              "joint",
+              "long"
+            ],
+            "weight": 3.0,
+            "turns": true
+          }
+        ],
+        "width": 12,
+        "height": 9,
+        "holes": [
+          [
+            4,
+            4
+          ],
+          [
+            5,
+            4
+          ],
+          [
+            4,
+            5
+          ]
+        ],
+        "fixed": [
+          {
+            "at": [
+              12,
+              3
+            ],
+            "tile": "long_a",
+            "turn": 2,
+            "flip": false
+          }
+        ],
+        "seed": 20261212
+      },
+      "expected": [
+        "0,0 long_b 3",
+        "0,1 long_b 1",
+        "0,2 small 0",
+        "0,3 small 0",
+        "0,4 long_b 3",
+        "0,5 long_a 3",
+        "0,6 long_b 2",
+        "0,7 long_a 1",
+        "0,8 long_b 1",
+        "1,0 long_b 2",
+        "1,1 small 0",
+        "1,2 long_b 3",
+        "1,3 long_b 1",
+        "1,4 long_a 0",
+        "1,5 small 0",
+        "1,6 long_b 0",
+        "1,7 long_a 0",
+        "1,8 long_a 0",
+        "2,0 long_b 0",
+        "2,1 small 0",
+        "2,2 small 0",
+        "2,3 small 0",
+        "2,4 long_a 2",
+        "2,5 long_a 1",
+        "2,6 long_b 1",
+        "2,7 long_b 0",
+        "2,8 long_a 2",
+        "3,0 long_b 2",
+        "3,1 small 0",
+        "3,2 small 0",
+        "3,3 slab 0",
+        "3,4 long_a 1",
+        "3,5 long_a 3",
+        "3,6 small 0",
+        "3,7 small 0",
+        "3,8 slab 0",
+        "4,0 long_a 2",
+        "4,1 long_a 0",
+        "4,2 small 0",
+        "4,3 long_b 2",
+        "4,6 slab 0",
+        "4,7 long_b 2",
+        "4,8 slab 0",
+        "5,0 long_a 0",
+        "5,1 long_b 0",
+        "5,2 small 0",
+        "5,3 long_b 0",
+        "5,5 long_a 0",
+        "5,6 small 0",
+        "5,7 long_a 2",
+        "5,8 small 0",
+        "6,0 long_b 0",
+        "6,1 long_b 3",
+        "6,2 long_b 1",
+        "6,3 slab 0",
+        "6,4 small 0",
+        "6,5 long_b 0",
+        "6,6 slab 0",
+        "6,7 slab 0",
+        "6,8 small 0",
+        "7,0 long_b 2",
+        "7,1 small 0",
+        "7,2 slab 0",
+        "7,3 slab 0",
+        "7,4 long_b 2",
+        "7,5 long_b 2",
+        "7,6 slab 0",
+        "7,7 long_b 2",
+        "7,8 slab 0",
+        "8,0 long_a 2",
+        "8,1 small 0",
+        "8,2 long_b 2",
+        "8,3 slab 0",
+        "8,4 long_b 0",
+        "8,5 long_b 0",
+        "8,6 small 0",
+        "8,7 long_b 0",
+        "8,8 small 0",
+        "9,0 long_b 3",
+        "9,1 long_a 3",
+        "9,2 long_a 2",
+        "9,3 long_b 2",
+        "9,4 small 0",
+        "9,5 slab 0",
+        "9,6 long_a 1",
+        "9,7 long_a 3",
+        "9,8 small 0",
+        "10,0 small 0",
+        "10,1 slab 0",
+        "10,2 long_a 0",
+        "10,3 long_b 0",
+        "10,4 long_a 1",
+        "10,5 long_b 1",
+        "10,6 small 0",
+        "10,7 slab 0",
+        "10,8 long_b 2",
+        "11,0 long_a 1",
+        "11,1 long_b 1",
+        "11,2 long_a 2",
+        "11,3 long_b 2",
+        "11,4 long_b 3",
+        "11,5 long_b 1",
+        "11,6 small 0",
+        "11,7 slab 0",
+        "11,8 long_b 0"
+      ]
+    },
+    {
+      "name": "marble",
+      "case": {
+        "name": "marble",
+        "set": "marble",
+        "tiles": [
+          {
+            "id": "middle",
+            "edges": [
+              "inlay",
+              "inlay",
+              "inlay",
+              "inlay"
+            ],
+            "weight": 2.0,
+            "turns": false
+          },
+          {
+            "id": "side",
+            "edges": [
+              "rim",
+              "border",
+              "inlay",
+              "border"
+            ],
+            "weight": 1.0,
+            "turns": true
+          },
+          {
+            "id": "corner",
+            "edges": [
+              "rim",
+              "rim",
+              "border",
+              "border"
+            ],
+            "weight": 1.0,
+            "turns": true
+          }
+        ],
+        "width": 8,
+        "height": 6,
+        "seed": 7
+      },
+      "expected": [
+        "0,0 corner 3",
+        "0,1 side 3",
+        "0,2 side 3",
+        "0,3 side 3",
+        "0,4 side 3",
+        "0,5 corner 2",
+        "1,0 side 0",
+        "1,1 middle 0",
+        "1,2 middle 0",
+        "1,3 middle 0",
+        "1,4 middle 0",
+        "1,5 side 2",
+        "2,0 side 0",
+        "2,1 middle 0",
+        "2,2 middle 0",
+        "2,3 middle 0",
+        "2,4 middle 0",
+        "2,5 side 2",
+        "3,0 side 0",
+        "3,1 middle 0",
+        "3,2 middle 0",
+        "3,3 middle 0",
+        "3,4 middle 0",
+        "3,5 side 2",
+        "4,0 side 0",
+        "4,1 middle 0",
+        "4,2 middle 0",
+        "4,3 middle 0",
+        "4,4 middle 0",
+        "4,5 side 2",
+        "5,0 side 0",
+        "5,1 middle 0",
+        "5,2 middle 0",
+        "5,3 middle 0",
+        "5,4 middle 0",
+        "5,5 side 2",
+        "6,0 side 0",
+        "6,1 middle 0",
+        "6,2 middle 0",
+        "6,3 middle 0",
+        "6,4 middle 0",
+        "6,5 side 2",
+        "7,0 corner 0",
+        "7,1 side 1",
+        "7,2 side 1",
+        "7,3 side 1",
+        "7,4 side 1",
+        "7,5 corner 1"
+      ]
+    },
+    {
+      "name": "impossible",
+      "case": {
+        "name": "impossible",
+        "set": "odd",
+        "tiles": [
+          {
+            "id": "odd",
+            "edges": [
+              "rim",
+              "b",
+              "c",
+              "d"
+            ],
+            "weight": 1.0,
+            "turns": false
+          }
+        ],
+        "width": 3,
+        "height": 3,
+        "seed": 1
+      },
+      "expected": [
+        "unlaid at 0,0"
+      ]
+    }
+  ]
+}

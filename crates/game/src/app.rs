@@ -1030,6 +1030,12 @@ impl GameApp {
                         d.auto = self.options.auto;
                     }
                 }
+                // a golden case of the solver (JSON, `world::golden`), laid here: its lines in the
+                // `wfcgolden` hook, for tools/goldencheck.mjs to compare with the native ones
+                "wfcgolden" => platform::set_hook("wfcgolden", &world::golden::answer(arg)),
+                // a benchmark spec of the solver (JSON, `world::wfc_bench`), timed here by the
+                // page's clock: its report in the `wfcbench` hook, for tools/wfcbench.mjs
+                "wfcbench" => platform::set_hook("wfcbench", &world::wfc_bench::answer(arg, &platform::now_ms)),
                 // a test's time of day ("day", "night", "18:30"); anything else: the real one
                 "time" => self.options.time = platform::parse_clock(arg),
                 "text" => self.options.text = match arg { "fast" => 0, "slow" => 2, _ => 1 },

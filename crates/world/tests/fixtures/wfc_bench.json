@@ -1,0 +1,562 @@
+{
+ "specs": [
+  {
+   "name": "grid 16x16x4, 16 variants",
+   "kind": "grid",
+   "w": 16,
+   "d": 16,
+   "h": 4,
+   "variants": 16,
+   "density": 50,
+   "seeds": 3
+  },
+  {
+   "name": "grid 16x16x4, 64 variants",
+   "kind": "grid",
+   "w": 16,
+   "d": 16,
+   "h": 4,
+   "variants": 64,
+   "density": 50,
+   "seeds": 3
+  },
+  {
+   "name": "grid 16x16x4, 256 variants",
+   "kind": "grid",
+   "w": 16,
+   "d": 16,
+   "h": 4,
+   "variants": 256,
+   "density": 50,
+   "seeds": 3
+  },
+  {
+   "name": "grid 16x16x4, 64 variants, density 20",
+   "kind": "grid",
+   "w": 16,
+   "d": 16,
+   "h": 4,
+   "variants": 64,
+   "density": 20,
+   "seeds": 3
+  },
+  {
+   "name": "grid 16x16x4, 64 variants, MaxRun on every row",
+   "kind": "grid",
+   "w": 16,
+   "d": 16,
+   "h": 4,
+   "variants": 64,
+   "density": 50,
+   "maxrun": true,
+   "seeds": 3
+  },
+  {
+   "name": "grid 16x16x4, 64 variants, Connected ground",
+   "kind": "grid",
+   "w": 16,
+   "d": 16,
+   "h": 4,
+   "variants": 64,
+   "density": 50,
+   "connected": true,
+   "seeds": 3
+  },
+  {
+   "name": "grid 32x32x4, 16 variants",
+   "kind": "grid",
+   "w": 32,
+   "d": 32,
+   "h": 4,
+   "variants": 16,
+   "density": 50,
+   "seeds": 3
+  },
+  {
+   "name": "grid 32x32x4, 64 variants",
+   "kind": "grid",
+   "w": 32,
+   "d": 32,
+   "h": 4,
+   "variants": 64,
+   "density": 50,
+   "seeds": 3
+  },
+  {
+   "name": "grid 32x32x4, 256 variants",
+   "kind": "grid",
+   "w": 32,
+   "d": 32,
+   "h": 4,
+   "variants": 256,
+   "density": 50,
+   "seeds": 3
+  },
+  {
+   "name": "grid 32x32x4, 64 variants, density 20",
+   "kind": "grid",
+   "w": 32,
+   "d": 32,
+   "h": 4,
+   "variants": 64,
+   "density": 20,
+   "seeds": 3
+  },
+  {
+   "name": "grid 32x32x4, 64 variants, MaxRun on every row",
+   "kind": "grid",
+   "w": 32,
+   "d": 32,
+   "h": 4,
+   "variants": 64,
+   "density": 50,
+   "maxrun": true,
+   "seeds": 3
+  },
+  {
+   "name": "grid 32x32x4, 64 variants, Connected ground",
+   "kind": "grid",
+   "w": 32,
+   "d": 32,
+   "h": 4,
+   "variants": 64,
+   "density": 50,
+   "connected": true,
+   "seeds": 3
+  },
+  {
+   "name": "floors flagstones 16x16",
+   "kind": "floors",
+   "case": {
+    "name": "f",
+    "set": "flagstones",
+    "tiles": [
+     {
+      "id": "flagstones_long_a",
+      "edges": [
+       "joint",
+       "long",
+       "joint",
+       "joint"
+      ],
+      "weight": 1.5,
+      "turns": true
+     },
+     {
+      "id": "flagstones_long_b",
+      "edges": [
+       "joint",
+       "joint",
+       "joint",
+       "long"
+      ],
+      "weight": 1.5,
+      "turns": true
+     },
+     {
+      "id": "flagstones_slab",
+      "edges": [
+       "joint",
+       "joint",
+       "joint",
+       "joint"
+      ],
+      "weight": 2.0,
+      "turns": false
+     },
+     {
+      "id": "flagstones_small",
+      "edges": [
+       "joint",
+       "joint",
+       "joint",
+       "joint"
+      ],
+      "weight": 3.0,
+      "turns": false
+     }
+    ],
+    "width": 16,
+    "height": 16
+   },
+   "seeds": 5
+  },
+  {
+   "name": "floors flagstones 32x32",
+   "kind": "floors",
+   "case": {
+    "name": "f",
+    "set": "flagstones",
+    "tiles": [
+     {
+      "id": "flagstones_long_a",
+      "edges": [
+       "joint",
+       "long",
+       "joint",
+       "joint"
+      ],
+      "weight": 1.5,
+      "turns": true
+     },
+     {
+      "id": "flagstones_long_b",
+      "edges": [
+       "joint",
+       "joint",
+       "joint",
+       "long"
+      ],
+      "weight": 1.5,
+      "turns": true
+     },
+     {
+      "id": "flagstones_slab",
+      "edges": [
+       "joint",
+       "joint",
+       "joint",
+       "joint"
+      ],
+      "weight": 2.0,
+      "turns": false
+     },
+     {
+      "id": "flagstones_small",
+      "edges": [
+       "joint",
+       "joint",
+       "joint",
+       "joint"
+      ],
+      "weight": 3.0,
+      "turns": false
+     }
+    ],
+    "width": 32,
+    "height": 32
+   },
+   "seeds": 5
+  },
+  {
+   "name": "floors flagstones 64x64",
+   "kind": "floors",
+   "case": {
+    "name": "f",
+    "set": "flagstones",
+    "tiles": [
+     {
+      "id": "flagstones_long_a",
+      "edges": [
+       "joint",
+       "long",
+       "joint",
+       "joint"
+      ],
+      "weight": 1.5,
+      "turns": true
+     },
+     {
+      "id": "flagstones_long_b",
+      "edges": [
+       "joint",
+       "joint",
+       "joint",
+       "long"
+      ],
+      "weight": 1.5,
+      "turns": true
+     },
+     {
+      "id": "flagstones_slab",
+      "edges": [
+       "joint",
+       "joint",
+       "joint",
+       "joint"
+      ],
+      "weight": 2.0,
+      "turns": false
+     },
+     {
+      "id": "flagstones_small",
+      "edges": [
+       "joint",
+       "joint",
+       "joint",
+       "joint"
+      ],
+      "weight": 3.0,
+      "turns": false
+     }
+    ],
+    "width": 64,
+    "height": 64
+   },
+   "seeds": 5
+  },
+  {
+   "name": "floors marble rims 32x32",
+   "kind": "floors",
+   "case": {
+    "name": "m",
+    "set": "marble",
+    "tiles": [
+     {
+      "id": "middle",
+      "edges": [
+       "inlay",
+       "inlay",
+       "inlay",
+       "inlay"
+      ],
+      "weight": 2.0,
+      "turns": false
+     },
+     {
+      "id": "side",
+      "edges": [
+       "rim",
+       "border",
+       "inlay",
+       "border"
+      ],
+      "weight": 1.0,
+      "turns": true
+     },
+     {
+      "id": "corner",
+      "edges": [
+       "rim",
+       "rim",
+       "border",
+       "border"
+      ],
+      "weight": 1.0,
+      "turns": true
+     }
+    ],
+    "width": 32,
+    "height": 32
+   },
+   "seeds": 5
+  },
+  {
+   "name": "window 5x5 (r 2, one click), flagstones",
+   "kind": "floors",
+   "case": {
+    "name": "w",
+    "set": "flagstones",
+    "tiles": [
+     {
+      "id": "flagstones_long_a",
+      "edges": [
+       "joint",
+       "long",
+       "joint",
+       "joint"
+      ],
+      "weight": 1.5,
+      "turns": true
+     },
+     {
+      "id": "flagstones_long_b",
+      "edges": [
+       "joint",
+       "joint",
+       "joint",
+       "long"
+      ],
+      "weight": 1.5,
+      "turns": true
+     },
+     {
+      "id": "flagstones_slab",
+      "edges": [
+       "joint",
+       "joint",
+       "joint",
+       "joint"
+      ],
+      "weight": 2.0,
+      "turns": false
+     },
+     {
+      "id": "flagstones_small",
+      "edges": [
+       "joint",
+       "joint",
+       "joint",
+       "joint"
+      ],
+      "weight": 3.0,
+      "turns": false
+     }
+    ],
+    "width": 5,
+    "height": 5
+   },
+   "seeds": 20
+  },
+  {
+   "name": "window 17x17 (r_max 8), flagstones",
+   "kind": "floors",
+   "case": {
+    "name": "w",
+    "set": "flagstones",
+    "tiles": [
+     {
+      "id": "flagstones_long_a",
+      "edges": [
+       "joint",
+       "long",
+       "joint",
+       "joint"
+      ],
+      "weight": 1.5,
+      "turns": true
+     },
+     {
+      "id": "flagstones_long_b",
+      "edges": [
+       "joint",
+       "joint",
+       "joint",
+       "long"
+      ],
+      "weight": 1.5,
+      "turns": true
+     },
+     {
+      "id": "flagstones_slab",
+      "edges": [
+       "joint",
+       "joint",
+       "joint",
+       "joint"
+      ],
+      "weight": 2.0,
+      "turns": false
+     },
+     {
+      "id": "flagstones_small",
+      "edges": [
+       "joint",
+       "joint",
+       "joint",
+       "joint"
+      ],
+      "weight": 3.0,
+      "turns": false
+     }
+    ],
+    "width": 17,
+    "height": 17
+   },
+   "seeds": 10
+  },
+  {
+   "name": "window 25x25 (r 12), flagstones",
+   "kind": "floors",
+   "case": {
+    "name": "w",
+    "set": "flagstones",
+    "tiles": [
+     {
+      "id": "flagstones_long_a",
+      "edges": [
+       "joint",
+       "long",
+       "joint",
+       "joint"
+      ],
+      "weight": 1.5,
+      "turns": true
+     },
+     {
+      "id": "flagstones_long_b",
+      "edges": [
+       "joint",
+       "joint",
+       "joint",
+       "long"
+      ],
+      "weight": 1.5,
+      "turns": true
+     },
+     {
+      "id": "flagstones_slab",
+      "edges": [
+       "joint",
+       "joint",
+       "joint",
+       "joint"
+      ],
+      "weight": 2.0,
+      "turns": false
+     },
+     {
+      "id": "flagstones_small",
+      "edges": [
+       "joint",
+       "joint",
+       "joint",
+       "joint"
+      ],
+      "weight": 3.0,
+      "turns": false
+     }
+    ],
+    "width": 25,
+    "height": 25
+   },
+   "seeds": 10
+  },
+  {
+   "name": "grid 16x16x4, 64 variants, density 20, default budgets",
+   "kind": "grid",
+   "w": 16,
+   "d": 16,
+   "h": 4,
+   "variants": 64,
+   "density": 20,
+   "budgets": "default",
+   "seeds": 3
+  },
+  {
+   "name": "grid 16x16x4, 256 variants, Connected, default budgets",
+   "kind": "grid",
+   "w": 16,
+   "d": 16,
+   "h": 4,
+   "variants": 256,
+   "density": 50,
+   "connected": true,
+   "budgets": "default",
+   "seeds": 3
+  },
+  {
+   "name": "grid 32x32x4, 64 variants, density 20, default budgets",
+   "kind": "grid",
+   "w": 32,
+   "d": 32,
+   "h": 4,
+   "variants": 64,
+   "density": 20,
+   "budgets": "default",
+   "seeds": 3
+  },
+  {
+   "name": "grid 32x32x4, 256 variants, Connected, default budgets",
+   "kind": "grid",
+   "w": 32,
+   "d": 32,
+   "h": 4,
+   "variants": 256,
+   "density": 50,
+   "connected": true,
+   "budgets": "default",
+   "seeds": 3
+  }
+ ]
+}

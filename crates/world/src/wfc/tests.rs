@@ -617,13 +617,14 @@ fn problems_out_of_bounds_are_refused() {
 }
 
 /// Every file of the module whose code makes decisions, read at compile time.
-const DECISION_PATH: [(&str, &str); 13] = [
+const DECISION_PATH: [(&str, &str); 14] = [
     ("bits.rs", include_str!("bits.rs")),
     ("compat.rs", include_str!("compat.rs")),
     ("connected.rs", include_str!("connected.rs")),
     ("count.rs", include_str!("count.rs")),
     ("dice.rs", include_str!("dice.rs")),
     ("graph.rs", include_str!("graph.rs")),
+    ("local.rs", include_str!("local.rs")),
     ("logtab.rs", include_str!("logtab.rs")),
     ("maxrun.rs", include_str!("maxrun.rs")),
     ("mod.rs", include_str!("mod.rs")),
@@ -634,7 +635,7 @@ const DECISION_PATH: [(&str, &str); 13] = [
 ];
 
 /// Test code only, never deciding anything.
-const TEST_ONLY: [&str; 2] = ["oracle.rs", "tests.rs"];
+const TEST_ONLY: [&str; 3] = ["ac4.rs", "oracle.rs", "tests.rs"];
 
 const BANNED: [&str; 15] = ["f32", "f64", "HashMap", "HashSet", "Instant", "SystemTime", "std::time", "std::thread", "std::env", "rand::", ".ln(", ".log2(", ".sqrt(", ".powf(", ".exp("];
 

@@ -117,46 +117,202 @@ pub fn plain_edges(edges: &[railings::Edge], content: &Content) -> Vec<railings:
     edges.iter().filter(|e| !styles.contains(&e.style)).cloned().collect()
 }
 
+/// A floor's railings for these edges: each style's pieces kept as they are while they still
+/// fit its edges (`kept_fits`), put together again otherwise, from the `k`-th style's seed
+/// (`railings::style_seed`, `k` among all the floor's styles: another style changing never
+/// moves this one's). A kept piece naming no prop puts every style together again. Pieces of
+/// a style no edge has any more go.
+pub fn railed(b: &Building, f: usize, edges: &[railings::Edge], content: &Content) -> Result<Vec<RailingPut>, railings::Unrailed> {
+    let style_of = |prop: &str| content.props.get(prop).and_then(|p| p.railing.as_ref()).map(|r| r.style.as_str());
+    let kept_all = &b.floors[f].railings;
+    let lost = kept_all.iter().any(|r| style_of(&r.prop).is_none());
+    let wall = |p: (i32, i32)| at_wall(b, p);
+    let mut out = vec![];
+    for (k, (style, mine)) in railings::by_style(edges).into_iter().enumerate() {
+        let theirs: Vec<RailingPut> = kept_all.iter().filter(|r| style_of(&r.prop) == Some(style)).cloned().collect();
+        if !lost && kept_fits(style, &mine, &theirs, content, &wall) {
+            out.extend(theirs);
+            continue;
+        }
+        if let Some(puts) = railings::one_style(style, &mine, content, &wall, WALL, railings::style_seed(railing_seed(b, f), k))? {
+            out.extend(puts.iter().map(kept));
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+/// Whether a style's kept pieces still fit its edges: a span on each edge and none else, a
+/// post on each point some post of the style stands on and none else, each standing on its
+/// point's kind as it is now.
+fn kept_fits(style: &str, edges: &[&railings::Edge], kept: &[RailingPut], content: &Content, wall: &dyn Fn((i32, i32)) -> bool) -> bool {
+    let (_, posts) = railings::pieces(content, style);
+    let spans = railings::spans(edges);
+    let mut want: Vec<[i32; 2]> = spans.iter().map(|&(a, b)| [a.0 + b.0, a.1 + b.1]).collect();
+    want.sort();
+    let mut have: Vec<[i32; 2]> = kept.iter().filter(|r| !is_post(content, &r.prop)).map(|r| r.at).collect();
+    have.sort();
+    if want != have {
+        return false;
+    }
+    let kinds = railings::junctions(&spans, wall);
+    let stands = |kind: &str| posts.iter().any(|(_, r)| r.at.iter().any(|a| a == kind));
+    let mut want: Vec<[i32; 2]> = kinds.iter().filter(|(_, k)| stands(k)).map(|(p, _)| [p.0 * 2, p.1 * 2]).collect();
+    want.sort();
+    let mut have: Vec<[i32; 2]> = vec![];
+    for r in kept.iter().filter(|r| is_post(content, &r.prop)) {
+        let kind = kinds.get(&(r.at[0].div_euclid(2), r.at[1].div_euclid(2))).copied().unwrap_or("");
+        let on = content.props.get(&r.prop).and_then(|p| p.railing.as_ref()).is_some_and(|p| p.at.iter().any(|a| a == kind));
+        if !on {
+            return false;
+        }
+        have.push(r.at);
+    }
+    have.sort();
+    want == have
+}
+
+/// What laying a building did: whether its record changed, and what couldn't be laid.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Baked {
+    pub changed: bool,
+    pub failed: Vec<Failed>,
+}
+
+/// A floor's part that couldn't be laid (and was left as it was): the floor, why (to say in
+/// a status line), and the cells it concerns (from the building's `at`; none when it names
+/// no cell).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Failed {
+    pub floor: usize,
+    pub why: String,
+    pub cells: Vec<(i32, i32)>,
+}
+
 /// Lays what isn't laid yet for a building and keeps it in its record: on each floor, every
 /// cell with flooring whose floor's own tile is a set's and that has no tile of its own gets
 /// the one laid to fit round it (`floors::floor_laid`, what's there already holding), and its
-/// holes' railings are put together again (`railings::assemble`) and kept if they changed.
-/// True when the record changed. Laid again, nothing changes.
-pub fn bake_building(b: &mut Building, content: &Content) -> bool {
+/// holes' railings are put together again for each style whose kept pieces no longer fit its
+/// edges (`railed`). A floor whose set can't be laid keeps its bare cells bare (it stays
+/// unbaked), one whose railing can't be put together keeps its railings as they were; both
+/// say so in `failed`. Laid again, nothing changes.
+pub fn bake_building(b: &mut Building, content: &Content) -> Baked {
     let mut changed = false;
+    let mut failed = vec![];
     for f in 0..b.floors.len() {
         let FloorCells { floored, open, wells } = floor_cells(b, f, content);
         if floors::set_of(content, &b.floors[f].tile).is_some() {
             let bare: Vec<(i32, i32)> = floored.iter().copied().filter(|&(x, z)| b.floors[f].laid(x, z).is_none()).collect();
             if !bare.is_empty() {
-                let laid = floors::floor_laid(b, f, content, &floored);
-                let floor = &mut b.floors[f];
-                for (x, z) in bare {
-                    if let Some(l) = laid.get(&(x, z)) {
-                        floor.set_baked(x, z, &l.tile, l.turn, l.flip);
-                        changed = true;
+                match floors::floor_laid(b, f, content, &floored) {
+                    Ok(laid) => {
+                        let floor = &mut b.floors[f];
+                        for (x, z) in bare {
+                            if let Some(l) = laid.get(&(x, z)) {
+                                floor.set_baked(x, z, &l.tile, l.turn, l.flip);
+                                changed = true;
+                            }
+                        }
                     }
+                    Err(e) => failed.push(Failed { floor: f, why: e.to_string(), cells: e.cells }),
                 }
             }
         }
         let edges = railed_edges(b, f, &open, &wells);
-        let wall = |p: (i32, i32)| at_wall(b, p);
-        let (puts, _) = railings::assemble(&edges, content, &wall, WALL, railing_seed(b, f));
-        let mut railings: Vec<RailingPut> = puts.iter().map(kept).collect();
-        railings.sort();
-        if railings != b.floors[f].railings {
-            b.floors[f].set_railings(railings);
-            changed = true;
+        match railed(b, f, &edges, content) {
+            Ok(railings) => {
+                if railings != b.floors[f].railings {
+                    b.floors[f].set_railings(railings);
+                    changed = true;
+                }
+            }
+            Err(e) => {
+                let cells = b.floors[f].holes.iter().filter(|h| h.railing == e.style).map(|h| (h.cell[0], h.cell[1])).collect();
+                failed.push(Failed { floor: f, why: e.to_string(), cells });
+            }
         }
     }
-    changed
+    Baked { changed, failed }
 }
 
-/// Every building on a map laid: true when any record changed.
-pub fn bake_buildings(buildings: &mut [Building], content: &Content) -> bool {
-    let mut changed = false;
-    for b in buildings.iter_mut() {
-        changed |= bake_building(b, content);
+/// Every building on a map that isn't laid yet (`Building::unbaked`) laid: what changed, and
+/// what couldn't be laid (each failure's `why` starting with the building's name). One laid
+/// already is left as it is, whatever the solver would lay now.
+pub fn bake_buildings(buildings: &mut [Building], content: &Content) -> Baked {
+    let mut all = Baked::default();
+    for b in buildings.iter_mut().filter(|b| !b.unbaked(content).is_empty()) {
+        let mut baked = bake_building(b, content);
+        for e in &mut baked.failed {
+            e.why = format!("{}, floor {}: {}", b.name, e.floor + 1, e.why);
+        }
+        all.changed |= baked.changed;
+        all.failed.extend(baked.failed);
     }
-    changed
+    all
+}
+
+#[cfg(test)]
+mod tests {
+    use content::{FloorTile, Prop, RailingPiece, Space};
+
+    use super::*;
+
+    /// A hall of 3 by 2 cells floored with a set; `edges` its one tile's.
+    fn hall(edges: [&str; 4]) -> (Building, Content) {
+        let mut c = Content::default();
+        let floor = Some(FloorTile { set: "odd".into(), edges: edges.map(String::from), weight: 1.0, turns: false });
+        c.props.put(Prop { id: "odd_tile".into(), name: "Odd".into(), category: "floor".into(), footprint: [1, 1], height: 0.05, floor, ..Default::default() }, Space::Content);
+        let b = Building { id: "hall".into(), name: "Hall".into(), cells: vec!["###".into(), "###".into()], floors: vec![content::Floor { tile: "odd_tile".into(), ..Default::default() }], ..Default::default() };
+        (b, c)
+    }
+
+    #[test]
+    fn a_floor_whose_set_cant_fit_stays_bare_and_says_so() {
+        let (mut b, c) = hall(["a", "b", "c", "d"]);
+        let kept = b.clone();
+        let baked = bake_building(&mut b, &c);
+        assert!(!baked.changed, "nothing laid");
+        assert_eq!(b, kept, "the record as it was");
+        assert_eq!(baked.failed.len(), 1, "{:?}", baked.failed);
+        let e = &baked.failed[0];
+        assert_eq!((e.floor, e.cells.len()), (0, 6), "{e:?}");
+        assert!(e.why.starts_with("The odd can't fit"), "{}", e.why);
+        assert!(!b.unbaked(&c).is_empty(), "the content check still names it");
+        // on a map: the building named first
+        let mut all = [b.clone()];
+        let baked = bake_buildings(&mut all, &c);
+        assert!(baked.failed[0].why.starts_with("Hall, floor 1: The odd can't fit"), "{}", baked.failed[0].why);
+        // a set that fits: laid, and nothing failed
+        let (mut b, c) = hall(["j"; 4]);
+        let baked = bake_building(&mut b, &c);
+        assert!(baked.changed && baked.failed.is_empty(), "{baked:?}");
+        assert!(b.unbaked(&c).is_empty());
+    }
+
+    #[test]
+    fn a_railing_that_cant_be_put_together_keeps_what_was_there_and_says_so() {
+        // spans ending in "rail", the one post taking only "post": no post fits any point
+        let mut c = Content::default();
+        let rail = |id: &str, r: RailingPiece| Prop { id: id.into(), name: id.into(), category: "railing".into(), footprint: [1, 1], height: 0.9, railing: Some(r), ..Default::default() };
+        c.props.put(rail("t_span", RailingPiece { style: "t".into(), ..Default::default() }), Space::Content);
+        c.props.put(rail("t_post", RailingPiece { style: "t".into(), part: "post".into(), ends: vec![], takes: vec!["post".into()], at: content::JUNCTIONS.iter().map(|j| j.to_string()).collect(), weight: 1.0 }), Space::Content);
+        let mut b = Building { id: "hall".into(), name: "Hall".into(), cells: vec!["###".into(), "###".into(), "###".into()], floors: vec![content::Floor::default(), content::Floor::default()], ..Default::default() };
+        b.floors[1].set_hole(1, 1, Some("t"));
+        // what was put there before (by an older railing, say)
+        let before = vec![RailingPut { prop: "t_span".into(), at: [3, 2], turn: 0 }];
+        b.floors[1].set_railings(before.clone());
+        let baked = bake_building(&mut b, &c);
+        assert!(!baked.changed, "{baked:?}");
+        assert_eq!(b.floors[1].railings, before, "the railings as they were");
+        assert_eq!(baked.failed.len(), 1, "{:?}", baked.failed);
+        let e = &baked.failed[0];
+        assert_eq!((e.floor, e.cells.clone()), (1, vec![(1, 1)]), "{e:?}");
+        assert!(e.why.starts_with("The t railing can't be put together at the "), "{}", e.why);
+        // a post that takes the spans' ends: put together, and kept
+        c.props.put(rail("t_post", RailingPiece { style: "t".into(), part: "post".into(), ends: vec![], takes: vec!["rail".into()], at: content::JUNCTIONS.iter().map(|j| j.to_string()).collect(), weight: 1.0 }), Space::Content);
+        let baked = bake_building(&mut b, &c);
+        assert!(baked.changed && baked.failed.is_empty(), "{baked:?}");
+        assert_eq!(b.floors[1].railings.len(), 4 + 4, "four spans round the hole, four corner posts: {:?}", b.floors[1].railings);
+        assert!(!bake_building(&mut b, &c).changed, "laid again, nothing changes");
+    }
 }

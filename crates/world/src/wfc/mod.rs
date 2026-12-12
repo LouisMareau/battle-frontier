@@ -51,7 +51,7 @@
 //! `Budgets::steps` caps the whole solve, `backtracks` caps each run (past it the run
 //! restarts from the root, keeping pins), and `restarts` is how many runs are allowed after
 //! the first. `Budgets::unlimited()` is one run searched to the end, so its failure is always
-//! a proof. `Budgets::default()` holds placeholders until the benchmark card measures them.
+//! a proof. `Budgets::default()` (`Budgets::DEFAULT`) is as measured in docs/research/wfc-benchmark.md.
 //!
 //! A failed solve is a `Conflict`, never a half result and never a rule-breaking fallback:
 //! - `ConflictKind::Initial`: the pins, tables and constraints fail before any decision.
@@ -101,6 +101,7 @@ pub mod connected;
 pub mod count;
 pub mod dice;
 pub mod graph;
+pub mod local;
 pub mod logtab;
 pub mod maxrun;
 pub mod propagator;
@@ -154,6 +155,8 @@ pub enum BuildError {
     TooLarge,
 }
 
+#[cfg(test)]
+mod ac4;
 #[cfg(test)]
 mod oracle;
 #[cfg(test)]

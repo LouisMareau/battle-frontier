@@ -12,6 +12,7 @@ pub mod fx;
 pub mod timeline;
 pub mod gltf_in;
 pub mod gltf_out;
+pub mod golden;
 pub mod grass;
 pub mod kit;
 pub mod laid;
@@ -26,6 +27,7 @@ pub mod templates;
 pub mod trees;
 pub mod water;
 pub mod wfc;
+pub mod wfc_bench;
 
 /// How many times the solvers have run (wave function collapse: `floors::lay`,
 /// `railings::collapse`), for the tests that check where they run: a floor laid or a railing

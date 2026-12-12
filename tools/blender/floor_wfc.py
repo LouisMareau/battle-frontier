@@ -1,6 +1,8 @@
-"""Floor tiles laid by wave function collapse, by the engine's rules (crates/world/src/floors.rs),
-in plain Python: for the previews of a set of floor tiles a request makes (request_kit.layout)
-and their tests.
+"""The engine's rules for a set of floor tiles (crates/world/src/floors.rs), in plain Python: how
+a tile's edges lie (`edge`, `ways`) and what fits (`agree`, the rules checker). `lay` is a
+PREVIEW ONLY, for the pictures of a set a request makes (request_kit.layout) and their tests:
+its own small search, not the engine's solver, so its floors are never what the editor lays
+(the engine lays with the shared solver, crates/world/src/wfc, and its own seeds).
 
 A tile is (name, edges, weight, turns): its four edges' words going round from the north (the
 model's +Y in Blender, -z in the engine), then east (+X), south and west, as it's modelled; how
@@ -8,8 +10,9 @@ often it's picked among those that fit; whether it may be laid turned (a quarter
 three quarters, clockwise seen from above). Two tiles side by side fit when the edge between
 them is the same word on both. Past the cells laid only what may end there faces out: rims
 when a tile has an edge "rim" (and they face nothing else), else the words a tile has on all
-four edges, else anything. The cell with the fewest ways left is decided first, by weight;
-on a dead end it starts again from the next seed; past eight tries, what fits best. A tile put
+four edges, else anything. The preview decides the cell with the fewest ways left first, by
+weight; on a dead end it starts again from the next seed; past eight tries it lays nothing
+(None), as the engine reports a conflict: it never lays tiles that don't fit. A tile put
 by hand may lie mirrored (its east and west swapped, then turned): (name, turn, True) among
 the cells laid already; the laying itself never mirrors.
 """
@@ -39,9 +42,10 @@ def ways(tiles):
 
 
 def lay(tiles, cells, seed=1, fixed=None):
-    """`cells` ((x, z) pairs) laid with the tiles: {cell: (name, turn)}. `fixed`: cells laid
-    already {cell: (name, turn) or (name, turn, mirrored)} of these tiles, binding those next
-    to them."""
+    """A PREVIEW, not the engine's floor: `cells` ((x, z) pairs) laid with the tiles,
+    {cell: (name, turn)}, or None when no way fits in eight tries. `fixed`: cells laid already
+    {cell: (name, turn) or (name, turn, mirrored)} of these tiles, binding those next to
+    them."""
     fixed = fixed or {}
     ws = ways(tiles)
     by_name = {t[0]: t for t in tiles}
@@ -78,10 +82,9 @@ def lay(tiles, cells, seed=1, fixed=None):
                 return False
         return True
 
-    start = []
-    for b in binds:
-        alive = [fits(b, w) for w in ws]
-        start.append(alive if any(alive) else [True] * len(ws))
+    start = [[fits(b, w) for w in ws] for b in binds]
+    if not all(any(a) for a in start):
+        return None
 
     def settle(alive, changed):
         while changed:
@@ -128,22 +131,7 @@ def lay(tiles, cells, seed=1, fixed=None):
                 break
         if not stuck:
             return {c: ws[a.index(True)][:2] for c, a in zip(cells, alive)}
-    # past the tries: what agrees most with the cells decided before, the likeliest
-    chosen = [None] * len(cells)
-    for i in range(len(cells)):
-        def agrees(w):
-            n = 0
-            for s in range(4):
-                b = binds[i][s]
-                if b is None:
-                    continue
-                if b[0] == "cell" and chosen[b[1]] is not None and ws[chosen[b[1]]][2][(s + 2) % 4] == ws[w][2][s]:
-                    n += 1
-                elif b[0] == "words" and ws[w][2][s] in b[1]:
-                    n += 1
-            return (n, ws[w][3])
-        chosen[i] = max((w for w in range(len(ws)) if start[i][w]), key=agrees, default=0)
-    return {c: ws[w][:2] for c, w in zip(cells, chosen)}
+    return None
 
 
 def agree(tiles, laid):

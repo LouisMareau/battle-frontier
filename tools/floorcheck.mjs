@@ -11,10 +11,14 @@
 // on the map (four, each turned on), then mirrored both ways (four, mirrored where the
 // symmetry mirrors them), those taken away all round from one of them and the click undone in
 // one step; downloaded, the map has each cell's tile, its turn and whether it's mirrored, the
-// house's and the ground's; the house's second floor, opened over a cell with a wooden railing,
-// downloads with its railing's pieces laid (a `railings` list, the map in format 3), and the
-// game draws it, and the same map saved before anything was laid, without laying a floor or
-// putting a railing together (the `solves` hook stays 0:0).
+// house's and the ground's. Laid again on several seeds, in the house and out of doors, each
+// floor still fits. A set that can't fit (one tile with a rim on one side only, injected into
+// the bundle: a cell needs a rim on every side facing out) lays nothing, overwrites nothing,
+// and the editor says so in its status line and marks the cells (the `buildunsolved` and
+// `floorunsolved` hooks); an undo clears the marks. The house's second floor, opened over a
+// cell with a wooden railing, downloads with its railing's pieces laid (a `railings` list, the
+// map in format 3), and the game draws it, and the same map saved before anything was laid,
+// without laying a floor or putting a railing together (the `solves` hook stays 0:0).
 // Screenshots to screenshots/floor-*.png. Exits 1 when something fails.
 //     node tools/floorcheck.mjs
 import { mkdirSync, readFileSync, rmSync } from 'node:fs';
@@ -51,6 +55,12 @@ const rewrite = (path, body) => {
   const bundle = JSON.parse(body.toString('utf8'));
   bundle.files['maps/floor_test.json'] = map;
   if (raw) bundle.files['maps/floor_raw.json'] = raw;
+  // a set no floor can be laid with: one tile, a rim on its north edge only
+  bundle.files['props/odd_tile.json'] = {
+    id: 'odd_tile', name: 'Odd tile', category: 'floor', footprint: [1, 1], height: 0.05,
+    parts: [{ shape: 'box', size: [1.0, 0.05, 1.0], at: [0.0, 0.0, 0.0], color: '#c04060' }],
+    floor: { set: 'odd', edges: ['rim', 'b', 'c', 'd'], weight: 1.0 },
+  };
   for (const [file, rec] of Object.entries(bundle.files)) {
     if (file.startsWith('props/') && rec.floor?.set === 'flagstones') tiles[rec.id] = rec.floor;
   }
@@ -156,6 +166,18 @@ try {
   check('laid again: another way, every two still agreeing', JSON.stringify(again) !== JSON.stringify(first) && Object.keys(again).length === 12 && wrongAgain.length === 0,
     wrongAgain.join('; ') || 'another way');
   await shot('2-again');
+  // 3a. laid again on more seeds: each still fitting, not all the same
+  const seen = new Set([JSON.stringify(first), JSON.stringify(again)]);
+  let seedsWrong = [];
+  for (let k = 0; k < 4; k++) {
+    await press('uiTileRelay');
+    await sleep(300);
+    const more = parse(await data('buildlaid'));
+    const w = mismatches(more);
+    if (Object.keys(more).length !== 12 || w.length) seedsWrong.push(`seed ${k + 3}: ${Object.keys(more).length} cells; ${w.join('; ')}`);
+    seen.add(JSON.stringify(more));
+  }
+  check('  laid again on four more seeds: every one fitting', seedsWrong.length === 0 && seen.size >= 3, seedsWrong.join(' | ') || `${seen.size} different floors in 6 layings`);
 
   // 3b. a slab put by hand, a quarter turned: kept as it was put when the rest is laid again
   await press('uiTileBrush_flagstones_slab');
@@ -195,6 +217,17 @@ try {
   check('  the set laid again round them, fitting both (each half against another)', lies(sym['3,0'], 'flagstones_long_a', 0, true) && edge(sym['2,0'], 1) === 'long' && edge(sym['1,0'], 3) === 'long' && wrongSym.length === 0,
     wrongSym.join('; ') || `${JSON.stringify(sym['1,0'])} ${JSON.stringify(sym['2,0'])}`);
   await shot('2b-mirrored');
+
+  // 3c'. a set that can't fit painted on a laid cell: it keeps its tile, the status says why,
+  // the cell is marked
+  await press('uiTileSet_odd');
+  check("the set that can't fit as the brush", (await data('tilebrush')) === '#set:odd', await data('tilebrush'));
+  const beforeOdd = await data('buildlaid');
+  await browser.click(...(await at(10.5, 0, 8.5)));
+  await sleep(400);
+  check('  nothing laid, nothing overwritten; the cell marked, the status says why', (await data('buildlaid')) === beforeOdd && (await data('buildunsolved')) === '2,2'
+    && (await data('status')).startsWith("The odd can't fit at 2,2"), `marked "${await data('buildunsolved')}", status "${await data('status')}"`);
+  await shot('2b-unsolved');
 
   // 3d. a second floor, opened over its cell 1, 1 with a wooden railing round it
   await press('uiAddFloor');
@@ -297,12 +330,41 @@ try {
   await sleep(500);
   check('  undone in one step: all four back', (await data('floorlaid')) === mirrored, (await data('floorlaid')).slice(0, 200));
   const after6 = parse(await data('floorlaid'));
+
+  // 6b. out of doors, the set that can't fit: a click on the grass and one on a laid cell lay
+  // nothing, the status says why, both cells marked; undone, the marks go and the ground is
+  // as it was
+  await press('uiFloorSym_none');
+  await press('uiFloorSet_odd');
+  const beforeOut = await data('floorlaid');
+  await browser.click(...(await at(14.5, 0, 9.5)));
+  await sleep(300);
+  await browser.click(...(await at(14.5, 0, 7.5)));
+  await sleep(300);
+  check("the set that can't fit out of doors: nothing laid, the cells marked, the status says why", (await data('floorlaid')) === beforeOut && (await data('floorunsolved')) === '14,7;14,9'
+    && (await data('status')).startsWith("The odd can't fit at 14,7"), `marked "${await data('floorunsolved')}", status "${await data('status')}"`);
+  await shot('5b-unsolved');
+  await browser.key('z', { ctrl: true });
+  await sleep(500);
+  check('  undone: the marks gone, the ground as it was', (await data('floorunsolved')) === '' && (await data('floorlaid')) === beforeOut, `marked "${await data('floorunsolved')}"`);
+  // and the flagstones laid again round the hand-put halves on more seeds, each fitting
+  await press('uiFloorSet_flagstones');
+  let outWrong = [];
+  for (let k = 0; k < 3; k++) {
+    await press('uiFloorRelay');
+    await sleep(300);
+    const cells = parse(await data('floorlaid'));
+    const w = mismatches(Object.fromEntries(Object.entries(cells).filter(([c]) => !['13,4', '15,5', '14,7', '12,6', '11,3', '16,3', '11,8', '16,8'].includes(c))));
+    if (w.length) outWrong.push(`seed ${k + 1}: ${w.join('; ')}`);
+  }
+  check('  out of doors laid again on three more seeds: every one fitting', outWrong.length === 0, outWrong.join(' | ') || 'fitting');
+  const after6b = parse(await data('floorlaid'));
   await press('uiSave');
   await sleep(1500);
   const record = JSON.parse(readFileSync(join(downloads, 'floor_test.json'), 'utf8'));
   check('downloaded: each cell its tile, its turn, whether mirrored, whether put by hand', same(saved(record.buildings?.[0]?.floors?.[0]?.tiles), sym),
     JSON.stringify(record.buildings?.[0]?.floors?.[0]?.tiles ?? null).slice(0, 300));
-  check('  and the ground out of doors', same(saved(record.floors), after6), JSON.stringify(record.floors ?? null).slice(0, 300));
+  check('  and the ground out of doors', same(saved(record.floors), after6b), JSON.stringify(record.floors ?? null).slice(0, 300));
   const pieces = record.buildings?.[0]?.floors?.[1]?.railings ?? [];
   check('  the hole\'s railing laid: its pieces kept, the map in format 3', record.format === 3 && pieces.length > 0 && pieces.every((r) => r.prop.startsWith('wood_railing') && r.at.length === 2),
     `format ${record.format}, ${pieces.length} pieces: ${pieces.map((r) => `${r.prop} ${r.at} ${r.turn}`).join('; ')}`);

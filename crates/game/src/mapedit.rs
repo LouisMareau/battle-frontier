@@ -1180,12 +1180,22 @@ impl MapEditor {
             return false;
         }
         let unbaked = self.map.buildings.iter().filter(|b| !b.unbaked(&self.content).is_empty()).count();
-        if unbaked == 0 || !world::bake::bake_buildings(&mut self.map.buildings, &self.content) {
+        if unbaked == 0 {
+            return false;
+        }
+        let baked = world::bake::bake_buildings(&mut self.map.buildings, &self.content);
+        // what couldn't be laid stays as it was, said here (and by the content check)
+        let n = baked.failed.len();
+        let unlaid = (n > 0).then(|| format!("{n} floor{} couldn't be laid: {}", if n == 1 { "" } else { "s" }, baked.failed.iter().map(|e| e.why.as_str()).collect::<Vec<_>>().join("; ")));
+        if !baked.changed {
+            if let Some(u) = unlaid {
+                self.status = u;
+            }
             return false;
         }
         self.dirty = true;
         self.need_buildings = true;
-        self.status = format!("{unbaked} building{}: {LAID_ON_OPEN}", if unbaked == 1 { "" } else { "s" });
+        self.status = format!("{unbaked} building{}: {LAID_ON_OPEN}{}", if unbaked == 1 { "" } else { "s" }, unlaid.map(|u| format!("; {u}")).unwrap_or_default());
         true
     }
 
@@ -1199,6 +1209,7 @@ impl MapEditor {
         self.walker = None;
         self.extra_changed = true;
         self.draft = None;
+        self.floorer.unsolved.clear();
         self.selected_building = None;
         self.dirty = false;
         self.undo.clear();
@@ -1238,6 +1249,7 @@ impl MapEditor {
         self.water_sel = None;
         self.extra_changed = true;
         self.draft = None;
+        self.floorer.unsolved.clear();
         self.selected_building = None;
         self.selected = None;
         self.area = None;
@@ -1292,9 +1304,14 @@ impl MapEditor {
         stream::cost("checkpoint", t);
     }
 
-    /// After undo or redo: what was selected stays selected if it's still there.
+    /// After undo or redo: what was selected stays selected if it's still there; cells marked
+    /// unsolved aren't (what they were marked against is gone).
     fn keep_selection(&mut self) {
         self.spawner.reset();
+        self.floorer.unsolved.clear();
+        if let Some(d) = &mut self.draft {
+            d.unsolved.clear();
+        }
         self.zone_sel = self.zone_sel.filter(|&i| i < self.map.zones.len());
         self.water_sel = self.water_sel.filter(|&i| i < self.spawns.underwater.len());
         self.selected = self.selected.filter(|&i| i < self.map.props.len());

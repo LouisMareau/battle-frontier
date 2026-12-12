@@ -111,13 +111,18 @@ pub struct Budgets {
 }
 
 impl Default for Budgets {
-    /// placeholders until they are measured
     fn default() -> Budgets {
-        Budgets { steps: 1_000_000, backtracks: 1_000, restarts: 2 }
+        Budgets::DEFAULT
     }
 }
 
 impl Budgets {
+    /// As measured (docs/research/wfc-benchmark.md): 100,000 steps, about 3.5 times what a
+    /// 32 by 32 by 4 window takes when nothing backtracks, 0.2 to 0.4 s at the slowest step
+    /// measured before giving up; 1,000 backtracks a run (the hardest 16 by 16 by 4 kit
+    /// measured needs about 800); two restarts.
+    pub const DEFAULT: Budgets = Budgets { steps: 100_000, backtracks: 1_000, restarts: 2 };
+
     /// No limit: one run, searched to the end (a failure is then always a proof).
     pub fn unlimited() -> Budgets {
         Budgets { steps: u64::MAX, backtracks: u64::MAX, restarts: 0 }

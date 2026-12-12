@@ -17,10 +17,14 @@ use world::WorldMap;
 /// The pinned digests: a map's id and its buildings' digest. A map with no buildings has an
 /// empty scene (`EMPTY`), so only maps with buildings are listed.
 const PINNED: &[(&str, u64)] = &[
-    // the committed route_1's building, until the newer route_1 without one is merged
-    ("route_1", 0x9649647e140f89c6),
+    // the committed route_1's building, until the newer route_1 without one is merged; its
+    // railings (unbaked in the file) put together by the shared solver (0x9649647e140f89c6
+    // by the railings' own)
+    ("route_1", 0xe773021dc927d39e),
     ("test_meadow", 0x3af14fb67f2373c8),
-    ("railed_house", 0xd1f32ae01c12e07f),
+    // its flagstones and railings laid by the shared solver (0xd1f32ae01c12e07f by the floors'
+    // and railings' own, 0x4dad83b2f84c7269 with the floors' alone ported)
+    ("railed_house", 0xccc488d3010325bc),
 ];
 
 /// The solve counts are the crate's, so the tests that read them run one at a time.
@@ -99,7 +103,7 @@ fn the_games_buildings_mesh_as_pinned() {
         let mut w = world::load_map(&root, &content, id).unwrap();
         // laid as the editor lays it (what the map file has already stays), then drawn from
         // that alone: the drawing lays nothing
-        let baked = world::bake::bake_buildings(&mut w.buildings, &content);
+        let baked = world::bake::bake_buildings(&mut w.buildings, &content).changed;
         let before = world::solves::so_far();
         let scene = world::buildings::buildings(&w, &content, lh, None, &models);
         let after = world::solves::so_far();
@@ -149,7 +153,7 @@ fn the_railed_house_is_laid_once_and_meshes_as_pinned() {
     assert!(!house.unbaked(&content).is_empty(), "the content check says so");
     // laid: the floors' set once, each railing style put together once
     let before = world::solves::so_far();
-    let changed = world::bake::bake_building(&mut w.buildings[0], &content);
+    let changed = world::bake::bake_building(&mut w.buildings[0], &content).changed;
     let after = world::solves::so_far();
     assert!(changed);
     assert_eq!((after.0 - before.0, after.1 - before.1), (1, 3), "floors laid, railings put together");
@@ -174,14 +178,85 @@ fn the_railed_house_is_laid_once_and_meshes_as_pinned() {
     // laid again: the same, and nothing to lay
     let kept = w.buildings[0].clone();
     let before = world::solves::so_far();
-    assert!(!world::bake::bake_building(&mut w.buildings[0], &content), "laid again, nothing changes");
+    assert!(!world::bake::bake_building(&mut w.buildings[0], &content).changed, "laid again, nothing changes");
     let after = world::solves::so_far();
     assert_eq!(after.0 - before.0, 0, "no floor to lay again");
     assert_eq!(w.buildings[0], kept);
     // a hole closed: its railing pieces go, the others stay as they were
     let mut other = kept.clone();
     other.floors[1].set_hole(3, 2, None);
-    assert!(world::bake::bake_building(&mut other, &content));
+    assert!(world::bake::bake_building(&mut other, &content).changed);
     assert!(other.floors[1].railings.iter().all(|p| !p.prop.starts_with("stone_")), "the stone railing went with its hole");
     assert!(other.floors[1].railings.iter().all(|p| kept.floors[1].railings.contains(p)), "the others as they were");
+}
+
+/// Opening a map lays only what isn't laid yet: a building laid already keeps its records as
+/// they are, whatever the solver would lay now (the editor's `bake_opened` and `bake-maps`
+/// go through `bake_buildings`). And laying a building again keeps each railing style whose
+/// pieces still fit its holes: here the house's iron railing put together from another seed
+/// (as an older solver might have) stays as it is, opened or laid again; only a style whose
+/// holes change is put together again.
+#[test]
+fn opening_a_map_rewrites_no_building_laid_already() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let root = root();
+    let mut content = content::disk::load(&root);
+    // every committed map opened: its buildings laid already unchanged
+    for entry in std::fs::read_dir(root.join("content/data/maps")).unwrap().flatten() {
+        let path = entry.path();
+        if path.extension().is_none_or(|e| e != "json") {
+            continue;
+        }
+        let id = path.file_stem().unwrap().to_string_lossy().to_string();
+        let mut w = world::load_map(&root, &content, &id).unwrap();
+        let before = w.buildings.clone();
+        let _ = world::bake::bake_buildings(&mut w.buildings, &content);
+        for (was, now) in before.iter().zip(&w.buildings) {
+            if was.unbaked(&content).is_empty() {
+                assert_eq!(was, now, "{id}: building {} was laid already, and opening the map changed it", was.id);
+            }
+        }
+    }
+    // the house laid, then its iron railing as another seed puts it together
+    let text = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/maps/railed_house.json")).unwrap();
+    let m: Map = serde_json::from_str(&text).unwrap();
+    content.maps.put(m.clone(), Space::Content);
+    let mut w = WorldMap::from_chunks(&m, &[]);
+    w.know_doors(&content);
+    assert!(world::bake::bake_building(&mut w.buildings[0], &content).changed);
+    let house = &w.buildings[0];
+    let cells = world::bake::floor_cells(house, 1, &content);
+    let edges = world::bake::railed_edges(house, 1, &cells.open, &cells.wells);
+    let iron: Vec<&world::railings::Edge> = edges.iter().filter(|e| e.style == "iron").collect();
+    let wall = |p: (i32, i32)| world::bake::at_wall(house, p);
+    let is_iron = |r: &content::RailingPut| r.prop.starts_with("iron_");
+    let mine: Vec<content::RailingPut> = house.floors[1].railings.iter().filter(|r| is_iron(r)).cloned().collect();
+    let other = (1..200u64)
+        .map(|s| {
+            let puts = world::railings::one_style("iron", &iron, &content, &wall, world::buildings::WALL, s).unwrap().unwrap();
+            let mut kept: Vec<content::RailingPut> = puts.iter().map(|p| content::RailingPut { prop: p.prop.clone(), at: [(p.at.x * 2.0).round() as i32, (p.at.z * 2.0).round() as i32], turn: p.turn.round() as u16 }).collect();
+            kept.sort();
+            kept
+        })
+        .find(|k| *k != mine)
+        .expect("another seed, another iron railing");
+    let mut older = house.clone();
+    let mut pieces: Vec<content::RailingPut> = older.floors[1].railings.iter().filter(|r| !is_iron(r)).cloned().collect();
+    pieces.extend(other.clone());
+    older.floors[1].set_railings(pieces);
+    assert!(older.unbaked(&content).is_empty());
+    // opened, and laid again: kept as it is
+    let mut map = [older.clone()];
+    let baked = world::bake::bake_buildings(&mut map, &content);
+    assert!(!baked.changed && baked.failed.is_empty(), "{baked:?}");
+    assert_eq!(map[0], older, "opened: the older iron railing kept");
+    let mut again = older.clone();
+    assert!(!world::bake::bake_building(&mut again, &content).changed, "laid again: the older iron railing still fits, kept");
+    assert_eq!(again, older);
+    // the stone hole closed: the stone railing goes, the iron and wood ones stay as they were
+    again.floors[1].set_hole(3, 2, None);
+    assert!(world::bake::bake_building(&mut again, &content).changed);
+    assert!(again.floors[1].railings.iter().all(|p| !p.prop.starts_with("stone_")));
+    assert!(other.iter().all(|p| again.floors[1].railings.contains(p)), "the older iron railing as it was");
+    assert!(again.floors[1].railings.iter().all(|p| older.floors[1].railings.contains(p)), "nothing else put together again");
 }

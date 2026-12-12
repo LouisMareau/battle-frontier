@@ -14,7 +14,7 @@ use egui::RichText;
 use glam::Vec3;
 use render::scene::{Shape, ShapeKind};
 
-use super::floors::{brush_set, centre_at, flip_button, flooring_of, floorings, laid_hook, set_tiles, tile_of, turn_button, Mirroring, SET};
+use super::floors::{brush_set, centre_at, flip_button, flooring_of, floorings, laid_hook, set_tiles, tile_of, turn_button, unlaid_status, unsolved_hook, Mirroring, SET, UNSOLVED};
 use super::{hint, pick, section, warn, MapEditor};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -68,6 +68,15 @@ fn set_flooring(floor: &mut Floor, tile: String) {
     if floor.tile != tile {
         floor.tile = tile;
         floor.tiles.retain(|t| t.by_hand);
+    }
+}
+
+/// `cells` of floor `f` marked unsolved too (each once).
+fn mark_floor(marks: &mut Vec<(usize, (i32, i32))>, f: usize, cells: &[(i32, i32)]) {
+    for &c in cells {
+        if !marks.contains(&(f, c)) {
+            marks.push((f, c));
+        }
     }
 }
 
@@ -137,6 +146,9 @@ pub(super) struct Draft {
     pub tile_mirror: Mirroring,
     /// the building as it was when last laid (`bake_draft`): laid again once it differs
     pub baked: Option<Building>,
+    /// Flooring: the cells a set's tiles couldn't be laid on, by floor (marked till a laying
+    /// lays them; the editor's own, never saved)
+    pub unsolved: Vec<(usize, (i32, i32))>,
 }
 
 /// The tiles laid on a floor's `cells` (those with a tile of their own: a set's laid to fit,
@@ -289,6 +301,7 @@ impl MapEditor {
             tile_flip: false,
             tile_mirror: Mirroring::default(),
             baked: None,
+            unsolved: vec![],
             step: if editing.is_some() { Step::Design } else { Step::Footprint },
             editing,
             cells,
@@ -358,12 +371,22 @@ impl MapEditor {
         if d.baked.as_ref() == Some(&d.b) {
             return false;
         }
-        let changed = world::bake::bake_building(&mut d.b, &content);
+        let bare = |b: &Building, &(f, (x, z)): &(usize, (i32, i32))| b.floors.get(f).is_some_and(|fl| fl.laid(x, z).is_none());
+        let was_bare: Vec<(usize, (i32, i32))> = d.unsolved.iter().filter(|m| bare(&d.b, m)).copied().collect();
+        let baked = world::bake::bake_building(&mut d.b, &content);
         d.baked = Some(d.b.clone());
-        if changed {
+        // marks the laying laid go; what it couldn't lay is marked, and said
+        d.unsolved.retain(|m| !(was_bare.contains(m) && !bare(&d.b, m)));
+        for e in &baked.failed {
+            mark_floor(&mut d.unsolved, e.floor, &e.cells);
+        }
+        if let Some(e) = baked.failed.first() {
+            self.status = format!("Floor {}: {}: nothing changed, the cells are marked", e.floor + 1, e.why);
+        }
+        if baked.changed {
             self.need_buildings = true;
         }
-        changed
+        baked.changed
     }
 
     fn confirm_building(&mut self) {
@@ -715,8 +738,19 @@ impl MapEditor {
             Some(set) => {
                 let around: Vec<(i32, i32)> = floored(&d.b, f, &content).into_iter().filter(|&c| c != (x, z)).collect();
                 let fixed = laid_tiles(&d.b.floors[f], &around);
+                // (kept in the stroke even when it can't fit: laid again with the others as it
+                // ends)
                 d.stroke_cells.push((x, z));
-                world::floors::lay(&content, set, &[(x, z)], &fixed, seed_of(&d.b, f, (x as u64) << 20 ^ z as u64)).remove(&(x, z))
+                match world::floors::lay(&content, set, &[(x, z)], &fixed, seed_of(&d.b, f, (x as u64) << 20 ^ z as u64)) {
+                    Ok(mut laid) => {
+                        d.unsolved.retain(|&m| m != (f, (x, z)));
+                        laid.remove(&(x, z))
+                    }
+                    Err(e) => {
+                        mark_floor(&mut d.unsolved, f, &e.cells);
+                        return Err(unlaid_status(&e));
+                    }
+                }
             }
             None => None,
         };
@@ -752,7 +786,8 @@ impl MapEditor {
     }
 
     /// Cells of the floor being designed laid again with the brush's set, all together, to fit
-    /// each other and what's round them: true when any changed.
+    /// each other and what's round them: true when any changed. When they can't be: none
+    /// changes, the status line says why and the cells are marked.
     fn relay(&mut self, cells: &[(i32, i32)], salt: u64) -> bool {
         self.bake_draft();
         let content = self.content.clone();
@@ -761,7 +796,15 @@ impl MapEditor {
         let f = d.floor;
         let around: Vec<(i32, i32)> = floored(&d.b, f, &content).into_iter().filter(|c| !cells.contains(c)).collect();
         let fixed = laid_tiles(&d.b.floors[f], &around);
-        let laid = world::floors::lay(&content, &set, cells, &fixed, seed_of(&d.b, f, salt));
+        let laid = match world::floors::lay(&content, &set, cells, &fixed, seed_of(&d.b, f, salt)) {
+            Ok(laid) => laid,
+            Err(e) => {
+                mark_floor(&mut d.unsolved, f, &e.cells);
+                self.status = unlaid_status(&e);
+                return false;
+            }
+        };
+        d.unsolved.retain(|m| !(m.0 == f && laid.contains_key(&m.1)));
         let floor = &mut d.b.floors[f];
         let mut changed = false;
         for ((x, z), l) in laid {
@@ -837,6 +880,10 @@ impl MapEditor {
                         // the floor's holes, and the cell under the pointer
                         for h in d.b.floors[d.floor].holes.iter().filter(|_| d.floor > 0) {
                             overlays.push(rect(ox + h.cell[0] as f32 + 0.5, y - 0.02, oz + h.cell[1] as f32 + 0.5, 0.9, 0.9, [0.1, 0.12, 0.3, 0.35]));
+                        }
+                        // the cells a set's tiles couldn't be laid on, in red
+                        for &(_, (x, z)) in d.unsolved.iter().filter(|m| m.0 == d.floor) {
+                            overlays.push(rect(ox + x as f32 + 0.5, y - 0.01, oz + z as f32 + 0.5, 0.9, 0.9, UNSOLVED));
                         }
                         if let Some((x, z)) = d.hover_cell.filter(|_| !d.tile_mirror.picking) {
                             let c = if d.tile_brush == HOLE { [1.0, 0.55, 0.3, 0.5] } else { [1.0, 1.0, 1.0, 0.45] };
@@ -1279,6 +1326,7 @@ impl MapEditor {
         crate::platform::set_hook("wallface", if d.inner_face { "inside" } else { "outside" });
         crate::platform::set_hook("tilebrush", &d.tile_brush);
         crate::platform::set_hook("buildlaid", &laid_hook(&fl.tiles));
+        crate::platform::set_hook("buildunsolved", &unsolved_hook(&d.unsolved.iter().filter(|m| m.0 == d.floor).map(|m| m.1).collect::<Vec<_>>()));
         crate::platform::set_hook("tileturn", &d.tile_turn.to_string());
         crate::platform::set_hook("tileflip", if d.tile_flip { "1" } else { "" });
         crate::platform::set_hook("tilesym", d.tile_mirror.symmetry.key());
@@ -1430,6 +1478,55 @@ mod tests {
         let text = content::to_text(&record);
         assert!(text.contains("\"format\": 3,") && text.contains("\"railings\": ["), "{text}");
         // (that drawing it lays nothing is the world crate's to show: `building_meshes`)
+    }
+
+    /// A floor of a set whose tiles can't fit (one rim, and a cell needs one on every side
+    /// facing out): laying it lays nothing, overwrites nothing,
+    /// says why in the status line and marks the cells (on that floor, for the checks too);
+    /// a laying that fits clears the marks of the cells it lays.
+    #[test]
+    fn a_set_that_cant_fit_lays_nothing_and_marks_its_cells() {
+        let mut c = content_with_the_railed_house();
+        let floor = Some(content::FloorTile { set: "odd".into(), edges: ["rim", "b", "c", "d"].map(String::from), weight: 1.0, turns: false });
+        c.props.put(content::Prop { id: "odd_tile".into(), name: "Odd".into(), category: "floor".into(), footprint: [1, 1], height: 0.05, floor, ..Default::default() }, content::Space::Content);
+        let mut ed = editor(c, false);
+        ed.map = world::WorldMap::new("yard", "Yard", 12, 10, "grass");
+        ed.start_building(None);
+        ed.draft.as_mut().unwrap().cells = (0..3).flat_map(|x| (0..2).map(move |z| (2 + x, 2 + z))).collect();
+        ed.open_design();
+        // the floor's own tile the odd set's: nothing laid, the floor's cells marked
+        ed.draft.as_mut().unwrap().b.floors[0].tile = "odd_tile".into();
+        ed.bake_draft();
+        let d = ed.draft.as_ref().unwrap();
+        assert!(d.b.floors[0].tiles.is_empty(), "nothing laid");
+        assert_eq!(unsolved_hook(&d.unsolved.iter().map(|m| m.1).collect::<Vec<_>>()), "0,0;0,1;1,0;1,1;2,0;2,1");
+        assert!(ed.status.starts_with("Floor 1: The odd can't fit"), "{}", ed.status);
+        // the flagstones instead: laid, the marks gone
+        ed.draft.as_mut().unwrap().b.floors[0].tile = "flagstones_slab".into();
+        assert!(ed.bake_draft());
+        let d = ed.draft.as_ref().unwrap();
+        assert_eq!(d.b.floors[0].tiles.len(), 6);
+        assert!(d.unsolved.is_empty(), "{:?}", d.unsolved);
+        // the odd set painted on a laid cell: it keeps its tile, the cell marked, Err says why
+        let kept = d.b.floors[0].clone();
+        let d = ed.draft.as_mut().unwrap();
+        d.tile_brush = format!("{SET}odd");
+        d.clicks = Clicks::Tiles;
+        let why = ed.lay_cell(1, 1, 0, false).unwrap_err();
+        assert!(why.starts_with("The odd can't fit at 1,1"), "{why}");
+        let d = ed.draft.as_ref().unwrap();
+        assert_eq!(d.b.floors[0], kept, "nothing overwritten");
+        assert_eq!(d.unsolved, vec![(0, (1, 1))]);
+        // laid again with it: nothing changes, all its cells marked
+        assert!(!ed.relay(&[(0, 0), (1, 0)], 7));
+        let d = ed.draft.as_ref().unwrap();
+        assert_eq!(d.b.floors[0], kept);
+        assert_eq!(d.unsolved.len(), 3, "{:?}", d.unsolved);
+        assert!(ed.status.starts_with("The odd can't fit"), "{}", ed.status);
+        // laid again with the flagstones: the cells it lays unmarked
+        ed.draft.as_mut().unwrap().tile_brush = format!("{SET}flagstones");
+        ed.relay(&[(0, 0), (1, 0)], 7);
+        assert_eq!(ed.draft.as_ref().unwrap().unsolved, vec![(0, (1, 1))]);
     }
 
     /// A laid floor given another flooring (Style: Floor) is laid with that one: what was

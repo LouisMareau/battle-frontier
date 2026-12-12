@@ -4,7 +4,8 @@
 //!   bake-maps               every map in content/
 //!   bake-maps --temporary   and those in temporary/ too
 //! Writes only the files whose text changes (a map in chunk files: its header), and says of
-//! each map whether it was laid or already was. Run from the project folder (or set
+//! each map whether it was laid or already was. What couldn't be laid (a set whose tiles can't
+//! fit) is left as it was and said on stderr, and the run then exits 1. Run from the project folder (or set
 //! GAME_ROOT).
 
 use std::path::{Path, PathBuf};
@@ -12,15 +13,17 @@ use std::path::{Path, PathBuf};
 use content::{disk, to_text, Map, Space};
 
 /// The map laid and as it's saved (its format the one it needs now), or none when there was
-/// nothing to lay.
-fn baked(root: &Path, space: Space, m: &Map, content: &content::Content) -> Result<Option<Map>, String> {
+/// nothing to lay; and what couldn't be laid (left as it was).
+fn baked(root: &Path, space: Space, m: &Map, content: &content::Content) -> Result<(Option<Map>, Vec<String>), String> {
     let mut m = m.clone();
-    if !world::bake::bake_buildings(&mut m.buildings, content) {
-        return Ok(None);
+    let baked = world::bake::bake_buildings(&mut m.buildings, content);
+    let failed = baked.failed.into_iter().map(|e| e.why).collect();
+    if !baked.changed {
+        return Ok((None, failed));
     }
     let chunks = if m.chunked() { disk::read_chunks(root, space, &m)? } else { vec![] };
     m.format = m.format.max(m.format_for(&m.cells(&chunks)));
-    Ok(Some(m))
+    Ok((Some(m), failed))
 }
 
 fn main() {
@@ -37,7 +40,14 @@ fn main() {
         let m = &e.value;
         let path = root.join(e.space.dir()).join("data").join("maps").join(format!("{}.json", m.id));
         let was = std::fs::read_to_string(&path).unwrap_or_default().replace("\r\n", "\n");
-        match baked(&root, e.space, m, &content) {
+        let laid_now = baked(&root, e.space, m, &content).map(|(m, unlaid)| {
+            for why in &unlaid {
+                eprintln!("{}: couldn't lay {why}", path.display());
+            }
+            failed += unlaid.len();
+            m
+        });
+        match laid_now {
             Ok(Some(m)) if to_text(&m) != was => match disk::save(&root, e.space, &m) {
                 Ok(p) => {
                     laid += 1;

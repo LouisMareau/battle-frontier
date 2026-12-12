@@ -1787,7 +1787,8 @@ def floor_tile(job, name, objects, edges, weight=1.0, turns=False):
 
 def layout(job, cells=(8, 6), size=900, seed=1):
     """The set laid on `cells` (across, along) by wave function collapse, by the game's rules
-    (floor_wfc.py): each tile's meshes copied onto its cells, turned, and rendered from above
+    (floor_wfc.py; a preview only: the editor lays with the engine's own solver, so its floors
+    differ): each tile's meshes copied onto its cells, turned, and rendered from above
     (layout.png) and slanting (layout_side.png), then taken away; what doesn't fit is printed
     (nothing: every two side by side agree). Returns the files, for `compare` and
     `finish_floor_set`."""
@@ -1798,6 +1799,8 @@ def layout(job, cells=(8, 6), size=900, seed=1):
         raise ValueError("no tiles to lay: make each with kit.floor_tile(job, ...) first")
     w, h = cells
     laid = fw.lay(tiles, [(x, z) for z in range(h) for x in range(w)], seed)
+    if laid is None:
+        raise ValueError(f"the set can't be laid to fit on {w} x {h} cells (no way agrees with what's round it, as the engine would report): change the tiles' edges")
     wrong = fw.agree(tiles, laid)
     for line in wrong[:12]:
         print(f"layout: {line}", flush=True)
