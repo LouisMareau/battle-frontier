@@ -62,6 +62,15 @@ fn floor_middle(b: &Building) -> Option<(i32, i32)> {
     Some((x0 + x1 + 1, z0 + z1 + 1))
 }
 
+/// A floor given another flooring of its own: what was laid for the old one goes (laid
+/// again with the new one's set, or its tile everywhere), what was put by hand stays.
+fn set_flooring(floor: &mut Floor, tile: String) {
+    if floor.tile != tile {
+        floor.tile = tile;
+        floor.tiles.retain(|t| t.by_hand);
+    }
+}
+
 fn seed_of(b: &Building, f: usize, salt: u64) -> u64 {
     b.id.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, c| (h ^ c as u64).wrapping_mul(0x100_0000_01b3)) ^ (f as u64).wrapping_mul(0x9e37_79b9) ^ salt.wrapping_mul(0x2545_f491_4f6c_dd1d)
 }
@@ -126,6 +135,15 @@ pub(super) struct Draft {
     pub tile_flip: bool,
     /// Flooring: what's put by hand put again round a centre (none picked: the floor's middle)
     pub tile_mirror: Mirroring,
+    /// the building as it was when last laid (`bake_draft`): laid again once it differs
+    pub baked: Option<Building>,
+}
+
+/// The tiles laid on a floor's `cells` (those with a tile of their own: a set's laid to fit,
+/// or put by hand), what a set's laying fits round. Never lays: the draft is laid already
+/// (`MapEditor::bake_draft`).
+fn laid_tiles(floor: &Floor, cells: &[(i32, i32)]) -> std::collections::HashMap<(i32, i32), world::floors::Laid> {
+    cells.iter().filter_map(|&(x, z)| floor.laid(x, z).map(|t| ((x, z), world::floors::Laid { tile: t.tile.clone(), turn: t.turn, flip: t.flip }))).collect()
 }
 
 fn first_of(ed: &MapEditor, category: &str) -> Option<String> {
@@ -270,6 +288,7 @@ impl MapEditor {
             tile_turn: 0,
             tile_flip: false,
             tile_mirror: Mirroring::default(),
+            baked: None,
             step: if editing.is_some() { Step::Design } else { Step::Footprint },
             editing,
             cells,
@@ -329,7 +348,26 @@ impl MapEditor {
         self.need_buildings = true;
     }
 
+    /// The building being designed laid as the editor lays it (`world::bake`: its set floors'
+    /// tiles, its holes' railings put together), whenever it changed since it was last laid:
+    /// what's drawn and what's saved is what was laid, and drawing lays nothing. True when
+    /// laying changed it.
+    pub(super) fn bake_draft(&mut self) -> bool {
+        let content = self.content.clone();
+        let Some(d) = &mut self.draft else { return false };
+        if d.baked.as_ref() == Some(&d.b) {
+            return false;
+        }
+        let changed = world::bake::bake_building(&mut d.b, &content);
+        d.baked = Some(d.b.clone());
+        if changed {
+            self.need_buildings = true;
+        }
+        changed
+    }
+
     fn confirm_building(&mut self) {
+        self.bake_draft();
         let taken = self.taken(self.draft.as_ref().and_then(|d| d.editing));
         let Some(d) = &mut self.draft else { return };
         let content = self.content.clone();
@@ -658,6 +696,8 @@ impl MapEditor {
     /// mirrored first or not: Ok(true) when it changed. A hole only above the ground floor and
     /// where nothing stands; the stairs' way up stays open.
     fn lay_cell(&mut self, x: i32, z: i32, turn: u8, flip: bool) -> Result<bool, String> {
+        // (laid as it is, so what a set's tile fits round is all there)
+        self.bake_draft();
         let content = self.content.clone();
         let stairs = |id: &str| content.props.get(id).filter(|p| p.category == "stairs").map(|p| p.footprint);
         let standing: Vec<String> = {
@@ -674,7 +714,7 @@ impl MapEditor {
             Some(_) if d.stroke_cells.contains(&(x, z)) => return Ok(false),
             Some(set) => {
                 let around: Vec<(i32, i32)> = floored(&d.b, f, &content).into_iter().filter(|&c| c != (x, z)).collect();
-                let fixed = world::floors::floor_laid(&d.b, f, &content, &around);
+                let fixed = laid_tiles(&d.b.floors[f], &around);
                 d.stroke_cells.push((x, z));
                 world::floors::lay(&content, set, &[(x, z)], &fixed, seed_of(&d.b, f, (x as u64) << 20 ^ z as u64)).remove(&(x, z))
             }
@@ -685,7 +725,12 @@ impl MapEditor {
         let state = |floor: &content::Floor| (floor.tile_at(x, z).to_string(), floor.laid(x, z).map(|t| (t.turn, t.flip, t.by_hand)), floor.hole(x, z).map(|h| h.railing.clone()));
         let before = state(floor);
         if let Some(l) = set_tile {
+            // (kept even as the floor's own tile unturned: a cell of a set's floor with no
+            // tile of its own isn't laid yet)
             floor.set_laid(x, z, &l.tile, l.turn);
+            if floor.laid(x, z).is_none() {
+                floor.set_baked(x, z, &l.tile, l.turn, false);
+            }
         } else if d.tile_brush.starts_with(SET) {
             return Ok(false);
         } else if by_hand {
@@ -709,18 +754,19 @@ impl MapEditor {
     /// Cells of the floor being designed laid again with the brush's set, all together, to fit
     /// each other and what's round them: true when any changed.
     fn relay(&mut self, cells: &[(i32, i32)], salt: u64) -> bool {
+        self.bake_draft();
         let content = self.content.clone();
         let Some(d) = &mut self.draft else { return false };
         let Some(set) = d.tile_brush.strip_prefix(SET).map(str::to_string) else { return false };
         let f = d.floor;
         let around: Vec<(i32, i32)> = floored(&d.b, f, &content).into_iter().filter(|c| !cells.contains(c)).collect();
-        let fixed = world::floors::floor_laid(&d.b, f, &content, &around);
+        let fixed = laid_tiles(&d.b.floors[f], &around);
         let laid = world::floors::lay(&content, &set, cells, &fixed, seed_of(&d.b, f, salt));
         let floor = &mut d.b.floors[f];
         let mut changed = false;
         for ((x, z), l) in laid {
             if floor.laid(x, z).map(|t| (t.tile.as_str(), t.turn)) != Some((l.tile.as_str(), l.turn)) {
-                floor.set_laid(x, z, &l.tile, l.turn);
+                floor.set_baked(x, z, &l.tile, l.turn, false);
                 changed = true;
             }
         }
@@ -990,7 +1036,7 @@ impl MapEditor {
             // set's tile is laid with the set, to fit)
             let mut own = flooring_of(&content, &d.b.floors[d.floor].tile);
             if pick(ui, "tile", &mut own, &tiles) {
-                d.b.floors[d.floor].tile = tile_of(&content, &own);
+                set_flooring(&mut d.b.floors[d.floor], tile_of(&content, &own));
                 changed = true;
             }
             ui.end_row();
@@ -1173,7 +1219,10 @@ impl MapEditor {
                     }
                 }
                 let fl = &d.b.floors[d.floor];
-                let (n, h) = (fl.tiles.len(), fl.holes.len());
+                // (the cells laid with the floor's own set are of its flooring)
+                let own_set = world::floors::set_of(&content, &fl.tile);
+                let n = fl.tiles.iter().filter(|t| t.by_hand || own_set.is_none() || world::floors::set_of(&content, &t.tile) != own_set).count();
+                let h = fl.holes.len();
                 ui.label(format!("{n} cell{} of another flooring, {h} hole{}", if n == 1 { "" } else { "s" }, if h == 1 { "" } else { "s" }));
                 let all = ui.add_enabled(n + h > 0, egui::Button::new("All as the floor").small()).on_hover_text("Every cell of this floor back to its own flooring, its holes closed");
                 if all.clicked() {
@@ -1317,6 +1366,153 @@ impl MapEditor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+
+    fn root() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+    }
+
+    /// The game's own content (its floor sets and railing styles), and the world crate's
+    /// fixture map whose house is laid in nothing yet (`railed_house`).
+    fn content_with_the_railed_house() -> content::Content {
+        let mut c = content::disk::load(&root());
+        let text = std::fs::read_to_string(root().join("crates/world/tests/fixtures/maps/railed_house.json")).unwrap();
+        c.maps.put(serde_json::from_str::<content::Map>(&text).unwrap(), content::Space::Content);
+        c
+    }
+
+    fn editor(c: content::Content, play: bool) -> MapEditor {
+        let dir = std::env::temp_dir().join(if play { "battle-frontier-build-play" } else { "battle-frontier-build" });
+        let mut ed = MapEditor::new(Arc::new(c), None, crate::platform::Files::new(dir.to_str().unwrap()));
+        ed.play = play;
+        ed
+    }
+
+    /// A building designed with a flagstones floor and a railed hole is laid as it's designed
+    /// and confirmed laid: every cell its tile, the railing's pieces kept, the map saved as
+    /// format 3 and nothing left for the content check to say. Drawing it would lay nothing.
+    #[test]
+    fn a_building_designed_is_laid_and_saved_so() {
+        let mut ed = editor(content_with_the_railed_house(), false);
+        ed.map = world::WorldMap::new("yard", "Yard", 12, 10, "grass");
+        ed.start_building(None);
+        let d = ed.draft.as_mut().unwrap();
+        d.cells = (0..4).flat_map(|x| (0..3).map(move |z| (2 + x, 2 + z))).collect();
+        ed.open_design();
+        let d = ed.draft.as_mut().unwrap();
+        assert_eq!(d.step, Step::Design);
+        d.b.floors[0].tile = "flagstones_slab".into();
+        d.b.floors.push(Floor { tile: "wood_floor".into(), holes: vec![content::Hole { cell: [1, 1], railing: "wood".into() }], ..Default::default() });
+        // laid before it's drawn (as `sync` does each frame); laid again only once it changes
+        assert!(ed.bake_draft());
+        assert!(!ed.bake_draft(), "laid already");
+        let b = &ed.draft.as_ref().unwrap().b;
+        assert_eq!(b.floors[0].tiles.len(), 12, "every cell of the flagstones floor its tile");
+        assert!(!b.floors[1].railings.is_empty(), "the hole's railing put together");
+        assert!(b.unbaked(&ed.content).is_empty());
+        // a cell laid with the set by hand: the rest holds, every cell still has its tile
+        let d = ed.draft.as_mut().unwrap();
+        d.tile_brush = format!("{SET}flagstones");
+        d.clicks = Clicks::Tiles;
+        assert!(ed.lay_cell(0, 0, 0, false).is_ok());
+        ed.bake_draft();
+        assert_eq!(ed.draft.as_ref().unwrap().b.floors[0].tiles.len(), 12);
+        // confirmed: on the map as laid, saved as format 3 with its railings
+        ed.confirm_building();
+        assert!(ed.draft.is_none(), "{}", ed.status);
+        let b = &ed.map.buildings[0];
+        assert_eq!(b.floors[0].tiles.len(), 12);
+        assert!(!b.floors[1].railings.is_empty());
+        assert!(b.unbaked(&ed.content).is_empty());
+        let (record, _) = ed.map.records();
+        assert_eq!(record.format, content::MAP_FORMAT);
+        let text = content::to_text(&record);
+        assert!(text.contains("\"format\": 3,") && text.contains("\"railings\": ["), "{text}");
+        // (that drawing it lays nothing is the world crate's to show: `building_meshes`)
+    }
+
+    /// A laid floor given another flooring (Style: Floor) is laid with that one: what was
+    /// laid for the old one goes, a tile put by hand stays.
+    #[test]
+    fn a_floor_given_another_flooring_is_laid_with_it() {
+        let mut ed = editor(content_with_the_railed_house(), false);
+        ed.map = world::WorldMap::new("yard", "Yard", 12, 10, "grass");
+        ed.start_building(None);
+        let d = ed.draft.as_mut().unwrap();
+        d.cells = (0..4).flat_map(|x| (0..3).map(move |z| (2 + x, 2 + z))).collect();
+        ed.open_design();
+        let d = ed.draft.as_mut().unwrap();
+        d.b.floors[0].tile = "flagstones_slab".into();
+        d.b.floors[0].set_tile(1, 1, "wood_floor");
+        d.b.floors[0].tiles.iter_mut().for_each(|t| t.by_hand = true);
+        assert!(ed.bake_draft());
+        assert_eq!(ed.draft.as_ref().unwrap().b.floors[0].tiles.len(), 12);
+        // a plain flooring: only the hand-put tile is kept, the others show the floor's own
+        let fl = &mut ed.draft.as_mut().unwrap().b.floors[0];
+        set_flooring(fl, "wood_floor".into());
+        assert_eq!(fl.tile, "wood_floor");
+        assert!(fl.tiles.len() == 1 && fl.tiles[0].by_hand && fl.tiles[0].cell == [1, 1], "{:?}", fl.tiles);
+        ed.bake_draft();
+        let fl = &ed.draft.as_ref().unwrap().b.floors[0];
+        assert!(fl.tiles.iter().all(|t| t.by_hand), "a plain floor lays nothing");
+        // a set's tile again: every floored cell laid with the set, the hand-put one kept
+        let fl = &mut ed.draft.as_mut().unwrap().b.floors[0];
+        set_flooring(fl, "flagstones_slab".into());
+        assert!(ed.bake_draft());
+        let content = ed.content.clone();
+        let b = &ed.draft.as_ref().unwrap().b;
+        let fl = &b.floors[0];
+        assert_eq!(fl.tiles.len(), 12);
+        for t in fl.tiles.iter().filter(|t| !t.by_hand) {
+            assert_eq!(world::floors::set_of(&content, &t.tile), Some("flagstones"), "{t:?}");
+        }
+        assert_eq!(fl.laid(1, 1).map(|t| (t.tile.as_str(), t.by_hand)), Some(("wood_floor", true)));
+        assert!(b.unbaked(&content).is_empty());
+    }
+
+    /// A map opened whose building was saved before the game kept what's laid: the editor
+    /// lays it on opening and the map is to save, with a word in the status; playing, the
+    /// game never lays (it draws what's kept), and the map stays as it was.
+    #[test]
+    fn a_map_opened_with_buildings_not_laid_is_laid_in_the_editor_never_in_the_game() {
+        let mut ed = editor(content_with_the_railed_house(), false);
+        ed.dirty = true;
+        ed.open("railed_house");
+        assert_eq!(ed.map.id, "railed_house");
+        assert!(ed.dirty, "to save");
+        assert!(ed.status.contains(super::super::LAID_ON_OPEN), "{}", ed.status);
+        let b = &ed.map.buildings[0];
+        assert!(b.unbaked(&ed.content).is_empty(), "{:?}", b.unbaked(&ed.content));
+        assert_eq!(b.floors[0].tiles.len(), 12);
+        assert_eq!(b.floors[1].holes.len(), 3);
+        assert!(!b.floors[1].railings.is_empty());
+        // playing: nothing laid, nothing to save (the solve counts can't be read here: other
+        // tests of this binary lay floors meanwhile)
+        let mut game = editor(content_with_the_railed_house(), true);
+        game.dirty = true;
+        game.open("railed_house");
+        assert_eq!(game.map.id, "railed_house");
+        assert!(!game.dirty);
+        assert!(game.map.buildings[0].floors[1].railings.is_empty() && game.map.buildings[0].floors[0].tiles.len() == 1, "as saved");
+    }
+
+    /// Laying is the editor's: nothing of the game outside the map editor names `bake`.
+    #[test]
+    fn only_the_map_editor_lays() {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut lays = vec![];
+        for e in std::fs::read_dir(&src).unwrap().flatten() {
+            let p = e.path();
+            if p.extension().is_some_and(|x| x == "rs") && p.file_name().is_some_and(|n| n != "mapedit.rs") {
+                let text = std::fs::read_to_string(&p).unwrap();
+                if text.contains("bake::") || text.contains("bake_building") {
+                    lays.push(p.display().to_string());
+                }
+            }
+        }
+        assert!(lays.is_empty(), "lay outside the map editor: {lays:?}");
+    }
 
     #[test]
     fn a_floors_middle_is_the_middle_of_the_box_round_its_cells() {

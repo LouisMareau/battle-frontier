@@ -49,6 +49,7 @@ cargo test -p engine-game -- --ignored real_build   # the Builds panel's build f
 node tools/worldcheck.mjs              # the World view: a piece dragged into place (its terrain picture kept), the pieces showing more than one terrain colour, the world saved, a walk across a seam into a chunked map
 cargo run -p engine-content --bin content -- chunk MAP    # a map stored as chunk files (unchunk: rows again)
 cargo run -p engine-world --bin export-glb -- map test_meadow   # a map (or prop ID, props, building MAP ID) as .glb for Blender
+cargo run -p engine-world --bin bake-maps   # lays the floors and railings of maps saved before the editor kept them (--temporary: temporary/ too); writes only what changes
 node tools/shot.mjs "map:test_meadow"  # one screenshot of a state, from commands
 ```
 

@@ -82,6 +82,8 @@ pub const SAVE_NAME: &str = "story";
 
 use crate::stage::lighting_at;
 
+/// Said when a map opened had buildings the editor laid on opening it (`bake_opened`).
+const LAID_ON_OPEN: &str = "its floors and railings were laid for the new map format: save it";
 /// The overworld camera's usual distance from the walker (the wheel takes it from 10 to 60),
 /// and how far it looks down (degrees): back and high enough to see over real-size trees.
 const PLAY_DISTANCE: f32 = 28.0;
@@ -1160,14 +1162,35 @@ impl MapEditor {
         }
         self.map = WorldMap::from_chunks(&l.record, &chunks);
         self.space = l.space;
-        self.after_load();
+        let laid = self.after_load();
         self.status = match bad.is_empty() {
             true => format!("{}: {} chunk files", self.map.name, chunks.len()),
             false => format!("{}: {} chunk files; unreadable: {}", self.map.name, chunks.len(), bad.join("; ")),
         };
+        if laid {
+            self.status = format!("{}; {LAID_ON_OPEN}", self.status);
+        }
     }
 
-    fn after_load(&mut self) {
+    /// A map opened with buildings the editor hasn't laid yet (saved before the game kept
+    /// what's laid: a set's floor tiles, the holes' railings): laid now, once, with the map to
+    /// save; the game, playing, lays nothing and draws what's kept. True when any was laid.
+    fn bake_opened(&mut self) -> bool {
+        if self.play {
+            return false;
+        }
+        let unbaked = self.map.buildings.iter().filter(|b| !b.unbaked(&self.content).is_empty()).count();
+        if unbaked == 0 || !world::bake::bake_buildings(&mut self.map.buildings, &self.content) {
+            return false;
+        }
+        self.dirty = true;
+        self.need_buildings = true;
+        self.status = format!("{unbaked} building{}: {LAID_ON_OPEN}", if unbaked == 1 { "" } else { "s" });
+        true
+    }
+
+    /// Everything a map opened needs put right, and whether its buildings were laid.
+    fn after_load(&mut self) -> bool {
         self.map.know_doors(&self.content);
         (self.placed_lights, self.placed_sounds, self.along_hook) = (None, None, None);
         self.load_spawns();
@@ -1192,6 +1215,7 @@ impl MapEditor {
         self.story.flags = flags;
         self.evt = Default::default();
         self.rebuild_actors();
+        let laid = self.bake_opened();
         self.everything_changed();
         self.recentre();
         self.finish_arrival();
@@ -1201,6 +1225,7 @@ impl MapEditor {
             }
             self.play_camera();
         }
+        laid
     }
 
     /// After another map became the open one, from around it (`around::step_into`): what
@@ -1228,6 +1253,7 @@ impl MapEditor {
         self.story.flags = flags;
         self.evt = Default::default();
         self.rebuild_actors();
+        self.bake_opened();
         self.blocked = None;
         self.swimmable = None;
         self.fade = None;
@@ -1781,6 +1807,10 @@ impl MapEditor {
             }
         });
         self.end_frame(&ctx, audio, now);
+        // the game draws what the editor laid: floors laid and railings put together, never
+        let (floors_laid, railings_made) = world::solves::so_far();
+        crate::platform::set_hook("solves", &format!("{floors_laid}:{railings_made}"));
+        crate::platform::set_hook("buildings", &self.map.buildings.len().to_string());
     }
 
     /// A map for the main menu to stand on: played (its creatures and people about, its rigs
@@ -2042,6 +2072,10 @@ impl MapEditor {
         crate::platform::set_hook("areas", &self.map.tree_areas.len().to_string());
         crate::platform::set_hook("level", &self.level.to_string());
         crate::platform::set_hook("dirty", if self.dirty { "1" } else { "0" });
+        // how often floors were laid and railings put together so far (`world::solves`): in
+        // the game, never; in the editor, as buildings are designed or old maps opened
+        let (floors_laid, railings_made) = world::solves::so_far();
+        crate::platform::set_hook("solves", &format!("{floors_laid}:{railings_made}"));
         crate::platform::set_hook("buildings", &self.map.buildings.len().to_string());
         crate::platform::set_hook("zones", &self.map.zones.len().to_string());
         crate::platform::set_hook("links", &self.map.links.len().to_string());

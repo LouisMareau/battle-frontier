@@ -1,0 +1,63 @@
+{
+  "id": "railed_house",
+  "name": "Railed house",
+  "width": 12,
+  "height": 10,
+  "legend": {
+    "g": "grass"
+  },
+  "terrain": [
+    "gggggggggggg",
+    "gggggggggggg",
+    "gggggggggggg",
+    "gggggggggggg",
+    "gggggggggggg",
+    "gggggggggggg",
+    "gggggggggggg",
+    "gggggggggggg",
+    "gggggggggggg",
+    "gggggggggggg"
+  ],
+  "levels": [
+    "000000000000",
+    "000000000000",
+    "000000000000",
+    "000000000000",
+    "000000000000",
+    "000000000000",
+    "000000000000",
+    "000000000000",
+    "000000000000",
+    "000000000000"
+  ],
+  "buildings": [
+    {
+      "id": "villa",
+      "name": "Villa",
+      "at": [2, 2],
+      "level": 0,
+      "cells": ["####", "####", "####"],
+      "wall": "plaster_wall",
+      "roof": "slate_roof",
+      "floors": [
+        {
+          "tile": "flagstones_slab",
+          "tiles": [
+            { "cell": [1, 1], "tile": "flagstones_long_a", "turn": 1, "by_hand": true }
+          ],
+          "openings": [
+            { "prop": "wooden_door", "cell": [1, 2], "side": "s", "width": 1 }
+          ]
+        },
+        {
+          "tile": "wood_floor",
+          "holes": [
+            { "cell": [0, 1], "railing": "wood" },
+            { "cell": [2, 1], "railing": "iron" },
+            { "cell": [3, 2], "railing": "stone" }
+          ]
+        }
+      ]
+    }
+  ]
+}

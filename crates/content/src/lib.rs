@@ -1050,9 +1050,12 @@ impl Content {
         if m.chunked() && !m.voids.is_empty() {
             out.push(format!("{at}: chunked, so its voids go in the chunk files: remove them"));
         }
+        if m.format < MAP_FORMAT && m.buildings.iter().any(|b| b.floors.iter().any(|f| !f.railings.is_empty())) {
+            out.push(format!("{at}: a building has its railings laid, so its format is {MAP_FORMAT} (an older editor would drop them)"));
+        }
         if !m.chunked() && !m.voids.is_empty() {
-            if m.format < MAP_FORMAT {
-                out.push(format!("{at}: it has voids, so its format is {MAP_FORMAT} (an older editor would drop them)"));
+            if m.format < VOID_FORMAT {
+                out.push(format!("{at}: it has voids, so its format is {VOID_FORMAT} (an older editor would drop them)"));
             }
             for v in m.voids.iter().filter(|v| v.at[0] < 0 || v.at[1] < 0 || v.at[0] >= m.width as i32 || v.at[1] >= m.height as i32) {
                 out.push(format!("{at}: the void at {}, {} is off the map", v.at[0], v.at[1]));
@@ -1139,6 +1142,7 @@ impl Content {
         for b in &m.buildings {
             out.extend(b.problems(&prop).into_iter().map(|p| format!("{at}: {p}")));
             out.extend(self.railing_problems(b).into_iter().map(|p| format!("{at}: {p}")));
+            out.extend(b.unbaked(self).into_iter().map(|p| format!("{at}: {p}")));
             if m.buildings.iter().filter(|o| o.id == b.id).count() > 1 {
                 out.push(format!("{at}: two buildings with the id \"{}\"", b.id));
             }
@@ -1612,8 +1616,8 @@ pub mod disk {
                 }
                 dug |= !c.voids.is_empty();
             }
-            if dug && m.format < MAP_FORMAT {
-                out.push(format!("{at}: it has voids, so its format is {MAP_FORMAT} (an older editor would drop them)"));
+            if dug && m.format < VOID_FORMAT {
+                out.push(format!("{at}: it has voids, so its format is {VOID_FORMAT} (an older editor would drop them)"));
             }
             if let Ok(chunks) = read_chunks(root, e.space, m) {
                 let cells = m.cells(&chunks);

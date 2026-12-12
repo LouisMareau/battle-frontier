@@ -191,6 +191,7 @@ fn one_style(edges: &[&Edge], spans: &[(&str, &RailingPiece)], posts: &[(&str, &
 /// Wave function collapse over slots tied in pairs (a point's slot, a span's slot, which of
 /// the span's ends is at the point): each slot's choice, an index into its choices.
 fn collapse(slots: &[Slot], ties: &[(usize, usize, bool)], agree: &dyn Fn((usize, bool), (usize, bool), bool) -> bool, seed: u64) -> Vec<usize> {
+    crate::solves::RAILINGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut touching: Vec<Vec<usize>> = vec![vec![]; slots.len()];
     for (t, &(p, s, _)) in ties.iter().enumerate() {
         touching[p].push(t);

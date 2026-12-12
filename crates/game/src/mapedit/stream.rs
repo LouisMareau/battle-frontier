@@ -986,6 +986,8 @@ impl MapEditor {
         self.load_models(r, rs);
         self.load_fx(r, rs);
         self.hold_around();
+        // (the building being designed laid before it's drawn: drawing lays nothing)
+        self.bake_draft();
         let start = crate::platform::now_ms();
         // the open map
         let need = Needs { ground: self.need_ground, cells: self.need_cells, props: self.need_props, trees: self.need_trees, buildings: self.need_buildings };

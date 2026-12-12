@@ -225,12 +225,31 @@ in chunk files each chunk has `"voids": [[4, 7, 3, 5]]` (x and z within the chun
 a dig touches only the chunks it is in. A map with voids is written with `"format": 2`; one
 without has neither, so every map made before digging existed loads and re-saves to the same
 text, and a map whose last void is filled goes back to the old form. A file with a `format`
-above 2 is refused ("made by a newer editor") rather than opened with parts missing. *An older
-build of the game reads a dug map without its voids, and its next save would drop them: publish
-dug maps only to builds with the Dig tool.* The content check reports a void with its floor
-not under its ceiling, outside `min_level` to `max_level`, in the Abyss, reaching the top,
-touching or overlapping another, off the map, out of order or outside its chunk, and voids in a
-map with no `format` 2.
+above 3 (the newest, see below) is refused ("made by a newer editor") rather than opened with
+parts missing. *An older build of the game reads a dug map without its voids, and its next
+save would drop them: publish dug maps only to builds with the Dig tool.* The content check
+reports a void with its floor not under its ceiling, outside `min_level` to `max_level`, in
+the Abyss, reaching the top, touching or overlapping another, off the map, out of order or
+outside its chunk, and voids in a map with no `format` 2.
+
+**Format 3: buildings laid.** A building's floors keep what the editor laid for them: every
+cell of a set-tile floor has its tile in the floor's `tiles` (as a hand-put one does, but not
+`by_hand`), and a floor with a railed hole has a `railings` list: `{ "prop": "iron_baluster",
+"at": [x, z], "turn": 90 }`, one per piece, `at` in half cells from the building's `at`, kept
+sorted. A map is saved in the oldest format that holds it: one with a `railings` list says
+`"format": 3`; one with voids only stays at 2; one with neither has no `format`, so old maps
+re-save to the same text. A file with a `format` above 3 is refused. *A build that has the Dig
+tool but not the bake refuses a format 3 map; only a build older than the Dig tool reads it
+without its railings, and its next save would drop them.* The content check reports a
+building that is not laid yet (a cell of a set-tile floor with no tile, a railed hole with no
+`railings`), a railing piece whose prop is gone, and railings in a map with no `format` 3. A
+map made before the bake (its buildings have set floors or railed holes) is laid when the
+editor opens it, which marks it changed. Until then the game draws a building that is not laid
+with every bare cell of a set-tile floor showing the floor's own tile unturned and no railing
+pieces on its railed holes (edges of a style with no pieces are still drawn plainly). Run
+`cargo run -p engine-world --bin bake-maps` (add `--temporary` for the maps in `temporary/`)
+on such maps, for instance old local ones: it lays every map file's buildings and rewrites
+only the files that change.
 
 ## Water over the floor
 
@@ -428,7 +447,9 @@ map with no `format` 2.
   put together from its style's pieces by wave function collapse (`world::railings`): each
   span and point starts with every piece that fits it, the one with the fewest left is
   decided by weight from a seed (the same railing every time), and what no longer agrees
-  with its neighbours goes. The styles that come with it: wood (balusters, now and then a
+  with its neighbours goes. This happens in the editor, when a building is built or changed;
+  the pieces are saved with the building (`railings`) and the game never solves at runtime,
+  it only reads them. The styles that come with it: wood (balusters, now and then a
   panel between posts), iron (bars, now and then a ring) and stone (a balustrade with piers);
   a style is new as soon as one span says it, and the asset browser edits a piece's
   `railing` in its inspector. A prop of category `floor` (a cell's flooring, modelled a cell
@@ -463,21 +484,25 @@ map with no `format` 2.
   range scales them (0.85 to 1.2: 8 to 16 cells).
 - **Buildings** have a footprint of cells (any shape, in one piece), floors two levels each
   (each with its flooring, never empty: a floor of a set's tile is laid with the set, afresh
-  from a seed of the building's and the floor's, round what was laid by hand; any cell may
-  have a flooring of its own, a set's tile with its `turn`, and above
-  the ground floor a cell may be a hole, open down to the floor below, with a railing of a
-  style along its edge or none: an inner balcony), walls along the outline in a style
-  (plaster, planks, bricks, stone, logs; any segment of a floor's walls may have a style of
-  its own, outside and inside apart: an inside face is as its outside unless it has its own
-  or the building has one for all its insides, `inner_wall`, and its own is kept whatever its
-  outside becomes; `tiles`, `holes`, `walls`, `inner` on a floor), doors and windows in them (an opening is as wide, in cells,
-  as its asset: a 2-cell span only offers 2-cell doors), what stands inside each floor,
-  pillars on points of the outline, a roof (gabled on a rectangle unless `flat_roof` asks
-  for a flat one; flat with a parapet on any other shape), things hung on its walls
-  (`anchors`, outside or `inside`) and what stands outside next to it (`outside`). Stairs
-  on a floor open the floor above over them (nothing stands there) or, on the top floor, a
-  flat roof; under a gabled roof they're refused. Walls block and doors let the player
-  through; a building flattens the ground under it and clears trees.
+  from a seed of the building's and the floor's, round what was laid by hand. The editor
+  does this laying, and the railings' (wave function collapse), whenever a building is built
+  or changed, and saves the result (`tiles`, `railings`): the game never solves at runtime,
+  it only reads what was saved, so a change to the solvers or the tile sets re-looks no saved
+  building until it is laid again; any cell may have a flooring of its own, a set's tile with
+  its `turn`, and above the ground floor a cell may be a hole, open down to the floor below,
+  with a railing of a style along its edge or none: an inner balcony), walls along the
+  outline in a style (plaster, planks, bricks, stone, logs; any segment of a floor's walls
+  may have a style of its own, outside and inside apart: an inside face is as its outside
+  unless it has its own or the building has one for all its insides, `inner_wall`, and its
+  own is kept whatever its outside becomes; `tiles`, `holes`, `walls`, `inner` on a floor),
+  doors and windows in them (an opening is as wide, in cells, as its asset: a 2-cell span
+  only offers 2-cell doors), what stands inside each floor, pillars on points of the outline,
+  a roof (gabled on a rectangle unless `flat_roof` asks for a flat one; flat with a parapet
+  on any other shape), things hung on its walls (`anchors`, outside or `inside`) and what
+  stands outside next to it (`outside`). Stairs on a floor open the floor above over them
+  (nothing stands there) or, on the top floor, a flat roof; under a gabled roof they're
+  refused. Walls block and doors let the player through; a building flattens the ground
+  under it and clears trees.
 
 - **Worlds** stitch maps together: a world record (`worlds/<id>.json`) places maps as
   pieces on one grid of cells (`"pieces": [{ "map": ..., "at": [x, z] }]`). Where two pieces

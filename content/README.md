@@ -103,7 +103,9 @@ cell's top. A map with voids says `"format": 2` and lists them: in rows, `"voids
 the ceiling, which is always under the cell's top); in a chunk file, `"voids": [[x, z, from,
 to]]` with x and z inside the chunk. Voids of one cell never touch (they merge) and none is in
 the Abyss. A map without voids has neither field and is saved exactly as before; a `format`
-above 2 is refused. An older build ignores `voids`, so don't publish a dug map to one.
+above 3 is refused. An older build ignores `voids`, so don't publish a dug map to one.
+A building's laid floors (`tiles`) and railings (`railings`, which make a map `"format": 3`)
+are saved with it, so the game never solves them; see `docs/maps.md`.
 
 A ramp can lie on a dug floor: its `floor` (a level, in a ramp's entry of `ramps`) is the
 `from` of the voids under its cells, and it goes down one level to a floor dug there or to the

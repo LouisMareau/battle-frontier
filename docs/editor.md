@@ -126,17 +126,18 @@ turning it a quarter more each click), for a mosaic or a symmetric design of one
 put by hand stays as it was put (`by_hand`), and the set's laying round it fits it. Any tile
 of no set can be turned so too, and mirrored ("Mirrored"), and put again with a symmetry as
 the Floors tab does (its centre the floor's middle unless one is picked: "The middle" goes back
-to it), a hole and the floor's own too; above the
-ground floor, "Empty: a hole" opens a cell down to the floor below, with the railing picked
-under it (a style, or none; a hole painted again takes the one picked), never where
-something stands; the walker can't step into one, nothing is placed over one) and *Walls*
-(click or drag along the floor's walls: each segment's outside, or with "Inside" its inside,
-takes the style picked, on this floor or on every floor at once; Style's "Inside" gives all
-the inside faces one style, "As the outside" by default);
-*Inside* places what the `Buildings/Inside` folder holds on the floor being designed (on its
-inner walls for things that hang); *Outside* asks for a wall first (a court's walls count),
-then hangs what `Buildings/Outside` holds on it or stands it on the ground up to two cells in
-front of it. Click a placed thing to select it: Q/E turn it, Delete (or its "remove" button)
+to it), a hole and the floor's own too; the editor lays the sets' tiles and puts the holes'
+railings together as you build, and saves them with the building, so the game only reads
+them; picking another flooring for a floor lays it afresh, with the tiles put by hand kept;
+above the ground floor, "Empty: a hole" opens a cell down to the floor below, with the
+railing picked under it (a style, or none; a hole painted again takes the one picked), never
+where something stands; the walker can't step into one, nothing is placed over one) and
+*Walls* (click or drag along the floor's walls: each segment's outside, or with "Inside" its
+inside, takes the style picked, on this floor or on every floor at once; Style's "Inside"
+gives all the inside faces one style, "As the outside" by default); *Inside* places what the
+`Buildings/Inside` folder holds on the floor being designed (on its inner walls for things
+that hang); *Outside* asks for a wall first (a court's walls count), then hangs what
+`Buildings/Outside` holds on it or stands it on the ground up to two cells in front of it. Click a placed thing to select it: Q/E turn it, Delete (or its "remove" button)
 removes it; unstackable props never overlap anything. Then "Confirm the building". A
 building on the map is selected with Select: Edit (the same modes), turn (Q/E), move (drag
 it onto free cells), delete. **Walk** puts a stand-in character on the map: the

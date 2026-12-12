@@ -90,6 +90,7 @@ pub fn lay(content: &Content, set: &str, cells: &[(i32, i32)], fixed: &HashMap<(
     if ways.is_empty() || cells.is_empty() {
         return BTreeMap::new();
     }
+    crate::solves::FLOORS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let index: HashMap<(i32, i32), usize> = cells.iter().enumerate().map(|(i, &c)| (c, i)).collect();
     let rims = ways.iter().any(|w| w.edges.iter().any(|e| e == RIM));
     // what may face out: rims; else what some tile has all round; else anything

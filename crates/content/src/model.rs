@@ -2033,8 +2033,9 @@ pub struct Map {
     /// `Chunk`); 0: the rows below hold the cells
     #[serde(skip_serializing_if = "is_default")]
     pub chunk: u16,
-    /// the form the map is saved in: none (or 1) as ever, `MAP_FORMAT` (2) once it has voids;
-    /// a map of a later format is refused rather than read with its cells dropped
+    /// the form the map is saved in: none (or 1) as ever, `VOID_FORMAT` (2) once it has voids,
+    /// `MAP_FORMAT` (3) once a building has its railings laid; a map of a later format is
+    /// refused rather than read with its cells dropped
     #[serde(skip_serializing_if = "is_default")]
     pub format: u8,
     /// chunked maps: the terrains the chunks' numbers index
@@ -2177,9 +2178,13 @@ impl Default for Ambience {
     }
 }
 
-/// The latest form of a map's file this build reads and writes: 2 added `voids`. A map
-/// without voids is saved as before, with no `format`.
-pub const MAP_FORMAT: u8 = 2;
+/// The latest form of a map's file this build reads and writes: 2 added `voids`, 3 the
+/// buildings' laid railings (`Floor::railings`). A map is saved in the oldest form that holds
+/// it: without either, as before, with no `format`.
+pub const MAP_FORMAT: u8 = 3;
+
+/// The form that added `voids`.
+pub const VOID_FORMAT: u8 = 2;
 
 /// Chunk files: how many cells a side.
 pub const CHUNK: u16 = 64;
@@ -2250,10 +2255,10 @@ pub struct Cells {
 }
 
 impl Cells {
-    /// The form of the file these cells need: none (as ever) without voids, `MAP_FORMAT`
-    /// with them.
+    /// The form of the file these cells need: none (as ever) without voids, `VOID_FORMAT`
+    /// with them (the map's own may need a later one: `Map::format_for`).
     pub fn format(&self) -> u8 {
-        if self.voids.is_empty() { 0 } else { MAP_FORMAT }
+        if self.voids.is_empty() { 0 } else { VOID_FORMAT }
     }
 }
 
@@ -2343,6 +2348,22 @@ impl Map {
         out
     }
 
+    /// The form of the file this map needs with `cells`: theirs, or `MAP_FORMAT` once a
+    /// building has its railings laid.
+    pub fn format_for(&self, cells: &Cells) -> u8 {
+        let railed = self.buildings.iter().any(|b| b.floors.iter().any(|f| !f.railings.is_empty()));
+        if railed { MAP_FORMAT } else { cells.format() }
+    }
+
+    /// Its buildings with their laid railings in order, as a save keeps them.
+    fn tidy_buildings(&self) -> Vec<crate::building::Building> {
+        let mut out = self.buildings.clone();
+        for f in out.iter_mut().flat_map(|b| b.floors.iter_mut()) {
+            f.railings.sort();
+        }
+        out
+    }
+
     /// This map with `cells` as rows of characters: the legend's characters kept where it
     /// had them, a terrain's first letter or any free character otherwise.
     pub fn with_rows(&self, cells: &Cells) -> Map {
@@ -2378,7 +2399,8 @@ impl Map {
         voids.sort_by_key(Void::key);
         Map {
             chunk: 0,
-            format: cells.format(),
+            format: self.format_for(cells),
+            buildings: self.tidy_buildings(),
             terrains: vec![],
             legend,
             voids,
@@ -2394,7 +2416,7 @@ impl Map {
     /// CHUNK): the header record (no rows) and the chunks, blank squares left out.
     pub fn with_chunks(&self, cells: &Cells) -> (Map, Vec<Chunk>) {
         let size = if self.chunk > 0 { self.chunk } else { CHUNK };
-        let header = Map { chunk: size, format: cells.format(), terrains: cells.terrains.clone(), legend: BTreeMap::new(), terrain: vec![], levels: vec![], voids: vec![], areas: vec![], zone_cells: vec![], ..self.clone() };
+        let header = Map { chunk: size, format: self.format_for(cells), buildings: self.tidy_buildings(), terrains: cells.terrains.clone(), legend: BTreeMap::new(), terrain: vec![], levels: vec![], voids: vec![], areas: vec![], zone_cells: vec![], ..self.clone() };
         let mut voids = cells.voids.clone();
         voids.sort_by_key(Void::key);
         let (w, h) = (self.width as usize, self.height as usize);

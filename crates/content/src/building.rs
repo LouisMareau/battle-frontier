@@ -64,6 +64,10 @@ pub struct Floor {
     /// cells left open, down to the floor below (never on the ground floor)
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub holes: Vec<Hole>,
+    /// the holes' railings as the editor laid them (`world::railings`), in order: the game
+    /// only reads them (a map with any is format 3)
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub railings: Vec<RailingPut>,
     /// wall segments of this floor whose outside is in another style than the building's
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub walls: Vec<WallStyle>,
@@ -131,6 +135,18 @@ impl<'de> Deserialize<'de> for Hole {
     }
 }
 
+/// One piece of a hole's railing as the editor laid it (a span of its style along an edge, or
+/// a post on a point): its prop, where it stands in half cells from the building's `at` (a
+/// span's middle, a post's point; a post ending a railing against the outside wall is drawn
+/// off it by the wall's thickness) and its turn, in degrees as the laying gave it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RailingPut {
+    pub prop: String,
+    pub at: [i32; 2],
+    pub turn: u16,
+}
+
 /// Another style than the building's for one wall segment of a floor: the wall on `side` of
 /// `cell`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -183,6 +199,23 @@ impl Floor {
         self.holes.retain(|h| h.cell != [x, z]);
         self.tiles.retain(|t| t.cell != [x, z]);
         self.tiles.push(CellTile { cell: [x, z], tile: tile.into(), turn: turn % 4, flip, by_hand: true });
+    }
+
+    /// A set's `tile` as the laying gave it for a cell, kept even when it's the floor's own
+    /// unturned (a cell of a set's floor with no tile of its own isn't laid yet: `unbaked`);
+    /// what was put there by hand stays.
+    pub fn set_baked(&mut self, x: i32, z: i32, tile: &str, turn: u8, flip: bool) {
+        if self.laid(x, z).is_some_and(|t| t.by_hand) {
+            return;
+        }
+        self.tiles.retain(|t| t.cell != [x, z]);
+        self.tiles.push(CellTile { cell: [x, z], tile: tile.into(), turn: turn % 4, flip, by_hand: false });
+    }
+
+    /// Its railings as laid, in order (a save keeps them so).
+    pub fn set_railings(&mut self, mut railings: Vec<RailingPut>) {
+        railings.sort();
+        self.railings = railings;
     }
 
     /// Is this cell left open down to the floor below?
@@ -502,6 +535,11 @@ impl Building {
                 let (x, z) = cell(h.cell[0], h.cell[1]);
                 h.cell = [x, z];
             }
+            for r in floor.railings.iter_mut() {
+                r.at = [2 * h - r.at[1], r.at[0]];
+                r.turn = (r.turn + 90) % 360;
+            }
+            floor.railings.sort();
             for w in floor.walls.iter_mut().chain(floor.inner.iter_mut()) {
                 let (x, z) = cell(w.cell[0], w.cell[1]);
                 w.cell = [x, z];
@@ -639,6 +677,40 @@ impl Building {
             }
             if self.has(p.at[0].floor() as i32, p.at[1].floor() as i32) {
                 out.push(format!("{at}: \"{}\" stands outside but on its cells, at {:?}", p.prop, p.at));
+            }
+        }
+        out
+    }
+
+    /// What of it the editor hasn't laid yet (empty when nothing): the game never lays a
+    /// floor or puts a railing together, it draws what was laid. A cell of a set's floor
+    /// (where the floor is walked on, as it's drawn) with no tile of its own, a floor whose
+    /// holes have a railing of a style with spans but no `railings`, a laid piece that's no
+    /// prop.
+    pub fn unbaked(&self, content: &crate::Content) -> Vec<String> {
+        let at = format!("building \"{}\"", self.id);
+        let mut out = vec![];
+        let stairs = |id: &str| content.props.get(id).filter(|p| p.category == "stairs").map(|p| p.footprint);
+        let styles = content.railing_styles();
+        for (f, floor) in self.floors.iter().enumerate() {
+            let wells = self.stairwells(f, &stairs);
+            let open: Vec<(i32, i32)> = if f > 0 { floor.holes.iter().map(|h| (h.cell[0], h.cell[1])).filter(|c| !wells.contains(c)).collect() } else { vec![] };
+            if content.props.get(&floor.tile).is_some_and(|p| p.floor.is_some()) {
+                let bare = self.cells().into_iter().filter(|c| !wells.contains(c) && !open.contains(c) && floor.laid(c.0, c.1).is_none()).count();
+                if bare > 0 {
+                    out.push(format!("{at}: floor {}: {bare} cells of its \"{}\" flooring aren't laid yet: open it in the editor (or `bake-maps`)", f + 1, floor.tile));
+                }
+            }
+            // a railing goes along a hole's edge where the floor goes on (as it's drawn)
+            let railed = open.iter().any(|&(x, z)| {
+                floor.hole(x, z).is_some_and(|h| styles.contains(&h.railing))
+                    && [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|(dx, dz)| self.has(x + dx, z + dz) && !open.contains(&(x + dx, z + dz)) && !wells.contains(&(x + dx, z + dz)))
+            });
+            if railed && floor.railings.is_empty() {
+                out.push(format!("{at}: floor {}: its holes' railings aren't put together yet: open it in the editor (or `bake-maps`)", f + 1));
+            }
+            for r in floor.railings.iter().filter(|r| content.props.get(&r.prop).is_none()) {
+                out.push(format!("{at}: floor {}: a railing piece \"{}\" at {:?}, no such prop: lay it again in the editor", f + 1, r.prop, r.at));
             }
         }
         out

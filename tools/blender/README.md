@@ -171,6 +171,9 @@ floor set's laying and its recipe.
 - `cargo run -p engine-world --bin export-glb -- check FILE` reads any `.glb` the way the
   engine does and says what's in it: triangles, textures, size, lights, and what it drops
   (cameras) or keeps unread (rigs, animations).
+- `cargo run -p engine-world --bin bake-maps` lays the set floors and holes' railings of
+  buildings in maps saved before the editor kept them in the map file (`--temporary`:
+  `temporary/` too), and writes only the maps that change.
 - A model made elsewhere: put it in `content/assets/models/` and set `"model":
   "models/<file>.glb"` in the prop's record; or drop the `.glb` on the editor's asset
   browser, which writes the record (its size measured, its first light read from the file).

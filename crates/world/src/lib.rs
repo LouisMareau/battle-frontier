@@ -3,6 +3,7 @@
 //! places, which cells block, and the geometry to draw it all (`mesh`).
 
 pub mod anim;
+pub mod bake;
 pub mod buildings;
 pub mod dive;
 pub mod events;
@@ -22,6 +23,21 @@ pub mod spawn;
 pub mod templates;
 pub mod trees;
 pub mod water;
+
+/// How many times the solvers have run (wave function collapse: `floors::lay`,
+/// `railings::collapse`), for the tests that check where they run: a floor laid or a railing
+/// put together once each count one, whatever came of it. Only ever counted up.
+pub mod solves {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    pub static FLOORS: AtomicUsize = AtomicUsize::new(0);
+    pub static RAILINGS: AtomicUsize = AtomicUsize::new(0);
+
+    /// (floors laid, railings put together) so far.
+    pub fn so_far() -> (usize, usize) {
+        (FLOORS.load(Ordering::Relaxed), RAILINGS.load(Ordering::Relaxed))
+    }
+}
 
 use std::collections::{BTreeMap, HashMap};
 use std::hash::{BuildHasherDefault, Hasher};
@@ -1362,7 +1378,7 @@ mod tests {
         let chunk_texts = |cs: &[Chunk]| cs.iter().map(content::to_text).collect::<Vec<_>>();
         // rows
         let r = m.to_record();
-        assert_eq!((r.format, r.voids.len()), (content::MAP_FORMAT, m.voids.len()));
+        assert_eq!((r.format, r.voids.len()), (content::VOID_FORMAT, m.voids.len()));
         let read: Map = serde_json::from_str(&text(&r)).unwrap();
         let back = WorldMap::from_record(&read);
         assert_eq!((&back.level, &back.voids), (&m.level, &m.voids));
@@ -1371,7 +1387,7 @@ mod tests {
         let mut big = m.clone();
         big.chunk = content::CHUNK;
         let (header, chunks) = big.records();
-        assert_eq!((header.format, header.voids.len()), (content::MAP_FORMAT, 0));
+        assert_eq!((header.format, header.voids.len()), (content::VOID_FORMAT, 0));
         assert_eq!(chunks.iter().map(|c| c.voids.len()).collect::<Vec<_>>(), [3 + 4, 4], "the cavern's 3 voids and 4 of the tunnel's; its other 4");
         let header: Map = serde_json::from_str(&text(&header)).unwrap();
         let read: Vec<Chunk> = chunk_texts(&chunks).iter().map(|t| serde_json::from_str(t).unwrap()).collect();

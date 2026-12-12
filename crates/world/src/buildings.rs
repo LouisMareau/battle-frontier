@@ -12,7 +12,7 @@ use content::{segment_ends, side_turn, Anchor, Building, Content};
 use glam::{Mat4, Vec3};
 
 use crate::mesh::{placement, prop_scene, tile_placement, Mesh, Models, Scene};
-use crate::{floors, railings};
+use crate::{bake, railings};
 use crate::{color, WorldMap};
 
 /// How thick walls are, inwards from the outline.
@@ -349,11 +349,6 @@ fn build(b: &Building, content: &Content, level_height: f32, floors: std::ops::R
             }
         }
     };
-    // a point on the outline: railings that end there end against the outside wall
-    let at_wall = |(px, pz): (i32, i32)| {
-        let inside = [(px - 1, pz - 1), (px, pz - 1), (px - 1, pz), (px, pz)].iter().filter(|c| b.has(c.0, c.1)).count();
-        inside > 0 && inside < 4
-    };
     // railing pieces' models, made once
     let mut pieces: Vec<(String, Option<Scene>)> = vec![];
     // the models' textured parts (the plain ones go into m)
@@ -365,19 +360,20 @@ fn build(b: &Building, content: &Content, level_height: f32, floors: std::ops::R
         // the floor, each cell its flooring on a plain base (what shows between its planks or
         // slabs, never the ground or the room below); open where stairs come up from below,
         // and over its holes (never the ground floor's), a railing round those
-        let holes = b.stairwells(f, &stairs);
-        let open: Vec<(i32, i32)> = if f > 0 { floor.holes.iter().map(|h| (h.cell[0], h.cell[1])).filter(|c| !holes.contains(c)).collect() } else { vec![] };
+        let bake::FloorCells { floored, open, wells: holes } = bake::floor_cells(b, f, content);
         let foot = y0 + if f == 0 { 0.02 } else { 0.0 };
-        // each cell's tile as it lies (a set's laid to fit its neighbours: `floors`), turned
-        let floored: Vec<(i32, i32)> = b.cells().into_iter().filter(|c| !holes.contains(c) && !open.contains(c)).collect();
-        let laid = floors::floor_laid(b, f, content, &floored);
+        // each cell's tile as it lies, turned: the one laid on it (a set's, laid to fit its
+        // neighbours in the editor: `bake`) or the floor's own as it comes; never laid here
         let mut tiles: Vec<(String, Option<Flooring>)> = vec![];
         for &(x, z) in &floored {
-            let Some(l) = laid.get(&(x, z)) else { continue };
-            let k = match tiles.iter().position(|(t, _)| *t == l.tile) {
+            let (tile, turn, flip) = match floor.laid(x, z) {
+                Some(t) => (t.tile.as_str(), t.turn, t.flip),
+                None => (floor.tile.as_str(), 0, false),
+            };
+            let k = match tiles.iter().position(|(t, _)| t == tile) {
                 Some(k) => k,
                 None => {
-                    tiles.push((l.tile.clone(), model(&l.tile).map(flooring)));
+                    tiles.push((tile.to_string(), model(tile).map(flooring)));
                     tiles.len() - 1
                 }
             };
@@ -386,30 +382,16 @@ fn build(b: &Building, content: &Content, level_height: f32, floors: std::ops::R
                 let from = m.vertices.len();
                 m.quad([Vec3::new(x0, foot, z0), Vec3::new(x0, foot, z0 + 1.0), Vec3::new(x0 + 1.0, foot, z0 + 1.0), Vec3::new(x0 + 1.0, foot, z0)], tile.under);
                 toon_from(&mut m, from, tile.toon);
-                put(&mut m, &mut textured, &tile.scene, tile_placement(Vec3::new(x0 + 0.5, foot, z0 + 0.5), l.turn, l.flip));
+                put(&mut m, &mut textured, &tile.scene, tile_placement(Vec3::new(x0 + 0.5, foot, z0 + 0.5), turn, flip));
             }
         }
         // the holes' railings: along their edges where the floor goes on (not where another
-        // hole or the stairs' opening is, nor along the outside wall), of each hole's style
-        let mut edges = vec![];
-        for h in floor.holes.iter().filter(|h| f > 0 && !h.railing.is_empty()) {
-            let (x, z) = (h.cell[0], h.cell[1]);
-            for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
-                let n = (x + dx, z + dz);
-                if open.contains(&n) || holes.contains(&n) || !b.has(n.0, n.1) || holes.contains(&(x, z)) {
-                    continue;
-                }
-                let (a, c) = match (dx, dz) {
-                    (1, 0) => ((x + 1, z), (x + 1, z + 1)),
-                    (-1, 0) => ((x, z), (x, z + 1)),
-                    (0, 1) => ((x, z + 1), (x + 1, z + 1)),
-                    _ => ((x, z), (x + 1, z)),
-                };
-                edges.push(railings::Edge { a, b: c, style: h.railing.clone() });
-            }
-        }
-        let seed = b.id.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, c| (h ^ c as u64).wrapping_mul(0x100_0000_01b3)) ^ (f as u64).wrapping_mul(0x9e37_79b9);
-        let (puts, plain) = railings::assemble(&edges, content, &at_wall, WALL, seed);
+        // hole or the stairs' opening is, nor along the outside wall), of each hole's style:
+        // the pieces as the editor put them together (`bake`), never put together here; the
+        // edges of a style with no pieces drawn plainly
+        let edges = bake::railed_edges(b, f, &open, &holes);
+        let puts = bake::pieces(b, &floor.railings, content);
+        let plain = bake::plain_edges(&edges, content);
         for r in &puts {
             let k = match pieces.iter().position(|(id, _)| *id == r.prop) {
                 Some(k) => k,
@@ -806,6 +788,19 @@ mod tests {
 
     fn drawn(b: &Building) -> Mesh {
         building(b, &content(), 1.0, Some(Cut { top: 1, low: Sides::NONE }), &Models::new()).plain
+    }
+
+    /// Drawing a building lays nothing: the floors' laying and the railings' putting together
+    /// (`floors::floor_laid`, `floors::lay`, `railings::assemble`) happen in the editor, once,
+    /// and are kept in the record (`bake`); this file only reads what's kept.
+    #[test]
+    fn drawing_never_lays_a_floor_nor_puts_a_railing_together() {
+        let me = include_str!("buildings.rs");
+        // (the names pieced together, or this test would find itself)
+        for name in [["floor_", "laid"].concat(), ["floors::", "lay"].concat(), ["railings::", "assemble"].concat(), ["railings::", "collapse"].concat()] {
+            let body = me.split("#[cfg(test)]").next().unwrap();
+            assert!(!body.contains(&name), "buildings.rs calls {name} while drawing");
+        }
     }
 
     /// The vertices (x, y, z) of about a colour (or of it shaded).

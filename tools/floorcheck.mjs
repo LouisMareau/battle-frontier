@@ -11,7 +11,10 @@
 // on the map (four, each turned on), then mirrored both ways (four, mirrored where the
 // symmetry mirrors them), those taken away all round from one of them and the click undone in
 // one step; downloaded, the map has each cell's tile, its turn and whether it's mirrored, the
-// house's and the ground's.
+// house's and the ground's; the house's second floor, opened over a cell with a wooden railing,
+// downloads with its railing's pieces laid (a `railings` list, the map in format 3), and the
+// game draws it, and the same map saved before anything was laid, without laying a floor or
+// putting a railing together (the `solves` hook stays 0:0).
 // Screenshots to screenshots/floor-*.png. Exits 1 when something fails.
 //     node tools/floorcheck.mjs
 import { mkdirSync, readFileSync, rmSync } from 'node:fs';
@@ -27,6 +30,8 @@ mkdirSync(shots, { recursive: true });
 rmSync(downloads, { recursive: true, force: true });
 mkdirSync(downloads, { recursive: true });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// a level's height (the second floor's)
+const UP = 2.0;
 let failed = 0;
 const check = (what, ok, detail = '') => {
   console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}${detail ? `: ${detail}` : ''}`);
@@ -35,13 +40,17 @@ const check = (what, ok, detail = '') => {
 
 const W = 20;
 const H = 16;
-const map = { id: 'floor_test', name: 'Floor test', width: W, height: H, legend: { g: 'grass' }, terrain: Array(H).fill('g'.repeat(W)) };
+let map = { id: 'floor_test', name: 'Floor test', width: W, height: H, legend: { g: 'grass' }, terrain: Array(H).fill('g'.repeat(W)) };
+// once downloaded: the same map saved before the editor kept what it lays (no `railings`, no
+// floor tiles but those put by hand), for the game to draw as it is
+let raw = null;
 // the set's tiles as the bundle has them: each one's edges (north, east, south, west) and turns
 const tiles = {};
 const rewrite = (path, body) => {
   if (path !== 'content/bundle.json') return body;
   const bundle = JSON.parse(body.toString('utf8'));
   bundle.files['maps/floor_test.json'] = map;
+  if (raw) bundle.files['maps/floor_raw.json'] = raw;
   for (const [file, rec] of Object.entries(bundle.files)) {
     if (file.startsWith('props/') && rec.floor?.set === 'flagstones') tiles[rec.id] = rec.floor;
   }
@@ -187,6 +196,18 @@ try {
     wrongSym.join('; ') || `${JSON.stringify(sym['1,0'])} ${JSON.stringify(sym['2,0'])}`);
   await shot('2b-mirrored');
 
+  // 3d. a second floor, opened over its cell 1, 1 with a wooden railing round it
+  await press('uiAddFloor');
+  await press('uiFloor2');
+  await press('uiStructure');
+  await press('uiTiles');
+  await press('uiTileHole');
+  await browser.click(...(await at(9.5, UP, 7.5)));
+  await sleep(300);
+  check('a second floor, a hole in it with a wooden railing', (await data('buildholes')) === '1' && (await data('buildrailed')) === 'wood', `${await data('buildholes')} holes, railed: ${await data('buildrailed')}`);
+  await shot('2c-railed');
+  await press('uiFloor1');
+
   // 4. confirmed, downloaded: each cell's tile and its turn
   await press('uiConfirm');
   check('confirmed', (await data('build')) === '', await data('build'));
@@ -282,6 +303,33 @@ try {
   check('downloaded: each cell its tile, its turn, whether mirrored, whether put by hand', same(saved(record.buildings?.[0]?.floors?.[0]?.tiles), sym),
     JSON.stringify(record.buildings?.[0]?.floors?.[0]?.tiles ?? null).slice(0, 300));
   check('  and the ground out of doors', same(saved(record.floors), after6), JSON.stringify(record.floors ?? null).slice(0, 300));
+  const pieces = record.buildings?.[0]?.floors?.[1]?.railings ?? [];
+  check('  the hole\'s railing laid: its pieces kept, the map in format 3', record.format === 3 && pieces.length > 0 && pieces.every((r) => r.prop.startsWith('wood_railing') && r.at.length === 2),
+    `format ${record.format}, ${pieces.length} pieces: ${pieces.map((r) => `${r.prop} ${r.at} ${r.turn}`).join('; ')}`);
+  await shot('6-saved');
+
+  // 7. the game draws it as kept, laying nothing; and the map as saved before anything was
+  // kept laid, without laying it either (the hole bare, the flooring the floor's own)
+  map = record;
+  raw = JSON.parse(JSON.stringify(record));
+  raw.id = 'floor_raw';
+  delete raw.format;
+  for (const b of raw.buildings) {
+    for (const f of b.floors) {
+      delete f.railings;
+      f.tiles = (f.tiles ?? []).filter((t) => t.by_hand);
+    }
+  }
+  for (const id of ['floor_test', 'floor_raw']) {
+    await browser.goto(`http://127.0.0.1:${server.address().port}/index.html?saves=downloads`);
+    await browser.waitFor('document.body.dataset.state === "menu"', { timeout: 90000, what: 'the menu' });
+    await cmd(`explore:${id}`);
+    await browser.waitFor('document.body.dataset.state === "explore"', { timeout: 60000, what: `the game on ${id}` });
+    await sleep(3000);
+    check(`the game on ${id}: its building drawn, no floor laid nor railing put together`, (await data('buildings')) === '1' && (await data('solves')) === '0:0',
+      `${await data('buildings')} buildings, solves ${await data('solves')}`);
+    await shot(`7-game-${id}`);
+  }
   if (browser.errors.length) {
     failed++;
     console.log('PAGE ERRORS:\n' + browser.errors.join('\n'));
