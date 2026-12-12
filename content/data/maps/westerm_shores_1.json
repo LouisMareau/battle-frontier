@@ -1,0 +1,8 @@
+{
+  "id": "westerm_shores_1",
+  "name": "Western Shores",
+  "width": 64,
+  "height": 128,
+  "chunk": 64,
+  "terrains": ["grass", "water", "ocean", "sand"]
+}
