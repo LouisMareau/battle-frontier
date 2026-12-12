@@ -70,6 +70,21 @@ impl Kit {
         })
     }
 
+    /// The kit with a broken table that lets every variant stand beyond every face of every
+    /// other: an arc propagator that lets through what it shouldn't. Only the fuzz harness
+    /// builds it (`wfc_fuzz::Fault::LooseCompat`), to prove its checker catches a solver bug.
+    pub(crate) fn loosened(&self) -> Kit {
+        let n = self.variants.len() as Variant;
+        let mut table = Compat::builder(n, self.compat.dirs());
+        let all: Vec<Variant> = (0..n).collect();
+        for dir in 0..self.compat.dirs() {
+            for m in 0..n {
+                table.allow_row(dir, m, &all);
+            }
+        }
+        Kit { compat: table.build().expect("the same size as the kit's own"), ..self.clone() }
+    }
+
     pub fn layer(&self) -> ModuleLayer {
         self.layer
     }

@@ -308,6 +308,324 @@
       "expected": [
         "unlaid at 0,0"
       ]
+    },
+    {
+      "name": "block_house",
+      "case": {
+        "name": "block_house",
+        "kind": "volume",
+        "map": "block_house",
+        "seed": 7
+      },
+      "expected": [
+        "3,0,-1 block_0000_1000 2 false",
+        "3,0,0 house_corner 0 false",
+        "3,0,1 pillar_corner 0 false",
+        "4,0,-1 block_0000_1100 2 false",
+        "4,0,0 house_wall 0 false",
+        "4,0,1 wall_run 0 false",
+        "5,0,-1 block_0000_1000 3 false",
+        "5,0,0 block_1000_1000 3 false",
+        "5,0,1 wall_outer_corner 1 false",
+        "3,1,-1 block_0000_1100 1 false",
+        "3,1,0 house_wall 3 false",
+        "3,1,1 roof_slope 3 false",
+        "4,1,-1 block_0000_1111 0 false",
+        "4,1,0 solid 0 false",
+        "4,1,1 roof_ridge 0 false",
+        "5,1,-1 block_0000_1100 3 false",
+        "5,1,0 house_wall 1 false",
+        "5,1,1 wall_run 1 false",
+        "2,2,-1 block_0000_1000 2 false",
+        "2,2,0 block_1000_1000 2 false",
+        "2,2,1 roof_end 0 false",
+        "3,2,-1 block_0000_1110 2 false",
+        "3,2,0 block_1110_1110 2 false",
+        "3,2,1 block_1110_0000 2 false",
+        "4,2,-1 block_0000_1111 0 false",
+        "4,2,0 solid 0 false",
+        "4,2,1 ground_flat 0 false",
+        "5,2,-1 block_0000_1110 3 false",
+        "5,2,0 block_1110_1110 3 false",
+        "5,2,1 block_1110_0000 3 false",
+        "6,2,-1 block_0000_1100 2 false",
+        "6,2,0 house_wall 0 false",
+        "6,2,1 pillar_run 0 false",
+        "7,2,-1 block_0000_1000 3 false",
+        "7,2,0 block_1000_1000 3 false",
+        "7,2,1 wall_outer_corner 1 false",
+        "2,3,-1 block_0000_1100 1 false",
+        "2,3,0 house_window 3 false",
+        "2,3,1 roof_slope 3 false",
+        "3,3,-1 block_0000_1111 0 false",
+        "3,3,0 solid 0 false",
+        "3,3,1 ground_corner 0 false",
+        "3,3,2 roof_end 0 false",
+        "4,3,-1 block_0000_1111 0 false",
+        "4,3,0 solid 0 false",
+        "4,3,1 stairs 0 false",
+        "4,3,2 pillar_run 0 false",
+        "5,3,-1 block_0000_1111 0 false",
+        "5,3,0 solid 0 false",
+        "5,3,1 stairs 0 false",
+        "5,3,2 roof_slope 0 false",
+        "6,3,-1 block_0000_1111 0 false",
+        "6,3,0 solid 0 false",
+        "6,3,1 ground_corner 1 false",
+        "6,3,2 roof_end 1 false",
+        "7,3,-1 block_0000_1100 3 false",
+        "7,3,0 block_1100_1100 3 false",
+        "7,3,1 wall_run 1 false",
+        "2,4,-1 block_0000_1100 1 false",
+        "2,4,0 house_window 3 false",
+        "2,4,1 roof_slope 3 false",
+        "3,4,-1 block_0000_1111 0 false",
+        "3,4,0 solid 0 false",
+        "3,4,1 stairs 3 false",
+        "3,4,2 roof_slope 3 false",
+        "4,4,-1 block_0000_1111 0 false",
+        "4,4,0 solid 0 false",
+        "4,4,1 solid 0 false",
+        "4,4,2 roof_ridge 1 false",
+        "5,4,-1 block_0000_1111 0 false",
+        "5,4,0 solid 0 false",
+        "5,4,1 solid 0 false",
+        "5,4,2 roof_ridge 0 false",
+        "6,4,-1 block_0000_1111 0 false",
+        "6,4,0 solid 0 false",
+        "6,4,1 stairs 1 false",
+        "6,4,2 roof_slope 1 false",
+        "7,4,-1 block_0000_1110 3 false",
+        "7,4,0 house_inner_corner 1 false",
+        "7,4,1 block_1110_0000 3 false",
+        "8,4,-1 block_0000_1100 2 false",
+        "8,4,0 house_window 0 false",
+        "8,4,1 pillar_run 0 false",
+        "9,4,-1 block_0000_1000 3 false",
+        "9,4,0 house_corner 1 false",
+        "9,4,1 roof_end 1 false",
+        "2,5,-1 block_0000_1100 1 false",
+        "2,5,0 block_1100_1100 1 false",
+        "2,5,1 roof_slope 3 false",
+        "3,5,-1 block_0000_1111 0 false",
+        "3,5,0 solid 0 false",
+        "3,5,1 ground_corner 3 false",
+        "3,5,2 roof_end 3 false",
+        "4,5,-1 block_0000_1111 0 false",
+        "4,5,0 solid 0 false",
+        "4,5,1 stairs 2 false",
+        "4,5,2 roof_slope 2 false",
+        "5,5,-1 block_0000_1111 0 false",
+        "5,5,0 solid 0 false",
+        "5,5,1 stairs 2 false",
+        "5,5,2 roof_slope 2 false",
+        "6,5,-1 block_0000_1111 0 false",
+        "6,5,0 solid 0 false",
+        "6,5,1 ground_corner 2 false",
+        "6,5,2 pillar_corner 2 false",
+        "7,5,-1 block_0000_1111 0 false",
+        "7,5,0 solid 0 false",
+        "7,5,1 roof_ridge 0 false",
+        "8,5,-1 block_0000_1111 0 false",
+        "8,5,0 solid 0 false",
+        "8,5,1 roof_ridge 1 false",
+        "9,5,-1 block_0000_1100 3 false",
+        "9,5,0 block_1100_1100 3 false",
+        "9,5,1 pillar_run 1 false",
+        "2,6,-1 block_0000_1000 1 false",
+        "2,6,0 block_1000_1000 1 false",
+        "2,6,1 roof_end 3 false",
+        "3,6,-1 block_0000_1110 1 false",
+        "3,6,0 block_1110_1100 0 true",
+        "3,6,1 roof_slope 2 false",
+        "4,6,-1 block_0000_1111 0 false",
+        "4,6,0 stairs 2 false",
+        "4,6,1 roof_slope 2 false",
+        "5,6,-1 block_0000_1111 0 false",
+        "5,6,0 ground_run 2 false",
+        "5,6,1 roof_slope 2 false",
+        "6,6,-1 block_0000_1110 0 false",
+        "6,6,0 block_1110_1100 0 false",
+        "6,6,1 pillar_run 2 false",
+        "7,6,-1 block_0000_1100 0 false",
+        "7,6,0 block_1100_1100 0 false",
+        "7,6,1 roof_slope 2 false",
+        "8,6,-1 block_0000_1100 0 false",
+        "8,6,0 block_1100_1100 0 false",
+        "8,6,1 roof_slope 2 false",
+        "9,6,-1 block_0000_1000 0 false",
+        "9,6,0 block_1000_1000 0 false",
+        "9,6,1 roof_end 2 false",
+        "3,7,-1 block_0000_1000 1 false",
+        "3,7,0 roof_end 3 false",
+        "4,7,-1 block_0000_1100 0 false",
+        "4,7,0 roof_slope 2 false",
+        "5,7,-1 block_0000_1100 0 false",
+        "5,7,0 roof_slope 2 false",
+        "6,7,-1 block_0000_1000 0 false",
+        "6,7,0 roof_end 2 false"
+      ]
+    },
+    {
+      "name": "yard",
+      "case": {
+        "name": "yard",
+        "kind": "curves",
+        "width": 24,
+        "height": 12,
+        "seed": 5,
+        "strokes": [
+          {
+            "style": "path",
+            "points": [
+              [
+                1,
+                1
+              ],
+              [
+                15,
+                1
+              ],
+              [
+                15,
+                9
+              ]
+            ],
+            "seed_salt": 0
+          },
+          {
+            "style": "path",
+            "points": [
+              [
+                5,
+                1
+              ],
+              [
+                5,
+                11
+              ]
+            ],
+            "seed_salt": 0
+          },
+          {
+            "style": "path",
+            "points": [
+              [
+                1,
+                7
+              ],
+              [
+                11,
+                7
+              ]
+            ],
+            "seed_salt": 0
+          },
+          {
+            "style": "wall",
+            "points": [
+              [
+                19,
+                3
+              ],
+              [
+                27,
+                3
+              ],
+              [
+                27,
+                11
+              ],
+              [
+                19,
+                11
+              ],
+              [
+                19,
+                3
+              ]
+            ],
+            "seed_salt": 0
+          },
+          {
+            "style": "fence",
+            "points": [
+              [
+                1,
+                21
+              ],
+              [
+                45,
+                21
+              ]
+            ],
+            "seed_salt": 3
+          }
+        ]
+      },
+      "expected": [
+        "0,0 path_end 2 false",
+        "1,0 path_line 0 false",
+        "2,0 path_tee 0 false",
+        "3,0 path_line 0 false",
+        "4,0 path_line 0 false",
+        "5,0 path_line 0 false",
+        "6,0 path_line 0 false",
+        "7,0 path_corner 1 false",
+        "2,1 path_line 1 false",
+        "7,1 path_line 1 false",
+        "9,1 wall_corner 0 false",
+        "10,1 wall_line 0 false",
+        "11,1 wall_line 0 false",
+        "12,1 wall_line 0 false",
+        "13,1 wall_corner 1 false",
+        "2,2 path_line 1 false",
+        "7,2 path_line 1 false",
+        "9,2 wall_line 1 false",
+        "13,2 wall_line 1 false",
+        "0,3 path_end 2 false",
+        "1,3 path_line 0 false",
+        "2,3 path_cross 0 false",
+        "3,3 path_line 0 false",
+        "4,3 path_line 0 false",
+        "5,3 path_end 0 false",
+        "7,3 path_line 1 false",
+        "9,3 wall_line 1 false",
+        "13,3 wall_line 1 false",
+        "2,4 path_line 1 false",
+        "7,4 path_end 1 false",
+        "9,4 wall_line 1 false",
+        "13,4 wall_line 1 false",
+        "2,5 path_end 1 false",
+        "9,5 wall_corner 3 false",
+        "10,5 wall_line 0 false",
+        "11,5 wall_line 0 false",
+        "12,5 wall_line 0 false",
+        "13,5 wall_corner 2 false",
+        "0,10 fence_end 2 false",
+        "1,10 fence_post 0 false",
+        "2,10 fence_post 0 false",
+        "3,10 fence_run 0 false",
+        "4,10 fence_post 0 false",
+        "5,10 fence_run 0 false",
+        "6,10 fence_run 0 false",
+        "7,10 fence_run 0 false",
+        "8,10 fence_post 0 false",
+        "9,10 fence_run 0 false",
+        "10,10 fence_post 0 false",
+        "11,10 fence_run 0 false",
+        "12,10 fence_run 0 false",
+        "13,10 fence_run 0 false",
+        "14,10 fence_post 0 false",
+        "15,10 fence_run 0 false",
+        "16,10 fence_post 0 false",
+        "17,10 fence_post 0 false",
+        "18,10 fence_run 0 false",
+        "19,10 fence_post 0 false",
+        "20,10 fence_run 0 false",
+        "21,10 fence_post 0 false",
+        "22,10 fence_end 0 false"
+      ]
     }
   ]
 }

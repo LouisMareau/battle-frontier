@@ -422,3 +422,200 @@ fn a_recipe_forces_its_tag_where_its_pattern_is() {
     assert_eq!(wrong.kit_problems(&modules).len(), 1);
     assert_eq!(chimney_recipe(true).kit_problems(&modules), Vec::<String>::new());
 }
+
+/// The map as saved: what "unchanged" means for a failed solve, byte for byte.
+fn saved(m: &WorldMap) -> String {
+    content::to_text(&m.to_record())
+}
+
+/// A message for the user: no debug dump in it.
+fn readable(text: &str) {
+    for bad in ["{", "}", "Some(", "None", "Conflict", "DualNode", "?", "Initial", "Budget("] {
+        assert!(!text.contains(bad), "{bad:?} in {text}");
+    }
+}
+
+type BrokenCase<'a> = (&'a dyn Fn(&Dual) -> Vec<Global>, &'a [&'a str]);
+
+/// Deliberately broken kits (D-1): a count no window has room for, a run rule nothing can
+/// keep, and a kit with no piece for one shape. Each says which cells and which rule, in plain
+/// words, and the map is saved exactly as it was.
+#[test]
+fn a_broken_kit_says_which_cells_and_rule_and_leaves_the_map_as_it_was() {
+    let (mut m, kit, bricks) = brick_wall();
+    let change = (13, 2, 2);
+    toggle(&mut m, change.0, change.1, change.2);
+    let dual = Dual::of(&m).unwrap();
+    // at least one brick more than the wall has room for
+    let room = dual.codes.iter().filter(|&&c| bricks.iter().any(|&v| kit.variants()[v as usize].occupancy == c)).count() as u32;
+    let never = |d: &Dual| vec![Global::Count { nodes: (0..d.nodes.len() as Node).collect(), set: bricks.clone(), min: room + 1, max: d.nodes.len() as u32, offset: 0 }];
+    // no more than 2 pieces of any kind in a row along the wall's bottom row: nothing keeps it
+    let row = |d: &Dual| {
+        let chain: Vec<Node> = d.nodes.iter().enumerate().filter(|(_, n)| n.at[1] == 2 && n.slab == 0).map(|(i, _)| i as Node).collect();
+        vec![Global::MaxRun { chain, set: (0..kit.variants().len() as Variant).collect(), max_len: 2, head: 0, tail: 0, ring: false }]
+    };
+    let cases: [BrokenCase; 2] = [(&never, &["at least", "brick"]), (&row, &["no more than 2", "in a row"])];
+    for (globals, words) in cases {
+        let r = Rules { kit: &kit, recipes: vec![], globals, growth: GROWTH };
+        let mut after = m.clone();
+        let u = relay(&mut after, &r, &[change]).unwrap().expect_err("the kit can't");
+        assert_eq!(saved(&after), saved(&m), "{words:?}: the map as it was");
+        let rep = &u.report;
+        assert_eq!(rep.kind, crate::solve_report::Kind::NoArrangement, "{words:?}: a proof");
+        assert!(!rep.rerolls(), "a proof offers no re-roll");
+        let text = rep.to_string();
+        for w in words {
+            assert!(rep.constraint.as_deref().is_some_and(|c| c.contains(w)), "{w:?} not in {:?}", rep.constraint);
+            assert!(text.contains(w), "{w:?} not in {text}");
+        }
+        readable(&text);
+        // the cells are the window's, the culprit first
+        assert_eq!(rep.cells.len(), u.nodes.len());
+        assert!(u.nodes.iter().all(|&n| rep.cells.contains(&place(n))));
+        if let Some(at) = u.at {
+            assert_eq!(rep.culprit, Some(place(at)));
+            assert_eq!(rep.cells[0], place(at));
+            assert!(text.contains(&place(at).to_string()), "{text}");
+        }
+    }
+    // a kit with no piece for the shape of one block's corner
+    let mut one = WorldMap::new("one", "One", 4, 4, "grass");
+    one.level.fill(0);
+    one.blocks = vec![block(1, 1, 0)];
+    let corner = DualNode { at: [1, 1], slab: 0 };
+    let lost = content::socket::class_key(code(&one, corner), true);
+    let modules: Vec<Module> = plain_kit().into_iter().filter(|p| p.id != format!("plain_{lost:03}")).collect();
+    let holed = Kit::new(&modules, ModuleLayer::Volume).unwrap();
+    let before = saved(&one);
+    let u = relay(&mut one, &rules(&holed), &[(1, 1, 0)]).unwrap().expect_err("a shape the kit hasn't");
+    assert_eq!(saved(&one), before);
+    assert_eq!(u.report.kind, crate::solve_report::Kind::NoFit);
+    let culprit = u.report.culprit.unwrap();
+    assert_eq!(content::socket::class_key(code(&one, DualNode { at: culprit.at, slab: culprit.slab.unwrap() }), true), lost, "the culprit is a node of the lost shape");
+    let text = u.report.to_string();
+    assert!(text.starts_with(&format!("the kit has no volume piece for the shape at {culprit}")), "{text}");
+    assert!(u.report.constraint.is_none());
+    readable(&text);
+}
+
+/// Pinned pieces (D-4): put by hand on the test house, they stay through edits round them,
+/// re-rolls of their windows and a window grown by a global rule, as long as their own blocks
+/// stay; one whose blocks change is laid again (the one exception).
+#[test]
+fn pieces_put_by_hand_survive_every_resolve_that_leaves_their_blocks() {
+    let (content, kit) = game();
+    let r = Rules::new(&kit, &content);
+    let mut m = house(&content);
+    // every fifth piece of the house, put by hand
+    for p in m.modules.iter_mut().filter(|p| p.layer == ModuleLayer::Volume).step_by(5) {
+        p.by_hand = true;
+    }
+    let pinned = |m: &WorldMap| -> Vec<ModulePut> { m.modules.iter().filter(|p| p.by_hand).cloned().collect() };
+    let first = pinned(&m);
+    assert!(first.len() > 10);
+    let mut dice = Dice::new(77);
+    let (mut edits, mut rerolls, mut freed) = (0, 0, 0);
+    for k in 0..200 {
+        let before = pinned(&m);
+        if k % 2 == 0 {
+            let at = before[dice.below(before.len() as _) as usize].clone();
+            let window = Area::round(&[DualNode { at: at.at, slab: at.slab }], 1).nodes;
+            reroll(&mut m, &r, &window).unwrap().unwrap_or_else(|u| panic!("re-roll {k}: {}", u.report));
+            assert_eq!(pinned(&m), before, "re-roll {k}: a pinned piece moved");
+            rerolls += 1;
+            continue;
+        }
+        let (x, z, s) = (dice.below(12) as i32, dice.below(10) as i32, dice.below(5) as Level);
+        let did = if m.block_at(x, z, s).is_some() { m.remove_block(x, z, s, &content).is_ok() } else { m.add_block(block(x, z, s), -20, 30, &content).is_ok() };
+        if !did {
+            continue;
+        }
+        relay(&mut m, &r, &[(x, z, s)]).unwrap().unwrap_or_else(|u| panic!("edit {k}: {}", u.report));
+        let mine = touched(&[(x, z, s)]);
+        for p in &before {
+            let n = DualNode { at: p.at, slab: p.slab };
+            if mine.contains(&n) {
+                freed += 1;
+                continue;
+            }
+            assert!(m.modules.contains(p), "edit {k} at {x},{z},{s}: {p:?} moved, its blocks as they were");
+        }
+        fully_laid(&m, &kit, &format!("edit {k}"));
+        edits += 1;
+    }
+    assert!(edits > 50 && rerolls == 100 && freed > 0, "{edits} {rerolls} {freed}");
+    // a window grown by a global rule keeps the pin at every width
+    let (mut w, kit, bricks) = brick_wall();
+    let change = (13, 2, 2);
+    toggle(&mut w, change.0, change.1, change.2);
+    let near = w.modules.iter().position(|p| !touched(&[change]).contains(&DualNode { at: p.at, slab: p.slab }) && Area::round(&touched(&[change]), 2).contains(DualNode { at: p.at, slab: p.slab })).unwrap();
+    w.modules[near].by_hand = true;
+    let kept = w.modules[near].clone();
+    let dual = Dual::of(&w).unwrap();
+    let at2 = Area::round(&touched(&[change]), 2);
+    let room2 = dual.nodes.iter().zip(&dual.codes).filter(|&(n, c)| at2.contains(*n) && bricks.iter().any(|&v| kit.variants()[v as usize].occupancy == *c)).count() as u32;
+    let grows = |d: &Dual| vec![Global::Count { nodes: (0..d.nodes.len() as Node).collect(), set: bricks.clone(), min: room2 + 1, max: d.nodes.len() as u32, offset: 0 }];
+    let laid = relay(&mut w, &Rules { kit: &kit, recipes: vec![], globals: &grows, growth: GROWTH }, &[change]).unwrap().unwrap();
+    assert!(laid.area.r > 2 && laid.area.contains(DualNode { at: kept.at, slab: kept.slab }));
+    assert!(w.modules.contains(&kept), "pinned through the grown window");
+}
+
+/// Re-roll (D-3): the header's next seed, written only when the window lays; the same map,
+/// window and seed give the same pieces; nothing outside the window moves; and a re-roll that
+/// can't lay leaves the map, its seed too, as it was.
+#[test]
+fn a_reroll_moves_the_seed_only_when_it_lays() {
+    let (content, kit) = game();
+    let r = Rules::new(&kit, &content);
+    let mut m = house(&content);
+    let window = Area::round(&[DualNode { at: [4, 3], slab: 2 }], 1).nodes;
+    let seed = m.wfc[LAYER].seed;
+    let mut twin = m.clone();
+    let before = m.clone();
+    let a = reroll(&mut m, &r, &window).unwrap().unwrap();
+    assert_eq!((a.seed, m.wfc[LAYER].seed), (seed + 1, seed + 1));
+    assert_eq!(reroll(&mut twin, &r, &window).unwrap().unwrap(), a, "the same seed, the same pieces");
+    assert_eq!(saved(&twin), saved(&m));
+    assert_eq!(outside(&m, &a.laid.area), outside(&before, &a.laid.area));
+    fully_laid(&m, &kit, "re-rolled");
+    // undo is the snapshot taken before: it gives the map back exactly
+    let undone = before.clone();
+    assert_eq!(saved(&undone), saved(&house(&content)));
+    let mut moved = a.same as u32;
+    for k in 2..12 {
+        let b = reroll(&mut m, &r, &window).unwrap().unwrap();
+        assert_eq!(b.seed, seed + k);
+        moved += (!b.same) as u32;
+    }
+    assert!(moved > 0, "some seed lays other pieces");
+    // can't lay: nothing changes, the seed stays
+    let (mut w, kit, bricks) = brick_wall();
+    let change = (13, 2, 2);
+    toggle(&mut w, change.0, change.1, change.2);
+    w.wfc.insert(LAYER.into(), content::Wfc { seed: 7, v: content::WFC_VERSION });
+    let never = |d: &Dual| vec![Global::Count { nodes: (0..d.nodes.len() as Node).collect(), set: bricks.clone(), min: d.nodes.len() as u32 + 1, max: d.nodes.len() as u32 + 1, offset: 0 }];
+    let before = saved(&w);
+    let u = reroll(&mut w, &Rules { kit: &kit, recipes: vec![], globals: &never, growth: GROWTH }, &touched(&[change])).unwrap().unwrap_err();
+    assert_eq!(saved(&w), before, "the map and its seed as they were");
+    assert_eq!(w.wfc[LAYER].seed, 7);
+    readable(&u.report.to_string());
+}
+
+/// `unfit` (D-2) is what the next relay lays, read off the map alone: a block taken away with
+/// nothing laid leaves its nodes unfit; laid, none is.
+#[test]
+fn unfit_is_what_the_next_relay_lays() {
+    let (content, kit) = game();
+    let r = Rules::new(&kit, &content);
+    let mut m = house(&content);
+    assert_eq!(unfit(&m, &kit).unwrap(), vec![], "the house as committed fits");
+    let (x, z, s) = m.blocks.iter().map(|b| (b.at[0], b.at[1], b.slab)).find(|&(x, z, s)| m.clone().remove_block(x, z, s, &content).is_ok()).unwrap();
+    m.remove_block(x, z, s, &content).unwrap();
+    let marked = unfit(&m, &kit).unwrap();
+    assert!(!marked.is_empty() && marked.iter().all(|n| touched(&[(x, z, s)]).contains(n)), "{marked:?}");
+    assert_eq!(unfit(&m, &kit).unwrap(), marked, "a function of the map");
+    // a relay with no edit lays exactly them
+    let laid = relay(&mut m, &r, &[]).unwrap().unwrap();
+    assert!(marked.iter().all(|&n| laid.area.contains(n)));
+    assert_eq!(unfit(&m, &kit).unwrap(), vec![]);
+}

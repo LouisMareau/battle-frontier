@@ -1032,7 +1032,7 @@ impl GameApp {
                 }
                 // a golden case of the solver (JSON, `world::golden`), laid here: its lines in the
                 // `wfcgolden` hook, for tools/goldencheck.mjs to compare with the native ones
-                "wfcgolden" => platform::set_hook("wfcgolden", &world::golden::answer(arg)),
+                "wfcgolden" => platform::set_hook("wfcgolden", &world::golden::answer_with(arg, self.content.as_deref())),
                 // a benchmark spec of the solver (JSON, `world::wfc_bench`), timed here by the
                 // page's clock: its report in the `wfcbench` hook, for tools/wfcbench.mjs
                 "wfcbench" => platform::set_hook("wfcbench", &world::wfc_bench::answer(arg, &platform::now_ms)),
@@ -1117,6 +1117,12 @@ impl GameApp {
                 "stroke" => {
                     if let Some(ed) = self.editor_mut() {
                         ed.stroke_command(arg);
+                    }
+                }
+                // the checks: the solves' switches, Re-roll and pins (the Solve section's)
+                "solve" => {
+                    if let Some(ed) = self.editor_mut() {
+                        ed.solve_command(arg);
                     }
                 }
                 "requests" => {

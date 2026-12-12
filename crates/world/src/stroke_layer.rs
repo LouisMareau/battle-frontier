@@ -17,8 +17,9 @@ use content::{Content, ModuleLayer, ModulePut, PathAnchor, Stroke};
 
 use crate::curves::{by_style, Cell, Chains};
 use crate::kit::Kit;
-use crate::wfc::local::{hops, resolve, Global, Growth, LayerSeed, Whole};
-use crate::wfc::{solve, Budgets, BuildError, Dice, Graph, Node, Sockets, Variant};
+use crate::solve_report::{piece_name, Place, SolveReport};
+use crate::wfc::local::{hops, resolve, Global, Growth, LayerSeed, Whole, Why};
+use crate::wfc::{solve, Budgets, BuildError, Dice, Graph, Node, Sockets, Variant, Window};
 use crate::WorldMap;
 
 /// The steps to a cell's four sides, by direction: north, east, south, west.
@@ -45,8 +46,9 @@ pub enum Report {
     Shared { at: Cell, styles: [String; 2] },
     /// the solver refused the style's kit or graph
     Build { style: String, why: BuildError },
-    /// no answer in the widest window tried, round these cells: the previous bake stays
-    Unsolved { style: String, cells: Vec<Cell> },
+    /// no answer in the widest window tried, round these cells: the previous bake stays;
+    /// `report` says why (the culprit cell first, the constraint)
+    Unsolved { style: String, cells: Vec<Cell>, report: Box<SolveReport> },
 }
 
 impl fmt::Display for Report {
@@ -67,8 +69,8 @@ impl fmt::Display for Report {
             Report::Cliff { style, at, to } => write!(f, "The {style} climbs or drops between {}, {} and {}, {}: its pieces are flat", at.0, at.1, to.0, to.1),
             Report::NoPiece { style, at, kind } => write!(f, "The {style} has no {kind} piece for {}, {}", at.0, at.1),
             Report::Shared { at, styles } => write!(f, "A {} and a {} both go through {}, {}: one stroke piece a cell", styles[0], styles[1], at.0, at.1),
-            Report::Build { style, why } => write!(f, "The {style} pieces can't be solved: {why:?}"),
-            Report::Unsolved { style, cells } => write!(f, "The {style} pieces don't fit round {} cells: the previous ones stay", cells.len()),
+            Report::Build { style, why } => write!(f, "The {style} pieces can't be solved: {why}"),
+            Report::Unsolved { report, .. } => write!(f, "{report}; the previous ones stay"),
         }
     }
 }
@@ -296,18 +298,43 @@ pub fn seed(map: &WorldMap, layer: &Layer, nodes: &[Node]) -> LayerSeed {
     LayerSeed { layer: Dice::new(map_seed << 32 ^ name).next_u64() ^ salt, version: content::WFC_VERSION }
 }
 
-/// A layer's answer as records, one a cell.
-fn puts(layer: &Layer, a: &[Variant]) -> Vec<ModulePut> {
+/// A layer's answer as records, one a cell, those `by_hand` marked so again.
+fn puts(layer: &Layer, a: &[Variant], by_hand: &[bool]) -> Vec<ModulePut> {
     layer
         .chains
         .nodes
         .iter()
         .zip(a)
-        .map(|(&(x, z), &v)| {
+        .zip(by_hand)
+        .map(|((&(x, z), &v), &by_hand)| {
             let (module, turn, flip) = layer.kit.key(v).expect("a solved variant is the kit's");
-            ModulePut { layer: ModuleLayer::Stroke, at: [x, z], slab: 0, module: module.into(), turn, flip, by_hand: false }
+            ModulePut { layer: ModuleLayer::Stroke, at: [x, z], slab: 0, module: module.into(), turn, flip, by_hand }
         })
         .collect()
+}
+
+/// What a failed solve of a style's window says: `inside` the window's nodes as `resolve`
+/// cut it (so its local nodes are the conflict's).
+fn unsolved(layer: &Layer, inside: &[Node], why: &Why, r: u32) -> Report {
+    let w = Window::new(&layer.whole.graph, inside);
+    let place = |x: Node| {
+        let (cx, cz) = layer.chains.nodes[x as usize];
+        Place::cell(cx, cz)
+    };
+    let piece = |v: Variant| layer.kit.key(v).map_or(format!("piece {v}"), |(m, t, f)| piece_name(m, t, f));
+    let report = SolveReport::of(&layer.style, why, r, &w, inside, &place, &piece, &layer.whole.globals);
+    Report::Unsolved { style: layer.style.clone(), cells: inside.iter().map(|&x| layer.chains.nodes[x as usize]).collect(), report: Box::new(report) }
+}
+
+/// The style's laid pieces per node (the variant, where a record of the style stands in the
+/// cell and is the kit's), and whether each was put by hand and still fits its cell's links:
+/// those are pinned in every solve of the layer (D-4).
+fn baked(map: &WorldMap, content: &Content, l: &Layer) -> (Vec<Option<Variant>>, Vec<bool>) {
+    let at: BTreeMap<(i32, i32), &ModulePut> = map.modules.iter().filter(|p| p.layer == ModuleLayer::Stroke && content.modules.get(&p.module).is_some_and(|m| m.style == l.style)).map(|p| ((p.at[0], p.at[1]), p)).collect();
+    let fits = |x: usize, v: Variant| l.whole.pins.get(x).is_some_and(|(_, fit)| fit.contains(&v));
+    let vs: Vec<Option<Variant>> = l.chains.nodes.iter().map(|c| at.get(c).and_then(|p| l.kit.index_of(&p.module, p.turn, p.flip))).collect();
+    let by_hand = l.chains.nodes.iter().enumerate().map(|(x, c)| at.get(c).is_some_and(|p| p.by_hand) && vs[x].is_some_and(|v| fits(x, v))).collect();
+    (vs, by_hand)
 }
 
 /// The map's modules with the stroke layer's replaced by `stroke` (each style's own), in order;
@@ -337,8 +364,8 @@ pub fn lay(map: &WorldMap, content: &Content) -> Result<Vec<ModulePut>, Report> 
         let all: Vec<Node> = (0..l.chains.nodes.len() as Node).collect();
         let problem = l.whole.problem().map_err(|why| Report::Build { style: style.into(), why })?;
         match solve(problem, seed(map, &l, &all).at(0), Budgets::default()).map_err(|why| Report::Build { style: style.into(), why })? {
-            Ok(s) => stroke.extend(puts(&l, &s.variants)),
-            Err(_) => return Err(Report::Unsolved { style: style.into(), cells: l.chains.nodes.clone() }),
+            Ok(s) => stroke.extend(puts(&l, &s.variants, &vec![false; all.len()])),
+            Err(c) => return Err(unsolved(&l, &all, &Why::Conflict(c), 0)),
         }
     }
     with_stroke(map, content, stroke)
@@ -347,35 +374,80 @@ pub fn lay(map: &WorldMap, content: &Content) -> Result<Vec<ModulePut>, Report> 
 /// A style's pieces laid again round `edit` (the cells whose links changed, old or new; cells
 /// no stroke goes through any more lose their piece), the map's baked pieces standing outside
 /// the window: the map's modules after it. A cell of the style with no baked piece is in the
-/// edit too. On a report nothing changed and the previous bake stays.
+/// edit too. A piece put by hand (`by_hand`) whose cell's links it still fits stays as it is,
+/// pinned at every width of the window, and keeps its mark; one that no longer fits is laid
+/// again. On a report nothing changed and the previous bake stays.
 pub fn relay(map: &WorldMap, content: &Content, style: &str, edit: &[Cell]) -> Result<Vec<ModulePut>, Report> {
     let mine = |p: &ModulePut| p.layer == ModuleLayer::Stroke && content.modules.get(&p.module).is_some_and(|m| m.style == style);
     let others: Vec<ModulePut> = map.modules.iter().filter(|p| p.layer == ModuleLayer::Stroke && !mine(p)).cloned().collect();
-    let Some(l) = layer(map, content, style)? else {
+    let Some(mut l) = layer(map, content, style)? else {
         return with_stroke(map, content, others);
     };
-    let baked_at: BTreeMap<(i32, i32), &ModulePut> = map.modules.iter().filter(|p| mine(p)).map(|p| ((p.at[0], p.at[1]), p)).collect();
-    let mut baked = vec![0; l.chains.nodes.len()];
+    let (laid, by_hand) = baked(map, content, &l);
     let mut edits: Vec<Node> = edit.iter().filter_map(|&c| l.chains.node(c)).map(|x| x as Node).collect();
-    for (x, c) in l.chains.nodes.iter().enumerate() {
-        match baked_at.get(c).and_then(|p| l.kit.index_of(&p.module, p.turn, p.flip)) {
-            Some(v) => baked[x] = v,
-            None => edits.push(x as Node),
-        }
-    }
+    edits.extend((0..laid.len()).filter(|&x| laid[x].is_none()).map(|x| x as Node));
     edits.sort_unstable();
     edits.dedup();
+    let mut baked: Vec<Variant> = laid.iter().map(|v| v.unwrap_or(0)).collect();
+    for (x, _) in by_hand.iter().enumerate().filter(|(_, &h)| h) {
+        l.whole.pins[x].1 = vec![baked[x]];
+    }
     if !edits.is_empty() {
         let dilate = |e: &[Node], r: u32| hops(&l.whole.graph, e, r);
         match resolve(&l.whole, &baked, &edits, seed(map, &l, &edits), &Growth::default(), &dilate) {
             Err(why) => return Err(Report::Build { style: style.into(), why }),
-            Ok(Err(u)) => return Err(Report::Unsolved { style: style.into(), cells: u.inside.iter().map(|&x| l.chains.nodes[x as usize]).collect() }),
+            Ok(Err(u)) => return Err(unsolved(&l, &u.inside, &u.why, u.r)),
             Ok(Ok(patch)) => patch.apply(&mut baked),
         }
     }
     let mut stroke = others;
-    stroke.extend(puts(&l, &baked));
+    stroke.extend(puts(&l, &baked, &by_hand));
     with_stroke(map, content, stroke)
+}
+
+/// The cells of a style's strokes whose laid piece doesn't fit (none, not the style's kit's,
+/// not open on the sides its links go) and the style's pieces in cells no stroke of it goes
+/// through any more, sorted: what its next relay lays whatever the edit (D-2), from the map
+/// alone.
+pub fn unfit(map: &WorldMap, content: &Content, style: &str) -> Result<Vec<Cell>, Report> {
+    let mine = |p: &&ModulePut| p.layer == ModuleLayer::Stroke && content.modules.get(&p.module).is_some_and(|m| m.style == style);
+    let Some(l) = layer(map, content, style)? else {
+        let mut out: Vec<Cell> = map.modules.iter().filter(mine).map(|p| (p.at[0], p.at[1])).collect();
+        out.sort();
+        return Ok(out);
+    };
+    let (laid, _) = baked(map, content, &l);
+    let fits = |x: usize| laid[x].is_some_and(|v| l.whole.pins[x].1.contains(&v));
+    let mut out: Vec<Cell> = (0..laid.len()).filter(|&x| !fits(x)).map(|x| l.chains.nodes[x]).collect();
+    out.extend(map.modules.iter().filter(mine).map(|p| (p.at[0], p.at[1])).filter(|&c| l.chains.node(c).is_none()));
+    out.sort();
+    out.dedup();
+    Ok(out)
+}
+
+/// A style's pieces round `cells` laid again from new salts (D-3).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Rerolled {
+    /// the map's strokes, those of the style through the cells with their `seed_salt` one more
+    pub strokes: Vec<Stroke>,
+    /// the map's modules after it
+    pub modules: Vec<ModulePut>,
+    /// whether the pieces came out as they were
+    pub same: bool,
+}
+
+/// The style's pieces in `cells` (and a window round them) laid again: each stroke of the
+/// style through one of them takes the next `seed_salt`, so only those strokes' seeds move.
+/// Pieces put by hand stay. `map` is never changed: on success the caller writes the new
+/// strokes and modules (one undo step); on a report it keeps both, its salts too.
+pub fn reroll(map: &WorldMap, content: &Content, style: &str, cells: &[Cell]) -> Result<Rerolled, Report> {
+    let mut next = map.clone();
+    for s in next.strokes.iter_mut().filter(|s| s.style == style && crate::curves::chain(&s.points).iter().any(|c| cells.contains(c))) {
+        s.seed_salt = s.seed_salt.wrapping_add(1);
+    }
+    next.strokes.sort();
+    let modules = relay(&next, content, style, cells)?;
+    Ok(Rerolled { same: modules == map.modules, strokes: next.strokes, modules })
 }
 
 #[cfg(test)]
@@ -647,5 +719,76 @@ mod tests {
         let l = layer(&m, &c, "path").unwrap().unwrap();
         assert_eq!(l.whole.globals.iter().filter(|g| matches!(g, Global::Connected { .. })).count(), 2);
         mated(&m, &c, &lay(&m, &c).unwrap());
+    }
+
+    /// A piece put by hand stays, its mark too, through every re-roll and relay round it
+    /// (D-4), while the pieces beside it are laid again.
+    #[test]
+    fn a_piece_put_by_hand_stays_through_relays_and_rerolls() {
+        let c = content();
+        let mut m = map(vec![stroke("fence", &[[1, 1], [41, 1]])]);
+        m.modules = lay(&m, &c).unwrap();
+        let i = m.modules.iter().position(|p| p.at == [10, 0]).unwrap();
+        m.modules[i].by_hand = true;
+        let kept = m.modules[i].clone();
+        let cells: Vec<Cell> = (6..15).map(|x| (x, 0)).collect();
+        let salt = m.strokes[0].seed_salt;
+        let mut moved = 0;
+        for k in 0..30 {
+            let r = reroll(&m, &c, "fence", &cells).unwrap();
+            assert!(r.modules.contains(&kept), "re-roll {k}: the piece put by hand moved or lost its mark");
+            m.strokes = r.strokes;
+            mated(&m, &c, &r.modules);
+            moved += (!r.same) as u32;
+            m.modules = r.modules;
+            let again = relay(&m, &c, "fence", &[(9, 0), (11, 0)]).unwrap();
+            assert!(again.contains(&kept), "relay {k}");
+        }
+        assert_eq!(m.strokes[0].seed_salt, salt + 30, "one salt more a re-roll");
+        assert!(moved > 5, "the pieces round it are laid again: {moved}");
+        // whole strokes laid again from scratch (`lay`) keep no mark: that is a first bake
+        assert!(lay(&m, &c).unwrap().iter().all(|p| !p.by_hand));
+    }
+
+    /// A fence kit with no post can't keep a long fence's rule: the report names the rule and
+    /// the cells in plain words, and the map's pieces are left as they were.
+    #[test]
+    fn a_fence_kit_with_no_post_says_which_rule() {
+        let full = content();
+        let mut no_post = full.clone();
+        no_post.modules.remove("fence_post");
+        let mut m = map(vec![stroke("fence", &[[1, 1], [21, 1]])]);
+        m.modules = lay(&m, &full).unwrap();
+        let before = m.clone();
+        for r in [lay(&m, &no_post).unwrap_err(), relay(&m, &no_post, "fence", &[(5, 0)]).unwrap_err()] {
+            let Report::Unsolved { report, cells, .. } = &r else { panic!("{r:?}") };
+            assert!(report.constraint.as_deref().is_some_and(|c| c.contains("no more than 3") && c.contains("in a row")), "{report:?}");
+            assert!(!report.rerolls());
+            assert_eq!(report.cells.len(), cells.len());
+            let text = r.to_string();
+            assert!(text.contains("fence") && text.contains("the previous ones stay"), "{text}");
+            for bad in ["{", "Some(", "Conflict", "?"] {
+                assert!(!text.contains(bad), "{bad} in {text}");
+            }
+        }
+        assert_eq!(content::to_text(&m.to_record()), content::to_text(&before.to_record()));
+    }
+
+    /// `unfit` is read off the map: a cell whose piece went is listed, and a relay with no edit
+    /// lays it.
+    #[test]
+    fn unfit_lists_cells_with_no_fitting_piece() {
+        let c = content();
+        let mut m = map(vec![stroke("fence", &[[1, 1], [21, 1]])]);
+        m.modules = lay(&m, &c).unwrap();
+        assert_eq!(unfit(&m, &c, "fence").unwrap(), vec![]);
+        m.modules.retain(|p| p.at != [4, 0]);
+        // and a piece with the wrong sides open
+        let end = m.modules.iter().position(|p| p.at == [7, 0]).unwrap();
+        m.modules[end].module = "fence_end".into();
+        assert_eq!(unfit(&m, &c, "fence").unwrap(), vec![(4, 0), (7, 0)]);
+        m.modules = relay(&m, &c, "fence", &[(7, 0)]).unwrap();
+        assert_eq!(unfit(&m, &c, "fence").unwrap(), vec![]);
+        mated(&m, &c, &m.modules);
     }
 }

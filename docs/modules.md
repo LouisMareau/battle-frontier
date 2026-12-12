@@ -2,6 +2,8 @@
 
 A module is one piece of a building, a wall or a stretch of ground that the editor's solver can lay on a map. You write a module as a small JSON file and a model, and the solver turns, mirrors and fits it for you. This page is for whoever adds one. How a map keeps the pieces laid is in `docs/maps.md` (**Format 4: modules laid**). The design behind it is `docs/research/wfc-modules-format.md`. The code is `crates/content/src/module.rs` and `crates/content/src/socket.rs`.
 
+A step-by-step guide with a worked module and a worked stroke style is `docs/module-guide.md`.
+
 The check, `cargo run -p engine-content --bin content -- check`, reads every module and says what is wrong. Everything quoted below as a message is what it prints, copied from its tests.
 
 ## What a module fills

@@ -26,8 +26,9 @@ use content::{Level, ModuleLayer, ModulePut, Recipe};
 
 use super::{code, Dual, DualNode};
 use crate::kit::Kit;
+use crate::solve_report::{piece_name, Place, SolveReport};
 use crate::wfc::local::{Global, Growth, Whole, Why};
-use crate::wfc::{bits, solve, BuildError, Budgets, Node, Stats, Variant, Window};
+use crate::wfc::{bits, solve, BuildError, Budgets, Conflict, ConflictKind, Node, Stats, Variant, Window};
 use crate::WorldMap;
 
 /// The layer's name in the map's `wfc` header.
@@ -106,14 +107,30 @@ pub struct Laid {
 }
 
 /// Nothing laid: the widest window tried, its nodes holding blocks (to mark unsolved), and
-/// why. The bake stays as it was (D2).
+/// why, also said in words (`report`: the cells, the culprit first, and the constraint). The
+/// bake stays as it was (D2).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Unsolved {
     pub r: u32,
     pub nodes: Vec<DualNode>,
-    /// the node the solver emptied last, when it says
+    /// the node the solver emptied last (or that no piece of the kit fits), when it says
     pub at: Option<DualNode>,
     pub why: Why,
+    pub report: SolveReport,
+}
+
+/// A window laid again from the next seed (`reroll`): what was laid, the header's new seed
+/// (written only now it laid), and whether the pieces came out as they were.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Rerolled {
+    pub laid: Laid,
+    pub seed: u32,
+    pub same: bool,
+}
+
+/// A dual node's place in a report.
+pub fn place(n: DualNode) -> Place {
+    Place::node(n.at[0], n.at[1], n.slab)
 }
 
 /// The nodes holding one of these blocks: what a block put or taken away changes.
@@ -201,24 +218,58 @@ fn seed_of(map: &WorldMap, header: u32, origin: DualNode) -> u64 {
 /// laid, a module the kit hasn't, an old window left unsolved) join the edit, and so does a
 /// module laid where no block is left. `map` is never changed: `commit` puts `Laid` in.
 pub fn solve_window(map: &WorldMap, rules: &Rules, changed: &[(i32, i32, Level)]) -> Result<Result<Laid, Unsolved>, BuildError> {
-    let kit = rules.kit;
-    let dual = Dual::of(map)?;
-    let laid: Vec<(DualNode, &ModulePut)> = map.modules.iter().filter(|p| p.layer == ModuleLayer::Volume).map(|p| (DualNode { at: p.at, slab: p.slab }, p)).collect();
+    let header = map.wfc.get(LAYER).map_or(FIRST_SEED, |w| w.seed);
+    solve_nodes(map, rules, &touched(changed), &[], header)
+}
+
+/// The volume records in order, with their nodes.
+fn laid_of(map: &WorldMap) -> Vec<(DualNode, &ModulePut)> {
+    map.modules.iter().filter(|p| p.layer == ModuleLayer::Volume).map(|p| (DualNode { at: p.at, slab: p.slab }, p)).collect()
+}
+
+/// Each node's laid variant, when it still fits its blocks.
+fn baked_of(kit: &Kit, dual: &Dual, laid: &[(DualNode, &ModulePut)]) -> Vec<Option<Variant>> {
     let laid_at = |n: DualNode| laid.binary_search_by(|(m, _)| m.cmp(&n)).ok().map(|i| laid[i].1);
-    // each node's laid variant, when it still fits its blocks
-    let baked: Vec<Option<Variant>> = dual
-        .nodes
+    dual.nodes
         .iter()
         .zip(&dual.codes)
         .map(|(&n, &c)| laid_at(n).and_then(|p| kit.index_of(&p.module, p.turn, p.flip)).filter(|&v| kit.variants()[v as usize].occupancy == c))
-        .collect();
-    let mut edit = touched(changed);
-    edit.extend(dual.nodes.iter().zip(&baked).filter(|(_, b)| b.is_none()).map(|(&n, _)| n));
-    edit.extend(laid.iter().map(|&(n, _)| n).filter(|&n| dual.index(n).is_none()));
+        .collect()
+}
+
+/// The nodes whose laid module doesn't fit (none laid, a module the kit hasn't, one that no
+/// longer fills its blocks) and those with a module where no block is left, sorted: what the
+/// next solve lays whatever the edit (D-2). A pure function of the map and the kit, so the
+/// editor can mark them unsolved again on opening a map, an undo, or a layer turned back on.
+pub fn unfit(map: &WorldMap, kit: &Kit) -> Result<Vec<DualNode>, BuildError> {
+    let dual = Dual::of(map)?;
+    let laid = laid_of(map);
+    let mut out: Vec<DualNode> = dual.nodes.iter().zip(baked_of(kit, &dual, &laid)).filter(|(_, b)| b.is_none()).map(|(&n, _)| n).collect();
+    out.extend(laid.iter().map(|&(n, _)| n).filter(|&n| dual.index(n).is_none()));
+    out.sort();
+    out.dedup();
+    Ok(out)
+}
+
+/// `solve_window` on nodes: `freed` (whose blocks changed: a piece put by hand there can't
+/// stay) and `also` (laid again, but a piece put by hand there stays), from the header's
+/// seed `header`. The unfit nodes (`unfit`) are freed too.
+fn solve_nodes(map: &WorldMap, rules: &Rules, freed: &[DualNode], also: &[DualNode], header: u32) -> Result<Result<Laid, Unsolved>, BuildError> {
+    let kit = rules.kit;
+    let dual = Dual::of(map)?;
+    let laid = laid_of(map);
+    let laid_at = |n: DualNode| laid.binary_search_by(|(m, _)| m.cmp(&n)).ok().map(|i| laid[i].1);
+    let baked = baked_of(kit, &dual, &laid);
+    let mut freed = freed.to_vec();
+    freed.extend(dual.nodes.iter().zip(&baked).filter(|(_, b)| b.is_none()).map(|(&n, _)| n));
+    freed.extend(laid.iter().map(|&(n, _)| n).filter(|&n| dual.index(n).is_none()));
+    freed.sort();
+    freed.dedup();
+    let mut edit = freed.clone();
+    edit.extend_from_slice(also);
     edit.sort();
     edit.dedup();
     let baked: Vec<Variant> = baked.iter().map(|b| b.unwrap_or(0)).collect();
-    let header = map.wfc.get(LAYER).map_or(FIRST_SEED, |w| w.seed);
     let whole = Whole { graph: dual.graph.clone(), compat: kit.compat().clone(), weights: kit.weights().to_vec(), pins: vec![], globals: (rules.globals)(&dual) };
     let growth = &rules.growth;
     let mut r = growth.r;
@@ -231,6 +282,23 @@ pub fn solve_window(map: &WorldMap, rules: &Rules, changed: &[(i32, i32, Level)]
         };
         let seed = seed_of(map, header, dual.nodes[first as usize]);
         let w = Window::new(&dual.graph, &inside);
+        let unsolved = |why: Why, r: u32| {
+            let at = match &why {
+                Why::Conflict(c) => c.node.map(|l| dual.nodes[w.nodes()[l as usize] as usize]),
+                Why::NoSummary => None,
+            };
+            let place_of = |x: Node| place(dual.nodes[x as usize]);
+            let piece = |v: Variant| kit.key(v).map_or(format!("piece {v}"), |(m, t, f)| piece_name(m, t, f));
+            let report = SolveReport::of(LAYER, &why, r, &w, &inside, &place_of, &piece, &whole.globals);
+            Unsolved { r, nodes: inside.iter().map(|&x| dual.nodes[x as usize]).collect(), at, why, report }
+        };
+        // a node no piece of the kit fills: no window, however wide, lays it
+        if let Some(&x) = inside.iter().find(|&&x| super::domain(kit, dual.codes[x as usize]).iter().all(|&b| b == 0)) {
+            let c = Conflict { kind: ConflictKind::Initial, node: w.local(x), constraint: None, decisions: vec![], stats: Stats::default() };
+            let mut u = unsolved(Why::Conflict(c), r);
+            u.report = SolveReport::no_fit(LAYER, place(dual.nodes[x as usize]), u.nodes.iter().map(|&n| place(n)).collect(), r);
+            return Ok(Err(u));
+        }
         let why = match whole.window(&w, &baked)? {
             None => Why::NoSummary,
             Some(mut p) => {
@@ -238,8 +306,8 @@ pub fn solve_window(map: &WorldMap, rules: &Rules, changed: &[(i32, i32, Level)]
                 for (l, &x) in w.nodes().iter().enumerate().filter(|&(_, &x)| w.inside(x)) {
                     let (n, c) = (dual.nodes[x as usize], dual.codes[x as usize]);
                     match laid_at(n).filter(|p| p.by_hand) {
-                        // put by hand and still fitting: it stays
-                        Some(_) if edit.binary_search(&n).is_err() => p.pin(l as Node, &[baked[x as usize]])?,
+                        // put by hand and still fitting its blocks: it stays, at every r
+                        Some(_) if freed.binary_search(&n).is_err() => p.pin(l as Node, &[baked[x as usize]])?,
                         _ => p.pin_mask(l as Node, &narrowed(kit, map, &rules.recipes, n, c))?,
                     }
                 }
@@ -265,11 +333,7 @@ pub fn solve_window(map: &WorldMap, rules: &Rules, changed: &[(i32, i32, Level)]
             }
         };
         if inside.len() == dual.nodes.len() || r >= growth.r_max || growth.step == 0 {
-            let at = match &why {
-                Why::Conflict(c) => c.node.map(|l| dual.nodes[w.nodes()[l as usize] as usize]),
-                Why::NoSummary => None,
-            };
-            return Ok(Err(Unsolved { r, nodes: inside.iter().map(|&x| dual.nodes[x as usize]).collect(), at, why }));
+            return Ok(Err(unsolved(why, r)));
         }
         r = (r + growth.step).min(growth.r_max);
     }
@@ -294,6 +358,22 @@ pub fn relay(map: &mut WorldMap, rules: &Rules, changed: &[(i32, i32, Level)]) -
         commit(map, laid);
     }
     Ok(out)
+}
+
+/// The pieces of `window` (and round it, as an edit's) laid again from the header's next
+/// seed (D-3): pieces put by hand stay, as everything outside the window does. Laid, the
+/// window is committed and the header gets the new seed; unsolved, the map is as it was, its
+/// seed too, so the next re-roll tries the same one again.
+pub fn reroll(map: &mut WorldMap, rules: &Rules, window: &[DualNode]) -> Result<Result<Rerolled, Unsolved>, BuildError> {
+    let seed = map.wfc.get(LAYER).map_or(FIRST_SEED, |w| w.seed).wrapping_add(1);
+    let out = solve_nodes(map, rules, &[], window, seed)?;
+    Ok(out.map(|laid| {
+        let was: Vec<&ModulePut> = map.modules.iter().filter(|p| p.layer == ModuleLayer::Volume && laid.area.contains(DualNode { at: p.at, slab: p.slab })).collect();
+        let same = was.len() == laid.modules.len() && was.iter().zip(&laid.modules).all(|(a, b)| *a == b);
+        commit(map, &laid);
+        map.wfc.get_mut(LAYER).expect("commit puts the header").seed = seed;
+        Rerolled { laid, seed, same }
+    }))
 }
 
 #[cfg(test)]

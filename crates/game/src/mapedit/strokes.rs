@@ -5,7 +5,8 @@
 //! it away, and its width, salt and anchors are changed in the panel. Every change is one undo
 //! step (`edit_stroke`): its ground, and its pieces laid again round it only. When the pieces
 //! can't be laid (design decision D2), the old ones stay, the panel says why and the cells the
-//! report names are marked in red.
+//! report names are marked in red. Re-roll lays a stroke's pieces from its next salt, and Pin
+//! keeps them as they are through the solves round them.
 
 use content::Stroke;
 use glam::Vec3;
@@ -14,6 +15,7 @@ use world::curves::{self, Cell};
 use world::WorldMap;
 
 use super::floors::UNSOLVED;
+use super::solve::Layer;
 use super::stroke_edit::StrokeEdit;
 use super::{hint, mark, section, warn, MapEditor};
 
@@ -115,6 +117,7 @@ impl MapEditor {
             warn(ui, &format!("The {style} pieces weren't laid ({} cell{} marked): {said}", cells.len(), if cells.len() == 1 { "" } else { "s" }));
         }
         self.detail_reroll_button(ui);
+        self.solve_panel(ui);
     }
 
     fn stroke_draw_panel(&mut self, ui: &mut egui::Ui) {
@@ -167,12 +170,26 @@ impl MapEditor {
             if ui.add_enabled(s.width < widths[1], egui::Button::new("Wider")).clicked() {
                 self.edit_stroke(StrokeEdit::Change(i, Stroke { width: s.width + 1, ..s.clone() }));
             }
-            let r = ui.button("Re-roll").on_hover_text("Lay its pieces again with another salt (one undo step)");
+            let on = self.solve.is_on(Layer::Curves);
+            let r = ui
+                .add_enabled(on, egui::Button::new("Re-roll"))
+                .on_hover_text("Lay its pieces again with the next salt; pieces pinned stay (one undo step)")
+                .on_disabled_hover_text("Curves are off: switch them on to lay pieces");
             mark("uiStrokesReroll", &r);
             if r.clicked() {
-                self.edit_stroke(StrokeEdit::Change(i, Stroke { seed_salt: s.seed_salt.wrapping_add(1), ..s.clone() }));
+                self.reroll_stroke(i);
             }
         });
+        let chain = curves::chain(&s.points);
+        let theirs: Vec<bool> = self.map.modules.iter().filter(|p| p.layer == content::ModuleLayer::Stroke && chain.contains(&(p.at[0], p.at[1]))).map(|p| p.by_hand).collect();
+        let pinned = !theirs.is_empty() && theirs.iter().all(|&h| h);
+        let r = ui
+            .add_enabled(!theirs.is_empty(), egui::Button::new(if pinned { "Unpin its pieces" } else { "Pin its pieces" }))
+            .on_hover_text("Pinned pieces are kept as they are by every solve round them, while they still fit the stroke's links (one undo step)");
+        mark("uiStrokesPin", &r);
+        if r.clicked() {
+            self.pin_stroke(i, !pinned);
+        }
         if self.content.world().strokes.0.get(&s.style).is_some_and(|st| st.kind == "path") {
             ui.label("Anchors, one a line (cell:x,z, actor:<id>, start): the path must join them");
             ui.text_edit_multiline(&mut self.strokes.anchors);
@@ -292,6 +309,7 @@ impl MapEditor {
                 cell(c, UNSOLVED, 0.9, overlays);
             }
         }
+        self.solve_shapes(content::ModuleLayer::Stroke, overlays);
         if let Some(s) = self.strokes.selected.and_then(|i| self.map.strokes.get(i)) {
             let mut points = s.points.clone();
             if let Some((k, to)) = self.strokes.grab {
@@ -342,7 +360,8 @@ impl MapEditor {
 
     /// The checks' stroke edits (`stroke:` commands), each one undo step as the tool's:
     /// `draw,<style>,<width>,x,z,x,z…`, `change,<i>,<width>,x,z,x,z…`, `delete,<i>`,
-    /// `salt,<i>,<n>`, `anchors,<i>,<a>|<b>…`, `pick,<x>,<z>` (the stroke through a cell).
+    /// `salt,<i>,<n>`, `anchors,<i>,<a>|<b>…`, `pick,<x>,<z>` (the stroke through a cell),
+    /// `reroll,<i>` (its Re-roll), `pin,<i>` and `unpin,<i>` (its pieces).
     pub fn stroke_command(&mut self, arg: &str) {
         let mut parts = arg.splitn(3, ',');
         let (verb, a, rest) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""), parts.next().unwrap_or(""));
@@ -386,6 +405,16 @@ impl MapEditor {
             "pick" => {
                 let n = nums(&format!("{a},{rest}"));
                 self.pick_stroke((n.len() == 2).then(|| (n[0], n[1])));
+            }
+            "reroll" => {
+                if let Some(i) = stroke(a) {
+                    self.reroll_stroke(i);
+                }
+            }
+            "pin" | "unpin" => {
+                if let Some(i) = stroke(a) {
+                    self.pin_stroke(i, verb == "pin");
+                }
             }
             _ => self.status = format!("Strokes: no such command \"{verb}\""),
         }
@@ -643,5 +672,66 @@ mod tests {
         ed.stroke_command("draw,path,1,7,1,13,1,13,9");
         assert!(ed.strokes.marks.is_empty(), "{}", ed.status);
         assert_eq!(stroke_pieces(&ed).len(), curves::Chains::new(&ed.map.strokes).nodes.len());
+    }
+
+    /// Curves off: a stroke drawn lays no piece, its cells are marked and the status says so;
+    /// Re-roll says why it can't. On again: its pieces are laid in one undo step, the marks go.
+    #[test]
+    fn curves_off_draws_strokes_and_lays_them_when_on_again() {
+        let mut ed = editor();
+        ed.solve_command("off,curves");
+        ed.stroke_command("draw,fence,1,3,5,17,5");
+        assert_eq!(ed.map.strokes.len(), 1);
+        assert!(stroke_pieces(&ed).is_empty());
+        let n = curves::chain(&ed.map.strokes[0].points).len();
+        assert!(ed.status.contains(&format!("curves are off, so no pieces were laid ({n} cells marked)")), "{}", ed.status);
+        assert_eq!(ed.strokes.marks["fence"].1.len(), n);
+        ed.stroke_command("reroll,0");
+        assert_eq!(ed.status, "Stroke: not re-rolled, curves are off");
+        let steps = ed.undo.len();
+        ed.solve_command("on,curves");
+        assert_eq!(stroke_pieces(&ed).len(), n, "{}", ed.status);
+        assert!(ed.strokes.marks.is_empty());
+        assert_eq!(ed.undo.len(), steps + 1, "one undo step");
+        // undone: the fence with no piece, marked again from the map
+        ed.undo();
+        assert_eq!(ed.strokes.marks["fence"].1.len(), n);
+    }
+
+    /// Re-roll lays a stroke's pieces from the next salt, one undo step each; a stroke's pinned
+    /// pieces stay through its re-rolls and through a stroke drawn on from its end and re-rolled,
+    /// all but the one whose links changed (the end that became a corner); the pin is saved.
+    #[test]
+    fn a_strokes_pinned_pieces_survive_rerolls_and_edits_next_to_it() {
+        let mut ed = editor();
+        ed.stroke_command("draw,fence,1,3,5,41,5");
+        let steps = ed.undo.len();
+        ed.stroke_command("pin,0");
+        assert_eq!(ed.undo.len(), steps + 1);
+        let pinned = stroke_pieces(&ed);
+        assert!(pinned.iter().all(|p| p.by_hand), "{}", ed.status);
+        assert!(ed.status.starts_with(&format!("Stroke: {} pieces of the fence pinned", pinned.len())), "{}", ed.status);
+        assert!(content::to_text(&ed.map.records().0).contains("by_hand"), "the pin is saved");
+        for _ in 0..3 {
+            ed.stroke_command("reroll,0");
+            assert!(ed.status.starts_with("Stroke: a fence re-rolled (salt "), "{}", ed.status);
+            assert_eq!(stroke_pieces(&ed), pinned, "all pinned: the same pieces");
+        }
+        assert_eq!(ed.map.strokes[0].seed_salt, 3);
+        assert_eq!(ed.undo.len(), steps + 4, "one undo step a re-roll");
+        // a fence on from its east end: that end becomes a corner, the rest stay pinned
+        ed.stroke_command("draw,fence,1,41,5,41,21");
+        let corner = |p: &ModulePut| p.at == [20, 2];
+        let kept = |ed: &MapEditor| pinned.iter().filter(|p| !corner(p)).all(|p| ed.map.modules.contains(p));
+        assert!(kept(&ed), "{}", ed.status);
+        assert!(!ed.map.modules.iter().any(|p| corner(p) && p.by_hand), "the corner laid again");
+        let south = ed.map.strokes.iter().position(|s| s.points == [[41, 5], [41, 21]]).unwrap();
+        for k in 0..4 {
+            ed.stroke_command(&format!("reroll,{south}"));
+            assert!(ed.status.starts_with("Stroke: a fence re-rolled"), "{k}: {}", ed.status);
+            assert!(kept(&ed), "re-roll {k}");
+        }
+        ed.stroke_command("unpin,0");
+        assert!(stroke_pieces(&ed).iter().all(|p| !p.by_hand), "{}", ed.status);
     }
 }

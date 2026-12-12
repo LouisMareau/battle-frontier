@@ -1,0 +1,178 @@
+# Adding a module and a stroke style: a guide
+
+This page takes you from nothing to a new piece the editor's solver lays, and a new kind of stroke (a hedge, a picket fence) with its pieces. It is a walk-through with two worked examples and a list of what the check and the editor say when something is wrong. The reference for every field is `docs/modules.md`; how a map keeps what is laid is `docs/maps.md` (**Format 4: modules laid**, **Solving, feedback and re-rolling**).
+
+You need a clone of the repository, the `content` tool (`cargo run -p engine-content --bin content -- ...`) and the desktop editor (`cargo run -p engine-game --release`). A module and a style are data, but the committed sample kit is pinned by a few tests that count it, so a new piece in `content/data/modules/` also means updating those tests (**Tests that pin the committed kit**, below).
+
+## The steps, whatever you add
+
+1. **Write the file(s)** in `content/data/modules/` (and, for a new stroke style, one entry in `content/data/settings/world.json`).
+2. **Make the model**: `python tools/make_module_meshes.py` writes a grey placeholder for every module that names a mesh (volume and stroke modules); a real model is a `.glb` in `content/assets/models/`.
+3. **Run the checks**, and read every line they print: `cargo run -p engine-content --bin content -- format`, then `-- check`. `format` rewrites every file that isn't in the standard layout, so it may touch files that aren't yours: look at `git status` and commit only your own.
+4. **Run the tests and the solver check**: `cargo test --workspace`, then `node tools/wfccheck.mjs`. Some tests describe the committed kit and will fail on a new piece until you update them: see **Tests that pin the committed kit**. Then try it in the editor.
+
+## Example 1: a volume module, from the check to the screen
+
+We add a **stone pillar with a cap**: a piece standing on one block of the low slab (south-east), tagged so that it only joins stone pieces. It is the same shape as the sample kit's `wall_outer_corner`, so we can compare.
+
+The kit already has the plain piece any tagged module needs beside it: `pillar_corner` fills the same blocks (`0001` / `0000`) with no tags. Write `content/data/modules/stone_post.json`:
+
+```json
+{
+  "id": "stone_post",
+  "layer": "volume",
+  "mesh": "models/stone_post.glb",
+  "weight": 2,
+  "mirror": true,
+  "occupancy": { "low": "0001", "high": "0000" },
+  "tags": { "east": "stone", "south": "stone" }
+}
+```
+
+What each line means (in short; `docs/modules.md` has the rest): the piece fills the south-east block of the low slab; its east and south faces carry the word `stone`, so it mates only a face with the same word, or a face with none; the other faces carry nothing and mate anything of the right shape. `mirror` lets the solver also use its mirror image.
+
+Check the faces you expect. For `wall_outer_corner`, which has the same blocks and tags, the test `the_worked_example_has_the_designs_faces` fixes them as:
+
+| module | north | east | south | west | up | down |
+| --- | --- | --- | --- | --- | --- | --- |
+| `wall_outer_corner` | `s:00.00` | `s:10.00` | `s:01.00` | `s:00.00` | `p:0000` | `p:0001` |
+
+so your `stone_post` has the same faces, and the same mates: its east face `s:10.00` mates a `s:01.00` face on the west of the next piece.
+
+Then:
+
+1. `python tools/make_module_meshes.py`: writes `content/assets/models/stone_post.glb` (a box per filled block). Without it the check says the mesh file is missing.
+2. `cargo run -p engine-content --bin content -- format` keeps the file in the standard layout (it leaves out default values).
+3. `cargo run -p engine-content --bin content -- check`. A tagged module needs a plain one with the same blocks, so the solver has something to fall back on; `pillar_corner` does that. If you used other blocks, add a plain module for them (`"plain": true`, no tags), or the check says `no plain module fills its blocks (low 0001, high 0000) in every way it's laid: add one with "plain": true, for the solver to fall back on`.
+4. Open the editor, **Blocks** tool, and put a block where a corner of a wall meets the ground. The piece appears wherever its shape and tags fit, never where they don't. If it never appears, see **When nothing shows up** below.
+
+*How it was checked:* the example's shape and tags are the sample kit's own `wall_outer_corner.json`; the faces are from the test above; the check messages are copied from `crates/content/src/module.rs`'s tests. The dry run was done by reading the validator against these files, since the writer had no shell: whoever follows this first should fix any step that fails, here.
+
+## Example 2: a stroke style, from the settings to a drawn line
+
+A **stroke style** is a name the Strokes tool can draw with: `path`, `river`, `wall` and `fence` are the world's four. We add **`picket`**: a low fence of boards, a post every 4 cells at most. A style has two parts: its **entry** in the world's settings (what it does to the ground and how wide it is) and its **kit** (the stroke modules the solver lays down the line, one per cell).
+
+### 1. The style's entry
+
+The styles are in `content/data/settings/world.json`, under `strokes`, and **the file leaves them out while they are the starter four**. The first time you add one you must write all of them: a `strokes` map replaces the starter set, it does not add to it, and a map that draws with `path` would otherwise say `no such style`. Add this key to the world file (the other keys stay):
+
+```json
+"strokes": {
+  "path":   { "kind": "path",  "terrain": "dirt",  "width": [1, 4] },
+  "river":  { "kind": "river", "terrain": "water", "width": [1, 6] },
+  "wall":   { "kind": "wall",  "width": [1, 1] },
+  "fence":  { "kind": "fence", "width": [1, 1], "max_run": 3 },
+  "picket": { "kind": "fence", "width": [1, 1], "max_run": 4 }
+}
+```
+
+- `kind` says what the strokes do to the ground: `path` paints the cells with `terrain`; `river` lowers them and floods them with a water `terrain`; `wall` and `fence` change no ground (so **no terrain**). A style of a new name uses one of the four kinds.
+- `width` is the least and the most cells wide it may be (1 to 8, the least first).
+- `max_run` is the most cells **between two posts**; 0 means no rule. Only pieces marked `post` count as posts (below).
+
+### 2. The kit: one piece for each way a cell can be left
+
+A stroke piece lies on one cell, and its `sockets` name the sides it is **open** on (the sides the line goes on through). A cell of a stroke takes only a piece open exactly on the sides its stroke leaves by, turned to fit. So a kit needs a piece for each **junction kind**:
+
+| kind | open on | the sample's pieces |
+| --- | --- | --- |
+| end | one side | `fence_end` (west) |
+| line | two opposite sides | `fence_run`, `fence_post` (east, west) |
+| corner | two sides at a right angle | `fence_corner` (east, south) |
+| tee | three sides | `fence_tee` (east, south, west) |
+| cross | four | `fence_cross` |
+| dot | none (a lone cell) | `fence_dot` (no sockets) |
+
+You write each in one orientation. The solver turns it (a quarter at a time, clockwise: north goes east) and, with `mirror`, mirrors it. Along a line, **the two sockets that face each other must be the same word** (strict: a stroke socket mates nothing by default). Use one word for the whole style: `picket`.
+
+Write `content/data/modules/picket_run.json` and the others:
+
+```json
+{
+  "id": "picket_run",
+  "layer": "stroke",
+  "mesh": "models/picket_run.glb",
+  "weight": 3,
+  "sockets": { "east": "picket", "west": "picket" },
+  "style": "picket"
+}
+```
+
+and, beside it, `picket_post` (the same, with `"weight": 1` and `"post": true`), `picket_end` (`"sockets": { "west": "picket" }`, `"post": true`), `picket_corner` (`east` and `south`, `post`), `picket_tee` (`east`, `south`, `west`, `post`), `picket_cross` (all four, `post`) and `picket_dot` (no `sockets`, `post`). That is seven files, which you can copy from the `fence_*` files and rename.
+
+- **`post: true`** marks a piece with a post in it. The style's `max_run` counts the cells **without** a post between two of them: with 4, a run may hold 4 `picket_run` cells in a row and then needs a post. Ends, corners, junctions and dots are posts, so a run's longest stretch is cut at every junction. Without a lone post piece (like `picket_post`), a run longer than `max_run` has no answer and the editor says so (**When a stroke can't be laid**).
+- **Weights** are how often a piece is picked among those that fit. `picket_run` 3 and `picket_post` 1 give mostly runs with a post wherever the rule or the dice say so.
+- Leave `mirror` out: a turn gives every orientation of these pieces.
+- **Side effects of a style:** `wall` and `fence` leave the ground alone; a `path` or a `river` also writes the cells' terrain, and the editor keeps what was there (`under`) so deleting a stroke gives it back. A kit is checked as a whole: if a piece has no partner on one side it is **dead** and the check says `has no mate`.
+
+Then `python tools/make_module_meshes.py`. *It knows only the looks of `path`, `wall` and `fence`: a new style gets the flat path look as a placeholder, which is enough to see the cells; model the real piece later and name it in `mesh`.*
+
+### 3. Check and try it
+
+1. `cargo run -p engine-content --bin content -- format`, then `-- check`. Expect nothing new. The check says `modules/picket_run: style "picket": no such stroke style (fence, path, river, wall)` if the entry is missing from `world.json`, and `settings/world: strokes: "picket": ...` for a wrong `kind` or `width`.
+2. The check does not tell you a junction kind is missing from the kit. The editor does, when a stroke needs it: `The picket has no tee piece for 5, 3`. So draw a line, a corner, a branch (tee) and a crossing on a test map.
+3. Open the editor, **Strokes** tool: `picket` is in its style list. Draw a long line (more than 4 cells): posts appear at most every 4 cells. Draw it again with **Re-roll** to see other choices. Save, and the map keeps `strokes` and `modules` as in `docs/maps.md`.
+
+## Tests that pin the committed kit
+
+Four tests describe the kit in `content/data/modules/` as it is today, so a new module or style makes them fail. That is expected: update them in the same pull request, and say so in its description. Run `cargo test --workspace` and read which fail.
+
+| Test | What it pins | Fails when | How to update it |
+| --- | --- | --- | --- |
+| `the_sample_kit_passes_with_its_coverage` (`crates/content/src/module.rs`) | the stroke pieces and their variants, and the volume sample's counts (27 variants, "7 of 70" and "7 of 55") | you add a stroke module (it reads every stroke file in the folder) or change one of the nine sample volume modules | by hand, and there are two asserts. The first is the count of stroke pieces, `(9, 19)`: change it to what the failure shows (`(9, 26)` after the `picket` example). The second is a formula for the stroke variants, `3 * (4 + 2 + 4 + 4 + 1 + 1) + 2`: do not copy a number into it, add your style's variants to it (the `picket` example adds 18, so 50 becomes 68). |
+| `the_sample_kits_meshes_load_as_their_blocks` (`crates/world/src/laid.rs`) | the number of volume modules that name a mesh, and that each mesh is a box per filled block | you add a volume module with a `mesh` (the count is now one more) | by hand: raise the `63` in its last assert, and keep the comment beside it true. Its meshes must come from `make_module_meshes.py`. |
+| `a_house_of_blocks_gets_walls_corners_roof_and_stairs` (`crates/world/src/volume.rs`) | the house in `content/data/maps/block_house.json`, laid again by the solver | a new volume module changes what the solver picks for the house | `cargo test -p engine-world --lib volume::tests::write_the_house -- --ignored` rewrites `block_house.json`. The new map shows in the pull request's diff: read it, and say why the pieces moved. |
+| `the_golden_cases_lay_as_pinned` (`crates/world/tests/golden.rs`) | the lines of the committed golden cases in `crates/world/tests/fixtures/wfc_golden.json`, native and in the site | a module or style used by a golden case changes the pieces it lays | in `crates/world/tests/fixtures/wfc_golden.json`, set `"expected": []` on each case the failure names, then run `WFC_GOLDEN_WRITE=1 cargo test -p engine-world --test golden`, then `cargo test --workspace` again (the write run itself may fail once; the rerun must pass). The writer only fills a case whose `expected` is empty, and never overwrites one, so without emptying it first nothing changes. The changed lines show in the diff; then run `node tools/wfccheck.mjs` so the site lays the same lines. |
+
+A module that nothing in these cases uses may leave the house and the golden lines as they are; the counts still change. Never raise a number to make a failure go away without knowing what you added.
+
+## When something goes wrong
+
+### What the check says
+
+The module messages are in the table in `docs/modules.md` (**What the check says**). These are the ones this guide's examples can raise:
+
+| The check says | What to do |
+| --- | --- |
+| `modules/picket_run: style "picket": no such stroke style (fence, path, river, wall)` | add the style to `world.json`'s `strokes` (all four starter styles with it) or fix the module's `style` |
+| `no style: a stroke module says the stroke style it's laid for` | add `"style"` |
+| `occupancy on the stroke layer: only volume modules fill blocks` | a stroke module has `sockets`, no `occupancy` |
+| `tags on the stroke layer: it has sockets` | write `sockets`, not `tags` |
+| `post on the volume layer: only stroke modules have posts` | `post` is for stroke pieces |
+| `modules: layer stroke: picket_end (turn 0, mirror 0) has no mate to the east` | a socket word has no partner: use the same word on both pieces |
+| `settings/world: strokes: "picket": kind "ditch": one of path, river, wall, fence` | pick a kind |
+| `settings/world: strokes: "picket": width 3 to 2: 1 to 8 cells, the least first` | fix `width` |
+| `a wall changes no ground, so no terrain` / `a path needs a terrain` | a `wall` or `fence` has no `terrain`; a `path` or `river` needs one |
+| `the stroke "path" from [1, 1]: no such style (fence, path, river, wall)` | a map names a style the world doesn't have |
+| `modules/stone_post: no plain module fills its blocks (...)` | add a plain module with the same blocks |
+
+### When a stroke can't be laid
+
+The editor says it in the bottom bar, and the Solve section of the Strokes panel keeps the last three reports; nothing is written, the old pieces stay, and the cells are marked red (never saved). The messages (`docs/maps.md`):
+
+- `The picket has no tee piece for 5, 3`: the kit lacks a piece open on exactly the sides this cell needs. Add the piece (end, line, corner, tee, cross or dot).
+- `The picket pieces round 8 places can't be laid, the rule "no more than 4 of picket_run in a row" can't be kept, first stuck at 7, 0: change the blocks or the kit`: a run longer than `max_run` with no post piece to cut it. Add a lone post piece (`post: true`, two opposite sockets). This is a proof, so Re-roll is off.
+- `A wall and a fence both go through 4, 4: one stroke piece a cell`: two styles meet in one cell; move one stroke.
+- `The path from 1, 1 can't join "cell:0,0" and "cell:6,4": a gap of 6 cells between 3, 0 and 6, 4`: the path's anchors are not on one connected part.
+- `The path climbs or drops between 2, 2 and 3, 2: its pieces are flat`: the ground steps between two cells of one stroke.
+- `... the solver gave up after 100000 steps ...: Re-roll tries another seed`: not a proof; Re-roll lays it from the next seed.
+
+### When a volume window can't be laid
+
+- `the kit has no volume piece for the shape at 3, 4 level 0: change the blocks or the kit`: no module fills the blocks round a node. Add a plain module for that shape (the starter kit has all 55).
+- `the volume pieces round 8 places can't be laid, the rule "at least 2 of door, wall among these 8 places" can't be kept, first stuck at ...`: a global rule (a count, a run, a connection) can't be kept in any window. It is a proof of the rule against the blocks; change the blocks or the kit.
+- `... can't be laid, no pieces of the kit mate there ...`: the faces of the pieces that fit never agree; check the tags (a tag on a face mates only the same word or a face with none).
+- `the volume pieces ... a run of pieces crosses the window's edge twice: Re-roll or an edit nearer tries again`.
+
+### When nothing shows up
+
+- The piece is never chosen: its shape or its tags never fit anywhere a block of that shape stands. Try the shape alone (no tags) to see it.
+- The layer is off: **Solve** has a switch for volumes, curves and detail; a layer that is off lays no pieces and marks its places.
+- You edited the map's `modules` by hand: don't (`CONTRIBUTING.md`); the solver may lay something else the next time. Pin a piece in the editor instead (Pin).
+- The map's `wfc` header has another seed: the same blocks give other pieces with another seed, and Re-roll moves it.
+
+### The solver's own check
+
+Before a pull request that adds a module or a style, run `node tools/wfccheck.mjs` (`docs/maps.md`, **Solving, feedback and re-rolling**): its fuzz harness and golden cases hold the solver to its committed limits. A new module can change the golden lines and the house (above); the harness limits (`wfc_thresholds.json`) move only if a new kit makes solves take more steps, and then the new measure and its reason go in that file.
+
+<!-- checked: b9a3323+work | crates/content/src/module.rs, crates/content/src/model.rs, crates/content/src/lib.rs, crates/world/src/stroke_layer.rs, crates/world/src/solve_report.rs, content/data/modules/fence_run.json, content/data/modules/fence_tee.json, tools/make_module_meshes.py -->

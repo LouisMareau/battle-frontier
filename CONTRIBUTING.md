@@ -39,6 +39,30 @@ you (below).
   keeps only what the editor laid (its `blocks`, `strokes`, `modules` and `wfc`, saved as
   `"format": 4`): don't edit them by hand in a pull request. If you rename or delete a module
   a map uses, the content check says which maps now name a missing id.
+
+  *Reading a map's diff.* A baked map changes in its `modules` records: one block or stroke
+  edit shows only the records near it (a `turn`, a `module` id), and the `blocks` or
+  `strokes` you chose beside them. A diff that moves records far from any edit, or
+  rewrites a whole layer, is not an editor's edit: ask why. `wfc` (`seed`, `v`) changes only
+  on a Re-roll. *Never hand-edit baked records.* Don't change a `turn`, a `module` or a
+  `by_hand` in the file: the next solve may disagree, and a hand edit the solver would not
+  have laid is undone without a word. To change a piece, open the map in the editor: pin it
+  (Pin) or re-roll the window, and commit what the editor saves. *Re-solve only through the
+  editor,* and commit the result of one session whole. After a change to a module or a kit,
+  open each map that uses it: places whose piece no longer fits are marked red, and the
+  editor fixes them when you edit nearby or Re-roll.
+
+  *Before you push, run `node tools/wfccheck.mjs`* when your change touches a kit, a module's
+  sockets or the solver (about 26 s once the site is built; `native` skips the browser part).
+  Read its output line by line: `ok` or `FAIL` for each part (the fuzz harness, the
+  walkability oracle, the golden cases laid natively and in WebAssembly). Under a `FAIL`
+  line it prints what failed: "over its limit" names the metric and the committed limit
+  (`crates/world/tests/fixtures/wfc_thresholds.json`); "don't mate" or "invalid" names a
+  piece or place the kit lays wrongly; a golden mismatch means the solver now lays other
+  pieces than the committed case, which changes every baked map's next re-solve and must
+  be said in the pull request. `content check` also reports a missing module id or a
+  record out of order in the maps you touched. Don't raise a limit to make a failure go
+  away: say in the pull request why the new number is right.
 - **Models** (glTF, `.glb`): in `content/assets/models/`, named by the prop's `model` field.
   The Blender add-on in `tools/blender/` adds a model and its record for you, measured and
   laid out as the project's own; see `tools/blender/README.md`.

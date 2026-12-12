@@ -155,6 +155,23 @@ pub enum BuildError {
     TooLarge,
 }
 
+impl std::fmt::Display for BuildError {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            BuildError::Node(n) => write!(f, "the solver was given node {n}, past its graph's"),
+            BuildError::Dir(d) => write!(f, "the solver was given direction {d}, past its tables'"),
+            BuildError::Variant(v) => write!(f, "the solver was given piece {v}, past the kit's"),
+            BuildError::NoVariants => write!(f, "the kit has no pieces"),
+            BuildError::Variants(n) => write!(f, "the kit has {n} pieces turned and flipped, more than the {MAX_VARIANTS} the solver takes"),
+            BuildError::Weights(n) => write!(f, "the kit's weights are {n}, not one a piece"),
+            BuildError::Weight(v) => write!(f, "piece {v} of the kit weighs 0 or more than the solver takes"),
+            BuildError::Words(n) => write!(f, "the solver was given {n} words for a set of pieces, the wrong length"),
+            BuildError::Watches => write!(f, "a constraint's places aren't sorted and each once"),
+            BuildError::TooLarge => write!(f, "the window is too large to solve"),
+        }
+    }
+}
+
 #[cfg(test)]
 mod ac4;
 #[cfg(test)]

@@ -4,8 +4,10 @@
 //! out the block under the pointer, or each one a drag crosses. After each change the pieces
 //! round it are laid again (`world::volume::window::relay`: a small window, the rest of the
 //! map's pieces as they were) and drawn at once. When a window can't be laid (decision D2), its
-//! old pieces stay, its nodes are marked in red and Re-roll lays them again with another seed.
-//! A click or a drag is one undo step; one that changed nothing makes none.
+//! old pieces stay, its nodes are marked in red, the status and the Solve section say why (the
+//! culprit ringed) and Re-roll lays them again from the next seed. Pin marks the pieces round a
+//! block as put by hand: the solves round them leave them be. A click or a drag is one undo
+//! step; one that changed nothing makes none.
 
 use std::collections::HashSet;
 use std::sync::{Arc, Weak};
@@ -19,6 +21,7 @@ use world::volume::DualNode;
 use world::WorldMap;
 
 use super::floors::UNSOLVED;
+use super::solve::Layer;
 use super::{hint, mark, section, warn, MapEditor};
 
 /// The face of a block or of the ground under the pointer.
@@ -54,10 +57,16 @@ impl Hit {
 pub(super) struct BlockTool {
     /// takes blocks out (else puts them)
     pub remove: bool,
+    /// pins the pieces round blocks, or unpins them (else Add or Remove)
+    pub pin: bool,
+    /// this stroke pins (else unpins): as the first block's pieces weren't (were)
+    pin_to: bool,
     /// the face under the pointer
     pub hit: Option<Hit>,
     /// the nodes whose pieces couldn't be laid (their old ones stay): the editor's, not saved
     pub unsolved: Vec<DualNode>,
+    /// the nodes of the window last laid: what Re-roll lays again when none is marked
+    pub last: Vec<DualNode>,
     /// something changed in this stroke (else its undo step is taken back)
     changed: bool,
     /// the places this stroke tried: gone over again, they're passed by quietly
@@ -126,18 +135,26 @@ impl MapEditor {
     pub(super) fn blocks_panel(&mut self, ui: &mut egui::Ui) {
         section(ui, "Blocks");
         ui.horizontal(|ui| {
-            let r = ui.selectable_label(!self.blocks.remove, "Add").on_hover_text("Put a block against the face under the pointer");
+            let (add, remove, pin) = (!self.blocks.remove && !self.blocks.pin, self.blocks.remove && !self.blocks.pin, self.blocks.pin);
+            let r = ui.selectable_label(add, "Add").on_hover_text("Put a block against the face under the pointer");
             mark("uiBlocksAdd", &r);
             if r.clicked() {
-                self.blocks.remove = false;
+                (self.blocks.remove, self.blocks.pin) = (false, false);
             }
-            let r = ui.selectable_label(self.blocks.remove, "Remove").on_hover_text("Take out the block under the pointer");
+            let r = ui.selectable_label(remove, "Remove").on_hover_text("Take out the block under the pointer");
             mark("uiBlocksRemove", &r);
             if r.clicked() {
-                self.blocks.remove = true;
+                (self.blocks.remove, self.blocks.pin) = (true, false);
+            }
+            let r = ui.selectable_label(pin, "Pin").on_hover_text("Keep the pieces round a block as they are, whatever a solve round them does (click again to unpin)");
+            mark("uiBlocksPin", &r);
+            if r.clicked() {
+                (self.blocks.remove, self.blocks.pin) = (false, true);
             }
         });
-        if self.blocks.remove {
+        if self.blocks.pin {
+            hint(ui, "Click a block to pin the pieces round it (put by hand: re-solves and re-rolls leave them as they are), or unpin them if they were; drag to do each block crossed. A piece whose own blocks change is laid again all the same. A stroke is one undo step.");
+        } else if self.blocks.remove {
             hint(ui, "Click a block to take it out; drag to take out each block crossed, at the height the pointer is on. A stroke is one undo step.");
         } else {
             hint(ui, "Click a face, of a block or of the ground, to put a block against it: on a top it goes up, on a side it goes out. Drag to lay a run. A stroke is one undo step.");
@@ -146,13 +163,24 @@ impl MapEditor {
         if !self.blocks.unsolved.is_empty() {
             let n = self.blocks.unsolved.len();
             warn(ui, &format!("{n} piece{} couldn't be laid: the old ones stay, marked in red.", if n == 1 { "" } else { "s" }));
-            let r = ui.button("Re-roll").on_hover_text("Lay the marked pieces again with another seed (one undo step)");
+        }
+        if !self.blocks.unsolved.is_empty() || !self.blocks.last.is_empty() {
+            // offered only when another seed can help: not after a proof, nor with volumes off
+            let proof = self.solve.reports.iter().find(|r| r.layer == window::LAYER).filter(|r| !r.rerolls() && !self.blocks.unsolved.is_empty());
+            let why = match (self.solve.is_on(Layer::Volumes), proof) {
+                (false, _) => Some("Volumes are off: switch them on to lay pieces".to_string()),
+                (true, Some(r)) => Some(format!("No seed can lay them: {}", r.headline())),
+                (true, None) => None,
+            };
+            let what = if self.blocks.unsolved.is_empty() { "Lay the pieces of the last change again from the next seed (one undo step)" } else { "Lay the marked pieces again from the next seed (one undo step)" };
+            let r = ui.add_enabled(why.is_none(), egui::Button::new("Re-roll")).on_hover_text(what).on_disabled_hover_text(why.unwrap_or_default());
             mark("uiBlocksReroll", &r);
             if r.clicked() {
                 self.reroll_blocks();
             }
         }
         self.detail_reroll_button(ui);
+        self.solve_panel(ui);
     }
 
     /// The pointer on the map with the Blocks tool.
@@ -172,14 +200,33 @@ impl MapEditor {
         if !(self.stroke && down) {
             return;
         }
-        let Some((x, z, s)) = hit.target(self.blocks.remove) else {
+        let Some((x, z, s)) = hit.target(self.blocks.remove || self.blocks.pin) else {
             if pressed {
                 self.status = "Blocks: that's the ground, not a block".into();
             }
             return;
         };
-        let mut changed = vec![];
         let cells = self.line_to((x, z));
+        if self.blocks.pin {
+            if pressed {
+                // a stroke pins, unless the first block's pieces all were
+                let nodes = window::touched(&[(x, z, s)]);
+                let theirs: Vec<bool> = self.map.modules.iter().filter(|p| p.layer == ModuleLayer::Volume && nodes.contains(&DualNode { at: p.at, slab: p.slab })).map(|p| p.by_hand).collect();
+                self.blocks.pin_to = !theirs.iter().all(|&h| h);
+            }
+            let crossed: Vec<(i32, i32, Level)> = cells.into_iter().map(|(cx, cz)| (cx, cz, s)).filter(|&(cx, cz, s)| self.map.block_at(cx, cz, s).is_some() && self.blocks.done.insert((cx, cz, s))).collect();
+            if !crossed.is_empty() {
+                let n = self.pin_volume(&crossed, self.blocks.pin_to);
+                self.blocks.changed |= n > 0;
+                let what = match crossed[..] {
+                    [(x, z, s)] => format!("{x}, {z} level {s}"),
+                    _ => format!("{} blocks", crossed.len()),
+                };
+                self.status = format!("Blocks: the pieces round {what} {}, {n} changed", if self.blocks.pin_to { "pinned" } else { "unpinned" });
+            }
+            return;
+        }
+        let mut changed = vec![];
         let last = cells.len() - 1;
         for (k, c) in cells.into_iter().enumerate() {
             if let Some(b) = self.block_cell(c, s, k == last) {
@@ -224,7 +271,7 @@ impl MapEditor {
     }
 
     /// The game's volume kit, made again only when the content changed.
-    fn block_kit(&mut self) -> Result<Arc<Kit>, world::wfc::BuildError> {
+    pub(super) fn block_kit(&mut self) -> Result<Arc<Kit>, world::wfc::BuildError> {
         if let Some((of, kit)) = &self.blocks.kit {
             if of.ptr_eq(&Arc::downgrade(&self.content)) {
                 return Ok(kit.clone());
@@ -235,34 +282,37 @@ impl MapEditor {
         Ok(kit)
     }
 
-    /// The pieces round `changed` laid again and drawn; when they can't be, the old ones stay
-    /// and the window's nodes are marked. `what` opens the status line.
-    fn relay_blocks(&mut self, changed: &[(i32, i32, Level)], what: &str) {
+    /// The pieces round `changed` laid again and drawn; when they can't be, the old ones stay,
+    /// the window's nodes are marked and the report said. With volumes off none is laid and the
+    /// places left unfit are marked. `what` opens the status line.
+    pub(super) fn relay_blocks(&mut self, changed: &[(i32, i32, Level)], what: &str) {
         self.need_buildings = true;
         let kit = match self.block_kit() {
             Ok(kit) => kit,
             Err(e) => {
-                self.status = format!("Blocks: {what}, no piece laid: the content has no volume kit ({e:?})");
+                self.status = format!("Blocks: {what}, no piece laid: the content has no volume kit ({e})");
                 return;
             }
         };
-        let rules = Rules::new(&kit, &self.content);
-        match window::relay(&mut self.map, &rules, changed) {
-            Ok(Ok(laid)) => {
-                self.blocks.unsolved.retain(|&n| !laid.area.contains(n));
-                let n = laid.modules.len();
-                self.status = format!("Blocks: {what}, {n} piece{} round it laid", if n == 1 { "" } else { "s" });
-            }
-            Ok(Err(u)) => {
-                for n in u.nodes {
-                    if !self.blocks.unsolved.contains(&n) {
-                        self.blocks.unsolved.push(n);
+        if !self.solve.is_on(Layer::Volumes) {
+            self.blocks.unsolved = window::unfit(&self.map, &kit).unwrap_or_default();
+            let n = self.blocks.unsolved.len();
+            self.status = format!("Blocks: {what}; volumes are off, so no pieces were laid ({n} place{} marked)", if n == 1 { "" } else { "s" });
+        } else {
+            let rules = Rules::new(&kit, &self.content);
+            match window::relay(&mut self.map, &rules, changed) {
+                Ok(Ok(laid)) => {
+                    self.blocks.unsolved.retain(|&n| !laid.area.contains(n));
+                    if self.blocks.unsolved.is_empty() {
+                        self.solved(Layer::Volumes);
                     }
+                    let n = laid.modules.len();
+                    self.status = format!("Blocks: {what}, {n} piece{} round it laid", if n == 1 { "" } else { "s" });
+                    self.blocks.last = laid.area.nodes;
                 }
-                self.blocks.unsolved.sort();
-                self.status = format!("Blocks: {what}, but the pieces round it can't be laid: the old ones stay, marked (Re-roll tries another seed)");
+                Ok(Err(u)) => self.unsolved_blocks(u, &format!("Blocks: {what}, but the pieces round it can't be laid")),
+                Err(e) => self.status = format!("Blocks: {what}, no piece laid: {e}"),
             }
-            Err(e) => self.status = format!("Blocks: {what}, no piece laid ({e:?})"),
         }
         // the detail round the blocks changed, in the same undo step
         if let Some(said) = self.relay_detail() {
@@ -270,14 +320,94 @@ impl MapEditor {
         }
     }
 
-    /// Re-roll: the layer's seed changed and the pieces that don't fit their blocks laid again
-    /// (the marked ones); one undo step.
+    /// A volume window that couldn't be laid: its nodes marked, its report said and kept.
+    fn unsolved_blocks(&mut self, u: window::Unsolved, opening: &str) {
+        for n in u.nodes {
+            if !self.blocks.unsolved.contains(&n) {
+                self.blocks.unsolved.push(n);
+            }
+        }
+        self.blocks.unsolved.sort();
+        self.status = format!("{opening}: {}; the old ones stay, marked", u.report.headline());
+        self.said(u.report);
+    }
+
+    /// Re-roll: the marked nodes (else the window last laid) laid again from the volume seed's
+    /// next value, the pieces put by hand left as they are; one undo step. When it can't be
+    /// laid, nothing changed, the seed neither (no undo step).
     pub(super) fn reroll_blocks(&mut self) {
+        let window = if self.blocks.unsolved.is_empty() { self.blocks.last.clone() } else { self.blocks.unsolved.clone() };
+        if !self.solve.is_on(Layer::Volumes) {
+            self.status = "Blocks: not re-rolled, volumes are off".into();
+            return;
+        }
+        if window.is_empty() {
+            self.status = "Blocks: nothing to re-roll: change a block first".into();
+            return;
+        }
+        let kit = match self.block_kit() {
+            Ok(kit) => kit,
+            Err(e) => {
+                self.status = format!("Blocks: not re-rolled: the content has no volume kit ({e})");
+                return;
+            }
+        };
+        let was_dirty = self.dirty;
         self.checkpoint();
-        let header = self.map.wfc.entry(window::LAYER.to_string()).or_insert(content::Wfc { seed: window::FIRST_SEED, v: content::WFC_VERSION });
-        header.seed = header.seed.wrapping_add(1);
-        let seed = header.seed;
-        self.relay_blocks(&[], &format!("re-rolled (seed {seed})"));
+        self.need_buildings = true;
+        let rules = Rules::new(&kit, &self.content);
+        let seed = self.map.wfc.get(window::LAYER).map_or(window::FIRST_SEED, |w| w.seed);
+        match window::reroll(&mut self.map, &rules, &window) {
+            Ok(Ok(r)) => {
+                self.blocks.unsolved.retain(|&n| !r.laid.area.contains(n));
+                if self.blocks.unsolved.is_empty() {
+                    self.solved(Layer::Volumes);
+                }
+                let n = r.laid.modules.len();
+                self.status = match r.same {
+                    true => format!("Blocks: re-rolled (seed {}), the same pieces: this window has no other arrangement", r.seed),
+                    false => format!("Blocks: re-rolled (seed {}), {n} piece{} laid", r.seed, if n == 1 { "" } else { "s" }),
+                };
+                self.blocks.last = r.laid.area.nodes;
+                if let Some(said) = self.relay_detail() {
+                    self.status.push_str(&said);
+                }
+            }
+            Ok(Err(u)) => {
+                self.undo.pop();
+                self.dirty = was_dirty;
+                self.unsolved_blocks(u, &format!("Blocks: not re-rolled (the seed stays {seed})"));
+            }
+            Err(e) => {
+                self.undo.pop();
+                self.dirty = was_dirty;
+                self.status = format!("Blocks: not re-rolled: {e}");
+            }
+        }
+    }
+
+    /// The volume pieces round these blocks pinned (put by hand) or unpinned: how many changed.
+    fn pin_volume(&mut self, blocks: &[(i32, i32, Level)], pin: bool) -> usize {
+        let at: Vec<(i32, i32, Option<Level>)> = window::touched(blocks).into_iter().map(|n| (n.at[0], n.at[1], Some(n.slab))).collect();
+        let n = self.pin_pieces(ModuleLayer::Volume, &at, pin);
+        if n > 0 {
+            self.need_buildings = true;
+        }
+        n
+    }
+
+    /// The volume pieces round these blocks pinned or unpinned as one undo step (none when
+    /// nothing changed), said in the status line.
+    pub(super) fn pin_blocks(&mut self, blocks: &[(i32, i32, Level)], pin: bool) -> usize {
+        let was_dirty = self.dirty;
+        self.checkpoint();
+        let n = self.pin_volume(blocks, pin);
+        if n == 0 {
+            self.undo.pop();
+            self.dirty = was_dirty;
+        }
+        self.status = format!("Blocks: {n} piece{} {}", if n == 1 { "" } else { "s" }, if pin { "pinned" } else { "unpinned" });
+        n
     }
 
     /// A stroke ends: if it changed nothing, its undo step is taken back.
@@ -297,9 +427,10 @@ impl MapEditor {
             let center = Vec3::new(n.at[0] as f32, (n.slab as f32 + 1.0) * lh, n.at[1] as f32);
             overlays.push(Shape { kind: ShapeKind::Rect { width: 0.45, depth: 0.45 }, center, color: UNSOLVED, additive: false });
         }
+        self.solve_shapes(ModuleLayer::Volume, overlays);
         let Some(hit) = self.blocks.hit else { return };
-        let ok = match hit.target(self.blocks.remove) {
-            Some((x, z, s)) if self.blocks.remove => self.map.block_at(x, z, s).is_some(),
+        let ok = match hit.target(self.blocks.remove || self.blocks.pin) {
+            Some((x, z, s)) if self.blocks.remove || self.blocks.pin => self.map.block_at(x, z, s).is_some(),
             Some((x, z, s)) => self.map.inside(x, z) && !self.map.solid(x, z, s) && self.map.block_at(x, z, s).is_none() && self.map.diggable(x, z, &self.content).is_ok(),
             None => false,
         };
@@ -530,34 +661,172 @@ mod tests {
         assert!(fully_laid(&ed));
     }
 
-    /// A kit lacking the piece for one block's corner can't lay round a lone block: the block
-    /// is put, no piece is, its nodes are marked; Re-roll (one undo step, a new seed) still
-    /// can't; with the whole kit back it lays them and the marks go. Undo takes the marks away.
-    #[test]
-    fn a_window_that_cant_be_laid_keeps_the_old_pieces_and_is_marked() {
-        let full = game_content();
-        let mut lacking = full.clone();
+    /// The game's content without the pieces for one block's corner (a kit with a hole).
+    fn lacking_corners() -> Content {
+        let mut lacking = game_content();
         let corner: Vec<String> = lacking.modules.iter().filter(|m| m.occupancy.as_ref().is_some_and(|o| format!("{}{}", o.low, o.high).matches('1').count() == 1)).map(|m| m.id.clone()).collect();
         assert!(!corner.is_empty());
         for id in &corner {
             lacking.modules.remove(id);
         }
-        let mut ed = editor(lacking);
+        lacking
+    }
+
+    /// A kit lacking the piece for one block's corner can't lay round a lone block: the block
+    /// is put, no piece is, its nodes are marked, the status and the Solve section say which
+    /// place no piece fits (no debug text) and Re-roll isn't offered. A re-roll then changes
+    /// nothing, the seed neither, and makes no undo step; with the whole kit back it lays them
+    /// from the next seed and the marks and the report go. Undo marks again what doesn't fit the
+    /// map it goes back to, from the map alone.
+    #[test]
+    fn a_window_that_cant_be_laid_keeps_the_old_pieces_and_is_marked() {
+        let mut ed = editor(lacking_corners());
         click(&mut ed, down(3, 4));
         assert_eq!(blocks(&ed), [(3, 4, 0)], "the block is put");
         assert!(ed.map.modules.is_empty(), "no piece breaking the rules");
-        assert!(ed.status.contains("can't be laid"), "{}", ed.status);
+        assert!(ed.status.starts_with("Blocks: 3, 4 level 0 added, but the pieces round it can't be laid: the kit has no volume piece for the shape at "), "{}", ed.status);
+        assert!(ed.status.ends_with("change the blocks or the kit; the old ones stay, marked"), "{}", ed.status);
+        for debug in ["{", "Some(", "Conflict", "DualNode"] {
+            assert!(!ed.status.contains(debug), "{}", ed.status);
+        }
         assert!(ed.blocks.unsolved.contains(&DualNode { at: [3, 4], slab: 0 }), "{:?}", ed.blocks.unsolved);
-        let steps = ed.undo.len();
+        let report = ed.solve.reports.first().expect("said in the Solve section").clone();
+        assert_eq!(report.kind, world::solve_report::Kind::NoFit);
+        assert!(!report.rerolls(), "a proof: no seed helps");
+        let culprit = report.culprit.expect("the place no piece fits");
+        assert_eq!(report.cells[0], culprit, "the culprit first");
+        assert!(ed.blocks.unsolved.iter().any(|&n| window::place(n) == culprit));
+        let (steps, was) = (ed.undo.len(), saved(&ed));
         ed.reroll_blocks();
-        assert_eq!(ed.undo.len(), steps + 1);
-        assert_eq!(ed.map.wfc.get(window::LAYER).map(|w| w.seed), Some(window::FIRST_SEED + 1));
-        assert!(ed.map.modules.is_empty() && !ed.blocks.unsolved.is_empty());
-        ed.content = Arc::new(full);
+        assert_eq!(ed.undo.len(), steps, "nothing changed: no undo step");
+        assert_eq!(saved(&ed), was, "the map and its seed as they were");
+        assert!(ed.status.starts_with(&format!("Blocks: not re-rolled (the seed stays {})", window::FIRST_SEED)), "{}", ed.status);
+        ed.content = Arc::new(game_content());
         ed.reroll_blocks();
         assert!(fully_laid(&ed), "{}", ed.status);
-        assert!(ed.blocks.unsolved.is_empty(), "{:?}", ed.blocks.unsolved);
+        assert_eq!(ed.map.wfc.get(window::LAYER).map(|w| w.seed), Some(window::FIRST_SEED + 1), "laid: the next seed");
+        assert!(ed.blocks.unsolved.is_empty() && ed.solve.reports.is_empty(), "{:?} {:?}", ed.blocks.unsolved, ed.solve.reports);
         ed.undo();
-        assert!(ed.blocks.unsolved.is_empty(), "undo clears the marks");
+        assert_eq!(ed.blocks.unsolved, window::touched(&[(3, 4, 0)]), "the block with no piece, marked again from the map");
+        assert!(ed.solve.reports.is_empty(), "what was said of another map goes");
+        ed.undo();
+        assert!(ed.blocks.unsolved.is_empty(), "the empty field: nothing to mark");
+    }
+
+    /// A map opened with blocks whose pieces aren't laid (or don't fit) has them marked at once,
+    /// from the map alone; no mark is ever saved.
+    #[test]
+    fn opening_a_map_marks_the_pieces_that_dont_fit() {
+        let mut ed = editor(game_content());
+        stroke(&mut ed, &[down(2, 3), down(4, 3)]);
+        assert!(fully_laid(&ed));
+        let mut map = ed.map.clone();
+        map.modules.retain(|p| p.at[0] != 2);
+        ed.map = map;
+        ed.after_load();
+        assert!(!ed.blocks.unsolved.is_empty());
+        assert!(ed.blocks.unsolved.iter().all(|n| n.at[0] == 2), "{:?}", ed.blocks.unsolved);
+        assert!(!saved(&ed).contains("unsolved"));
+        // the next edit lays them too
+        click(&mut ed, down(8, 8));
+        assert!(fully_laid(&ed) && ed.blocks.unsolved.is_empty(), "{}", ed.status);
+    }
+
+    /// Volumes off: a block is put, no piece is laid, its places are marked and the status says
+    /// so; Re-roll says why it can't. On again: the pieces left are laid in one undo step, and
+    /// the marks go; undone, the map is as it was with volumes off.
+    #[test]
+    fn volumes_off_puts_blocks_and_lays_them_when_on_again() {
+        let mut ed = editor(game_content());
+        ed.solve_command("off,volumes");
+        click(&mut ed, down(3, 4));
+        assert_eq!(blocks(&ed), [(3, 4, 0)]);
+        assert!(ed.map.modules.is_empty());
+        assert!(ed.status.starts_with("Blocks: 3, 4 level 0 added; volumes are off, so no pieces were laid (8 places marked)"), "{}", ed.status);
+        assert_eq!(ed.blocks.unsolved, window::touched(&[(3, 4, 0)]));
+        ed.reroll_blocks();
+        assert_eq!(ed.status, "Blocks: not re-rolled, volumes are off");
+        let (steps, off) = (ed.undo.len(), saved(&ed));
+        ed.solve_command("on,volumes");
+        assert!(fully_laid(&ed), "{}", ed.status);
+        assert!(ed.blocks.unsolved.is_empty());
+        assert_eq!(ed.undo.len(), steps + 1, "one undo step");
+        // on with nothing left to lay: no undo step
+        ed.solve_command("off,volumes");
+        ed.solve_command("on,volumes");
+        assert_eq!(ed.undo.len(), steps + 1);
+        ed.undo();
+        assert_eq!(saved(&ed), off);
+        assert_eq!(ed.blocks.unsolved, window::touched(&[(3, 4, 0)]), "marked again: the pieces aren't laid");
+    }
+
+    /// Detail off: a block lays its walls but no detail; on again, the detail round everything
+    /// changed meanwhile is laid in one undo step, round each block, and nothing is left to lay.
+    #[test]
+    fn detail_off_lays_no_detail_till_it_is_on_again() {
+        let mut ed = editor(with_lips());
+        ed.solve_command("off,detail");
+        click(&mut ed, down(3, 4));
+        click(&mut ed, down(6, 4));
+        assert!(detail(&ed).is_empty(), "{:?}", detail(&ed));
+        assert!(fully_laid(&ed));
+        assert!(ed.status.ends_with("; detail is off, so none was laid"), "{}", ed.status);
+        ed.reroll_detail();
+        assert_eq!(ed.status, "Detail: not re-rolled, detail is off");
+        let steps = ed.undo.len();
+        ed.solve_command("on,detail");
+        assert_eq!(ed.undo.len(), steps + 1);
+        // (half cells: a block's top is from 2x to 2x + 2)
+        let round = |x: i32| detail(&ed).iter().any(|p| (2 * x..=2 * x + 2).contains(&p.at[0]) && p.module == "lip");
+        assert!(round(3) && round(6), "{:?} / {}", detail(&ed), ed.status);
+        let before = world::auto_detail::slots(&ed.map, &ed.content);
+        let again = world::detail_layer::relay(&mut ed.map, &ed.content, &before).unwrap();
+        assert_eq!((again.put, again.taken, again.unlaid.len()), (0, 0, 0), "nothing left to lay");
+    }
+
+    /// Pinned pieces round a block stay as they are through re-rolls and edits round them; the
+    /// pin is saved (`by_hand`), one undo step; unpinned, a re-roll may lay them otherwise.
+    #[test]
+    fn pinned_pieces_survive_rerolls_and_edits_round_them() {
+        let mut ed = editor(game_content());
+        stroke(&mut ed, &[down(2, 4), down(6, 4)]);
+        stroke(&mut ed, &[down(2, 4), down(6, 4)]);
+        let steps = ed.undo.len();
+        ed.solve_command("pin,4,4,0");
+        assert_eq!(ed.undo.len(), steps + 1, "one undo step");
+        assert!(ed.status.starts_with("Blocks: 8 pieces pinned"), "{}", ed.status);
+        let pinned: Vec<content::ModulePut> = ed.map.modules.iter().filter(|p| p.by_hand).cloned().collect();
+        assert_eq!(pinned.len(), 8);
+        assert!(saved(&ed).contains("by_hand"), "the pin is saved");
+        ed.solve_command("pin,4,4,0");
+        assert_eq!(ed.undo.len(), steps + 1, "pinned again: nothing changed, no undo step");
+        let kept = |ed: &MapEditor| pinned.iter().all(|p| ed.map.modules.contains(p));
+        let mut seeds = vec![];
+        for k in 0..6 {
+            // a re-roll of the window last laid, and a block put and taken away round it
+            ed.reroll_blocks();
+            assert!(ed.status.starts_with("Blocks: re-rolled (seed "), "{}", ed.status);
+            assert!(kept(&ed), "re-roll {k}: {}", ed.status);
+            seeds.push(ed.map.wfc[window::LAYER].seed);
+            ed.blocks.remove = k % 2 == 1;
+            click(&mut ed, down(4, 7));
+            assert!(kept(&ed) && fully_laid(&ed), "edit {k}: {}", ed.status);
+        }
+        assert!(seeds.windows(2).all(|w| w[1] == w[0] + 1), "{seeds:?}");
+        // in Pin mode, a click on a block (the top course's) pins the pieces round it, a second
+        // unpins them all
+        (ed.blocks.remove, ed.blocks.pin) = (false, true);
+        let steps = ed.undo.len();
+        let round = window::touched(&[(4, 4, 1)]);
+        let theirs = |ed: &MapEditor| ed.map.modules.iter().filter(|p| round.contains(&DualNode { at: p.at, slab: p.slab })).map(|p| p.by_hand).collect::<Vec<_>>();
+        click(&mut ed, down(4, 4));
+        assert!(ed.status.starts_with("Blocks: the pieces round 4, 4 level 1 pinned"), "{}", ed.status);
+        assert!(theirs(&ed).iter().all(|&h| h));
+        click(&mut ed, down(4, 4));
+        assert!(ed.status.starts_with("Blocks: the pieces round 4, 4 level 1 unpinned"), "{}", ed.status);
+        assert!(theirs(&ed).iter().all(|&h| !h));
+        assert_eq!(ed.undo.len(), steps + 2, "one undo step a click");
+        click(&mut ed, down(9, 9));
+        assert_eq!(ed.undo.len(), steps + 2, "the ground: nothing to pin");
     }
 }

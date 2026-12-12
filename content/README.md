@@ -132,7 +132,9 @@ blocks no `plain` module fills, and more variants than the solver takes (4096); 
 how many of the 70 ways to fill a node (55 counting mirrors) the plain modules cover. The
 sample kit is the nine modules here, laid out in `maps/module_kit.json`; their placeholder
 meshes (a box per filled block) come from `python tools/make_module_meshes.py`. How to write
-one, and how to add one to the kit: `docs/modules.md`.
+one, and how to add one to the kit: `docs/modules.md`. A step-by-step guide with a worked
+module, a worked stroke style and what the check and the editor say when it goes wrong:
+`docs/module-guide.md`.
 
 `recipes/<id>.json` are patterns of the volume layer: `id`, `layer` (`volume`), `turns` (also
 look for it turned) and `pattern`, a list of nodes, each `at` ([east, south, up] from the

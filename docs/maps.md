@@ -285,7 +285,7 @@ The content check also reports a block outside the world's levels; a stroke with
 
 **The starter kit has no global constraints.** It holds a plain piece for every one of the 55 ways eight blocks can be filled, and a plain piece mates with any neighbour. So with the starter kit a window can't fail: every paint or remove commits. Global constraints (a minimum count of a piece, or a link that must stay connected) are only in code so far (`Rules::globals`); there is no data form for them yet.
 
-**When a window can't be laid (decision D2).** With a kit that has such constraints, a window that fails even at 8 cells lays nothing. The map keeps its old pieces there, the editor marks the nodes unsolved (never saved) and offers Re-roll, and no piece that breaks a rule is ever written. The edit to the blocks itself stays.
+**When a window can't be laid (decision D2).** With a kit that has such constraints, a window that fails even at 8 cells lays nothing. The map keeps its old pieces there, the editor marks the nodes unsolved (never saved) and offers Re-roll where another seed could help (**Solving, feedback and re-rolling**, below), and no piece that breaks a rule is ever written. The edit to the blocks itself stays.
 
 **Recipes.** A recipe (`content/data/recipes/<id>.json`, see `docs/modules.md`) is data that narrows the window's nodes before the solve. It is checked by the content check; the game never reads it.
 
@@ -338,6 +338,34 @@ The content check also reports a block outside the world's levels; a stroke with
 **Re-roll detail.** The editor's button sets `wfc.detail.seed` to the next number (never 0 again), keeps pieces put by hand, and lays every group whole from the new seed. Blocks, strokes, the volume and stroke pieces and their seeds don't change. It is its own undo step. A group that can't be laid keeps its old pieces.
 
 <!-- checked: dbc756f+work | crates/world/src/detail_layer.rs, crates/world/src/bake.rs, crates/world/src/railings.rs, crates/content/src/building.rs, crates/content/src/model.rs, crates/content/src/lib.rs, crates/game/src/mapedit/detail.rs -->
+
+## Solving, feedback and re-rolling
+
+**The path from an edit to the file.** The editor *solves* after an edit: it picks the pieces (modules, `docs/modules.md`) that fit the blocks, strokes and slots round the change, and *bakes* them into the map as `modules` records (Format 4, above). The game only reads the baked records. Each layer solves in a **window** round the edit and leaves every piece outside it alone: the volume layer's nodes within 2 cells, the curves layer's cells within 2 links, the detail layer's group of slots within 2 steps. A window that can't be laid grows to 4, 6 and then 8. A Blocks or Strokes edit lays its own layer and then the detail round it, and one Ctrl+Z takes back both.
+
+**What a failed solve does (decision D2).** Nothing is written. The map, the bake and the seeds stay byte for byte as they were, what you chose (the block, the stroke) stays, and no piece that breaks a rule is ever saved. The editor then says why, in the bottom bar and in the **Solve** section of the Blocks and Strokes panels (the last three reports):
+
+- *Which place and which rule.* A report names the places in the window (the first is where the solver got stuck, in cells and levels; detail positions in half cells, `3.5, 4 level 1`) and the rule that couldn't be kept in words, made from the kit's data: "at least 2 of door, wall among these 8 places", "no more than 3 of post in a row", "the walkable places in one piece". The bar shows the first line, the Solve section adds the first six places and the last pieces tried. The culprit place is ringed in yellow on the map. A message never carries debug text.
+- *Four kinds.* The kit has **no piece for a shape** (change the blocks or the kit); the pieces that fit **can't be arranged** under the rules (the same); the solver **gave up** before it knew (it ran out of steps or backtracks: another seed may work); a run of pieces **crosses the window's edge twice** (another seed or an edit nearer may work).
+- *Unsolved marks.* The places whose old piece is kept, or has none, are marked in red. The marks are the editor's alone and are never saved: they are worked out again from the map when it is opened, and on undo, redo and when a layer is switched back on. So a map reopened shows what still doesn't fit. *The detail layer doesn't work its marks out again yet: they come from the report of the edit that failed.*
+
+**Re-roll.** When another seed could lay the pieces (never after "no piece" or "can't be arranged": those are proofs, and the button says why it is off) **Re-roll** lays them again from the next seed, as one undo step. It uses the marked places, or else the window laid last. In the Blocks panel it adds 1 to the `wfc.volume` seed; in the Strokes panel it adds 1 to the `seed_salt` of the strokes through the cells; **Re-roll detail** adds 1 to `wfc.detail.seed`. A re-roll that fails changes nothing, seed included (detail is the exception: a group may lay while another doesn't, so its seed moves first). If the new seed gives the same pieces the bar says so. The same seed always gives the same pieces.
+
+**Pinning by hand.** A piece marked `by_hand` is kept as it is by every solve and re-roll round it, however far the window grows. In the Blocks panel the **Pin** mode (click or drag; again to unpin) pins the pieces round a block; in the Strokes panel **Pin its pieces** / **Unpin its pieces** works on the picked stroke's pieces; one undo step each. A pin has one limit: a piece whose own blocks change (or a stroke piece whose links no longer fit) is replaced, since it can't stay. Detail pieces put by hand are kept in the same way; there is no Pin button for them yet. The mark is saved in the record (`by_hand`, Format 4, above), so it travels with the map.
+
+**Layer switches.** The Solve section has a checkbox for each layer: volumes, curves and detail. A layer that is off isn't solved: an edit is made, no pieces are laid for it, and its places are marked. Switching it on lays what was left, as one undo step (none when nothing changed). Detail keeps what changed meanwhile, so switching it on lays round everything changed since. The switches are the editor's session only, never saved.
+
+**Adding pieces.** To add a module or a stroke style, with the messages the check and the editor give when it goes wrong, follow `docs/module-guide.md`.
+
+**The kit's own tests.** `cargo test --workspace` already holds the solver's checks (a deliberately broken kit gives the message and leaves the map as it was; pinned pieces survive 200 rounds of edits and re-rolls; undo restores exactly). `node tools/wfccheck.mjs` is the solver's whole check, to run before a pull request that touches solving or a kit (`docs/development.md`):
+
+1. the **fuzz harness**: about 2,200 random block and stroke edits on fixed seeds, against the starter kit and random kits, each result checked by a checker that doesn't trust the solver (one piece per node, every piece filling its blocks, neighbours mating, counts and run lengths kept, nothing outside the window moved, a failure leaving the bake as it was, undo exact). It must stay within the limits in `crates/world/tests/fixtures/wfc_thresholds.json` (the 99th percentile of solver steps, the share of edits that fail, the total steps), each with the reason it is there. A table of its measures is printed; `WFC_FUZZ_REPORT=1` also prints the limits it would commit;
+2. the **walkability oracle**: the solver's idea of what connects, against `WorldMap::unreached_floors`, over every map in `content/data/maps` and random block maps;
+3. the **golden cases**: a committed set of solves (`wfc_golden.json`) laid in `cargo test` and in the built site (WebAssembly) must give the same lines. This part needs `trunk build --release` and Chrome, so it runs only here; `native` skips it.
+
+It takes about 26 seconds with the site built, 8 of them the harness. Each part prints `ok` or `FAIL` with its time; `FAIL` lines above it say which edit or limit broke. A limit is raised only with a new measure and a reason in the same file, never to make a failure go away. A new layer or kit adds its own cases to the harness (`crates/world/src/wfc_fuzz.rs`).
+
+<!-- checked: b9a3323+work | crates/world/src/solve_report.rs, crates/world/src/volume/window.rs, crates/world/src/stroke_layer.rs, crates/world/src/detail_layer.rs, crates/game/src/mapedit/solve.rs, crates/game/src/mapedit/blocks.rs, crates/game/src/mapedit/strokes.rs, crates/game/src/mapedit/detail.rs, crates/world/src/wfc_fuzz.rs, crates/world/tests/fixtures/wfc_thresholds.json, tools/wfccheck.mjs -->
 
 ## Flooring out of doors
 

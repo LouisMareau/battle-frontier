@@ -2,10 +2,12 @@
 //! `tests/fixtures/wfc_golden.json` gives exactly its `expected` lines. `tools/goldencheck.mjs`
 //! lays the same cases in the built site and compares them with the same lines, so a target
 //! that lays otherwise fails one check or the other. `WFC_GOLDEN` reads another fixture (a
-//! planted one, to see both fail).
+//! planted one, to see both fail). `WFC_GOLDEN_WRITE=1` fills in the `expected` lines of the
+//! cases that have none (a new case), and writes the fixture back.
 
 use std::path::PathBuf;
 
+use content::{Content, ModuleLayer};
 use serde_json::Value;
 
 fn fixture() -> (PathBuf, Value) {
@@ -14,15 +16,22 @@ fn fixture() -> (PathBuf, Value) {
     (path.clone(), serde_json::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display())))
 }
 
+fn content() -> Content {
+    content::disk::load(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."))
+}
+
 #[test]
 fn the_golden_cases_lay_as_pinned() {
-    let (path, golden) = fixture();
-    let cases = golden["cases"].as_array().expect("cases");
-    assert!(cases.len() >= 3, "{}: the cases", path.display());
+    let (path, mut golden) = fixture();
+    let content = content();
+    let write = std::env::var_os("WFC_GOLDEN_WRITE").is_some();
     let mut wrong = vec![];
-    for c in cases {
-        let name = c["name"].as_str().unwrap();
-        let got = world::golden::lay(&c["case"]).unwrap_or_else(|e| panic!("{name}: {e}"));
+    for c in golden["cases"].as_array_mut().expect("cases") {
+        let name = c["name"].as_str().unwrap().to_string();
+        let got = world::golden::lay_with(&c["case"], Some(&content)).unwrap_or_else(|e| panic!("{name}: {e}"));
+        if write && c["expected"].as_array().is_none_or(Vec::is_empty) {
+            c["expected"] = got.iter().map(|l| Value::from(l.as_str())).collect();
+        }
         let want: Vec<String> = c["expected"].as_array().unwrap().iter().map(|l| l.as_str().unwrap().to_string()).collect();
         if got != want {
             let first = (0..got.len().max(want.len())).find(|&i| got.get(i) != want.get(i)).unwrap();
@@ -30,9 +39,72 @@ fn the_golden_cases_lay_as_pinned() {
         }
         // the app's command answers the same
         let text = serde_json::to_string(&c["case"]).unwrap();
-        assert_eq!(world::golden::answer(&text), format!("{name}|{}", got.join(";")));
+        assert_eq!(world::golden::answer_with(&text, Some(&content)), format!("{name}|{}", got.join(";")));
+    }
+    if write {
+        let text = serde_json::to_string_pretty(&golden).unwrap().replace('\n', "\r\n") + "\r\n";
+        std::fs::write(&path, text).unwrap();
+    }
+    let kinds: Vec<&str> = golden["cases"].as_array().unwrap().iter().map(|c| c["case"]["kind"].as_str().unwrap_or("floors")).collect();
+    for kind in ["floors", "volume", "curves"] {
+        assert!(kinds.contains(&kind), "{}: no {kind} case", path.display());
     }
     assert!(wrong.is_empty(), "{}: the golden cases lay otherwise:\n{}", path.display(), wrong.join("\n"));
+}
+
+/// The pinned volume and curves lines are valid layers: put back on their map, the harness's
+/// own checkers (`wfc_fuzz`) find nothing wrong, so the pins are worth keeping.
+#[test]
+fn the_pinned_layers_are_valid() {
+    let (_, golden) = fixture();
+    let content = content();
+    for c in golden["cases"].as_array().unwrap() {
+        let case = &c["case"];
+        let lines: Vec<&str> = c["expected"].as_array().unwrap().iter().map(|l| l.as_str().unwrap()).collect();
+        let put = |at: [i32; 2], slab: i32, rest: &[&str], layer: ModuleLayer| content::ModulePut { layer, at, slab: slab as _, module: rest[0].into(), turn: rest[1].parse().unwrap(), flip: rest[2] == "true", by_hand: false };
+        match case["kind"].as_str().unwrap_or("floors") {
+            "volume" => {
+                let mut m = world::WorldMap::from_record(content.maps.get(case["map"].as_str().unwrap()).unwrap());
+                m.modules = lines
+                    .iter()
+                    .map(|l| {
+                        let parts: Vec<&str> = l.split(' ').collect();
+                        let n: Vec<i32> = parts[0].split(',').map(|v| v.parse().unwrap()).collect();
+                        put([n[0], n[1]], n[2], &parts[1..], ModuleLayer::Volume)
+                    })
+                    .collect();
+                let kit = world::volume::kit(&content).unwrap();
+                assert_eq!(world::wfc_fuzz::check_volume(&m, &kit, None), Vec::<String>::new(), "{}", c["name"]);
+            }
+            "curves" => {
+                assert!(!lines[0].starts_with("refused"), "{}: {}", c["name"], lines[0]);
+                let mut m = world::WorldMap::new("golden", "Golden", case["width"].as_u64().unwrap() as usize, case["height"].as_u64().unwrap() as usize, "grass");
+                m.level.fill(0);
+                m.strokes = case["strokes"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|s| content::Stroke {
+                        style: s["style"].as_str().unwrap().into(),
+                        points: s["points"].as_array().unwrap().iter().map(|p| [p[0].as_i64().unwrap() as i32, p[1].as_i64().unwrap() as i32]).collect(),
+                        seed_salt: s["seed_salt"].as_u64().unwrap_or(0) as u32,
+                        ..Default::default()
+                    })
+                    .collect();
+                m.strokes.sort();
+                m.modules = lines
+                    .iter()
+                    .map(|l| {
+                        let parts: Vec<&str> = l.split(' ').collect();
+                        let n: Vec<i32> = parts[0].split(',').map(|v| v.parse().unwrap()).collect();
+                        put([n[0], n[1]], 0, &parts[1..], ModuleLayer::Stroke)
+                    })
+                    .collect();
+                assert_eq!(world::wfc_fuzz::check_curves(&m, &content), Vec::<String>::new(), "{}", c["name"]);
+            }
+            _ => {}
+        }
+    }
 }
 
 /// The pinned floors are floors: every two cells side by side agree on the edge between them
@@ -40,7 +112,7 @@ fn the_golden_cases_lay_as_pinned() {
 #[test]
 fn the_pinned_floors_fit() {
     let (_, golden) = fixture();
-    for c in golden["cases"].as_array().unwrap() {
+    for c in golden["cases"].as_array().unwrap().iter().filter(|c| c["case"]["kind"].as_str().unwrap_or("floors") == "floors") {
         let case = &c["case"];
         let edges = |id: &str, turn: usize, side: usize| -> String {
             let t = case["tiles"].as_array().unwrap().iter().find(|t| t["id"] == id).unwrap();

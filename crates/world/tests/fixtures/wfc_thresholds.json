@@ -1,0 +1,8 @@
+{
+  "specs": [
+    { "spec": "volume_starter", "max_unsolved_permille": 0, "max_refused_permille": 0, "max_p99_steps": 532, "max_total_steps": 194439, "why": "measured 0 unsolved, p99 425, total 155551 steps over 674 edits; the starter kit never fails a window (design card 9), steps +25 %" },
+    { "spec": "volume_random", "max_unsolved_permille": 0, "max_refused_permille": 0, "max_p99_steps": 640, "max_total_steps": 179774, "why": "measured 0 unsolved, p99 512, total 143819 steps over 547 edits; plain modules keep every window solvable, steps +25 %" },
+    { "spec": "volume_count", "max_unsolved_permille": 11, "max_refused_permille": 0, "max_p99_steps": 494, "max_total_steps": 106759, "why": "measured 4 unsolved of 408 edits (10 per thousand, explicit conflicts, map kept), p99 395, total 85407 steps; rate +10 %, steps +25 %" },
+    { "spec": "curves_styles", "max_unsolved_permille": 0, "max_refused_permille": 242, "max_p99_steps": 0, "max_total_steps": 0, "why": "measured 0 unsolved, 132 refused of 600 (220 per thousand: random strokes cross other styles or need a junction a kit lacks); stroke_layer::relay reports no steps yet, so steps stay 0; rate +10 %" }
+  ]
+}

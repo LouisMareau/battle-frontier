@@ -32,8 +32,9 @@ use content::{Content, Level, ModuleLayer, ModulePut};
 use crate::auto_detail::{self, ends, Slot, SlotKind};
 use crate::bake;
 use crate::detail_rules::{group, Group, Rules, NONE};
-use crate::wfc::local::{hops, resolve, Growth, LayerSeed};
-use crate::wfc::{BuildError, Budgets, Dice, Variant};
+use crate::solve_report::{piece_name, Place, SolveReport};
+use crate::wfc::local::{hops, resolve, Growth, LayerSeed, Why};
+use crate::wfc::{BuildError, Budgets, Dice, Variant, Window};
 use crate::WorldMap;
 
 /// How far round its dirty slots a group is laid again, in hops of its graph (one tie: a span
@@ -108,12 +109,29 @@ fn laid(rules: &Rules, g: &Group, records: &[ModulePut]) -> (Vec<Variant>, Vec<O
     (variants, whose)
 }
 
-/// A window that couldn't be laid: its group and the slots it held (the old pieces stay).
+/// A window that couldn't be laid: its group, the slots it held (the old pieces stay), and
+/// why, in words (`report`, its places in half cells).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Unlaid {
     pub source: String,
     pub style: String,
     pub slots: Vec<Slot>,
+    pub report: SolveReport,
+}
+
+impl Unlaid {
+    /// `inside` the group's nodes the window held, as `resolve` cut it (all of them for a whole
+    /// group's solve).
+    fn of(key: &Key, rules: &Rules, g: &Group, inside: &[u32], why: &Why, r: u32) -> Unlaid {
+        let w = Window::new(&g.whole.graph, inside);
+        let place = |x: u32| {
+            let s = &g.slots[x as usize];
+            Place { at: s.at, slab: Some(s.slab.clamp(0, Level::MAX as i32) as Level), half: true }
+        };
+        let piece = |v: Variant| rules.key(v).map_or("nothing".to_string(), |(m, t)| piece_name(m, t, false));
+        let report = SolveReport::of(ModuleLayer::Detail.name(), why, r, &w, inside, &place, &piece, &g.whole.globals);
+        Unlaid { source: key.0.clone(), style: key.1.clone(), slots: inside.iter().map(|&n| g.slots[n as usize].clone()).collect(), report }
+    }
 }
 
 /// What a relay did: the groups it laid again, the records it wrote and took out, and the
@@ -184,7 +202,7 @@ pub fn relay(map: &mut WorldMap, content: &Content, before: &[Slot]) -> Result<R
                     }
                 }
             }
-            Err(u) => out.unlaid.push(Unlaid { source: key.0.clone(), style: key.1.clone(), slots: u.inside.iter().map(|&n| g.slots[n as usize].clone()).collect() }),
+            Err(u) => out.unlaid.push(Unlaid::of(key, &rules, &g, &u.inside, &u.why, u.r)),
         }
     }
     // records standing in no slot of the layer any more, or in one they don't fit
@@ -239,11 +257,12 @@ pub fn reroll(map: &mut WorldMap, content: &Content) -> Result<(Relaid, bake::Ba
                         }
                     }
                 }
-                Err(_) => {
+                Err(c) => {
                     // the old pieces of the group stay
                     let theirs: Vec<ModulePut> = records.iter().filter(|r| !r.by_hand && g.slots.iter().any(|s| r.at == s.at && r.slab as i32 == s.slab)).cloned().collect();
                     add.extend(theirs);
-                    out.unlaid.push(Unlaid { source: key.0.clone(), style: key.1.clone(), slots: g.slots.clone() });
+                    let all: Vec<u32> = (0..g.slots.len() as u32).collect();
+                    out.unlaid.push(Unlaid::of(&key, &rules, &g, &all, &Why::Conflict(c), 0));
                 }
             }
         }

@@ -34,6 +34,7 @@ mod requests;
 mod review;
 mod rooms;
 mod saving;
+mod solve;
 mod sounds;
 mod stream;
 mod stroke_edit;
@@ -244,6 +245,8 @@ pub struct MapEditor {
     blocks: blocks::BlockTool,
     /// the Strokes tool: the stroke being drawn or picked, and the cells marked unsolved
     strokes: strokes::StrokeTool,
+    /// what the solves said, the layers switched off (the editor's, not saved)
+    solve: solve::Solve,
     /// where new games start, being picked on the map (the map panel's New game)
     start_pick: welcome::StartPick,
     /// signed in with GitHub, and what's published as a pull request (the top bar's Publish)
@@ -856,6 +859,7 @@ impl MapEditor {
             dig: dig::DigTool::default(),
             blocks: blocks::BlockTool::default(),
             strokes: strokes::StrokeTool::default(),
+            solve: solve::Solve::default(),
             start_pick: Default::default(),
             publisher: Default::default(),
             reviewer: Default::default(),
@@ -1246,6 +1250,8 @@ impl MapEditor {
         self.evt = Default::default();
         self.rebuild_actors();
         let laid = self.bake_opened();
+        self.solve.forget_map();
+        self.mark_unfit();
         self.everything_changed();
         self.recentre();
         self.finish_arrival();
@@ -1287,6 +1293,8 @@ impl MapEditor {
         self.evt = Default::default();
         self.rebuild_actors();
         self.bake_opened();
+        self.solve.forget_map();
+        self.mark_unfit();
         self.blocked = None;
         self.swimmable = None;
         self.fade = None;
@@ -1326,12 +1334,12 @@ impl MapEditor {
     }
 
     /// After undo or redo: what was selected stays selected if it's still there; cells marked
-    /// unsolved aren't (what they were marked against is gone).
+    /// unsolved aren't (what they were marked against is gone), but the volume and stroke places
+    /// whose pieces don't fit the map as it now is are marked again.
     fn keep_selection(&mut self) {
         self.spawner.reset();
         self.floorer.unsolved.clear();
-        self.blocks.unsolved.clear();
-        self.strokes.marks.clear();
+        self.mark_unfit();
         self.strokes.grab = None;
         self.strokes.selected = self.strokes.selected.filter(|&i| i < self.map.strokes.len());
         if let Some(d) = &mut self.draft {
@@ -2161,6 +2169,7 @@ impl MapEditor {
         crate::platform::set_hook("voids", &self.map.voids.iter().map(|v| format!("{},{},{},{}", v.at[0], v.at[1], v.from, v.to)).collect::<Vec<_>>().join(";"));
         self.blocks_hooks();
         self.strokes_hooks();
+        self.solve_hooks();
         self.ramp_hooks();
         self.jump_hooks();
         // a pull request chosen to review: the app opens it in an editor of its own; the review

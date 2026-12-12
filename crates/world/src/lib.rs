@@ -25,6 +25,7 @@ pub mod meadow;
 pub mod mesh;
 pub mod railings;
 pub mod ramps;
+pub mod solve_report;
 pub mod sounds;
 pub mod spawn;
 pub mod stroke_ground;
@@ -35,6 +36,7 @@ pub mod volume;
 pub mod water;
 pub mod wfc;
 pub mod wfc_bench;
+pub mod wfc_fuzz;
 
 /// How many times the solvers have run (wave function collapse: `floors::lay`,
 /// `railings::collapse`), for the tests that check where they run: a floor laid or a railing

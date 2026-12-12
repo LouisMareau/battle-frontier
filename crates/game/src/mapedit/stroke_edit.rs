@@ -15,6 +15,7 @@ use world::curves::{self, Cell};
 use world::stroke_ground::footprint;
 use world::stroke_layer::{self, Report};
 
+use super::solve::Layer;
 use super::MapEditor;
 
 /// The stroke layer's seed on a map that had none (as the volume layer's first).
@@ -89,17 +90,22 @@ impl MapEditor {
             }
         }
         let mut said = vec![];
-        for (style, cells) in edits {
-            match stroke_layer::relay(&self.map, &self.content, &style, &cells) {
-                Ok(modules) => {
-                    self.map.modules = modules;
-                    self.strokes.marks.remove(&style);
-                }
-                Err(report) => {
-                    said.push(report.to_string());
-                    self.strokes.marks.insert(style, (report.to_string(), report_cells(&report)));
+        if self.solve.is_on(Layer::Curves) {
+            for (style, cells) in edits {
+                said.extend(self.relay_style(&style, &cells));
+            }
+        } else {
+            // curves off: nothing laid, the cells left unfit marked
+            let mut n = 0;
+            for style in edits.into_keys() {
+                if let Ok(cells) = stroke_layer::unfit(&self.map, &self.content, &style) {
+                    n += cells.len();
+                    if !cells.is_empty() {
+                        self.strokes.marks.insert(style, ("laid when the curves are solved again".into(), cells));
+                    }
                 }
             }
+            said.push(format!("curves are off, so no pieces were laid ({n} cell{} marked)", if n == 1 { "" } else { "s" }));
         }
         if self.map.strokes.is_empty() && !self.map.modules.iter().any(|p| p.layer == ModuleLayer::Stroke) {
             self.map.wfc.remove(layer);
@@ -115,6 +121,61 @@ impl MapEditor {
             false => format!("Stroke: a {style} {what}, its ground laid; {}", said.join("; ")),
         };
         true
+    }
+
+    /// Re-roll of stroke `i`'s pieces: its style's pieces through its cells laid again, each
+    /// stroke of the style through them taking its next salt (`stroke_layer::reroll`), the
+    /// pieces put by hand left as they are; one undo step. When they can't be laid, nothing
+    /// changed, the salts neither, and the report is said.
+    pub(super) fn reroll_stroke(&mut self, i: usize) {
+        let Some(s) = self.map.strokes.get(i).cloned() else { return };
+        if !self.solve.is_on(Layer::Curves) {
+            self.status = "Stroke: not re-rolled, curves are off".into();
+            return;
+        }
+        let cells = curves::chain(&s.points);
+        match stroke_layer::reroll(&self.map, &self.content, &s.style, &cells) {
+            Ok(r) => {
+                self.checkpoint();
+                self.map.strokes = r.strokes;
+                self.map.modules = r.modules;
+                self.strokes.marks.remove(&s.style);
+                self.solve.reports.retain(|x| x.layer != s.style);
+                let salt = self.map.strokes.iter().find(|t| t.points == s.points && t.style == s.style).map_or(0, |t| t.seed_salt);
+                self.status = match r.same {
+                    true => format!("Stroke: a {} re-rolled (salt {salt}), the same pieces: it has no other arrangement", s.style),
+                    false => format!("Stroke: a {} re-rolled (salt {salt})", s.style),
+                };
+                // the strokes were sorted again: the picked one followed
+                self.strokes.selected = self.map.strokes.iter().position(|t| t.points == s.points && t.style == s.style);
+                if let Some(e) = self.relay_detail() {
+                    self.status.push_str(&e);
+                }
+                self.everything_changed();
+            }
+            Err(report) => {
+                if let Report::Unsolved { report: r, .. } = &report {
+                    self.said((**r).clone());
+                }
+                self.strokes.marks.insert(s.style.clone(), (report.to_string(), report_cells(&report)));
+                self.status = format!("Stroke: not re-rolled: {report}");
+            }
+        }
+    }
+
+    /// The pieces of stroke `i`'s cells pinned (put by hand) or unpinned, one undo step (none
+    /// when nothing changed).
+    pub(super) fn pin_stroke(&mut self, i: usize, pin: bool) {
+        let Some(s) = self.map.strokes.get(i).cloned() else { return };
+        let at: Vec<(i32, i32, Option<content::Level>)> = curves::chain(&s.points).into_iter().map(|(x, z)| (x, z, None)).collect();
+        let was_dirty = self.dirty;
+        self.checkpoint();
+        let n = self.pin_pieces(ModuleLayer::Stroke, &at, pin);
+        if n == 0 {
+            self.undo.pop();
+            self.dirty = was_dirty;
+        }
+        self.status = format!("Stroke: {n} piece{} of the {} {}", if n == 1 { "" } else { "s" }, s.style, if pin { "pinned" } else { "unpinned" });
     }
 }
 
