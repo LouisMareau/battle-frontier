@@ -3,27 +3,34 @@
 //! building is built or changed. For maps saved before the game stopped laying them itself:
 //!   bake-maps               every map in content/
 //!   bake-maps --temporary   and those in temporary/ too
-//! Writes only the files whose text changes (a map in chunk files: its header), and says of
+//! The railings are kept as the map's detail records (`modules`: a chunked map's in its chunk
+//! files, written again with its header when it was laid). Writes only the files whose text
+//! changes, and says of
 //! each map whether it was laid or already was. What couldn't be laid (a set whose tiles can't
 //! fit) is left as it was and said on stderr, and the run then exits 1. Run from the project folder (or set
 //! GAME_ROOT).
 
 use std::path::{Path, PathBuf};
 
-use content::{disk, to_text, Map, Space};
+use content::{disk, to_text, Chunk, Map, Space};
 
-/// The map laid and as it's saved (its format the one it needs now), or none when there was
-/// nothing to lay; and what couldn't be laid (left as it was).
-fn baked(root: &Path, space: Space, m: &Map, content: &content::Content) -> Result<(Option<Map>, Vec<String>), String> {
-    let mut m = m.clone();
-    let baked = world::bake::bake_buildings(&mut m.buildings, content);
+/// The map laid and as it's saved (its header, its format the one it needs now, and a chunked
+/// map's chunk files), or none when there was nothing to lay; and what couldn't be laid (left
+/// as it was).
+type Laid = (Option<(Map, Vec<Chunk>)>, Vec<String>);
+
+fn baked(root: &Path, space: Space, m: &Map, content: &content::Content) -> Result<Laid, String> {
+    let chunks = if m.chunked() { disk::read_chunks(root, space, m)? } else { vec![] };
+    let mut w = world::WorldMap::from_chunks(m, &chunks);
+    let salt = world::bake::detail_salt(w.detail_seed());
+    let baked = world::bake::bake_buildings_with(&mut w.buildings, content, salt);
     let failed = baked.failed.into_iter().map(|e| e.why).collect();
     if !baked.changed {
         return Ok((None, failed));
     }
-    let chunks = if m.chunked() { disk::read_chunks(root, space, &m)? } else { vec![] };
-    m.format = m.format.max(m.format_for(&m.cells(&chunks)));
-    Ok((Some(m), failed))
+    let (mut header, chunks) = w.records();
+    header.format = m.format.max(header.format_for(&header.cells(&chunks)));
+    Ok((Some((header, chunks)), failed))
 }
 
 fn main() {
@@ -47,8 +54,17 @@ fn main() {
             failed += unlaid.len();
             m
         });
-        match laid_now {
-            Ok(Some(m)) if to_text(&m) != was => match disk::save(&root, e.space, &m) {
+        // a chunked map's railings are in its chunk files: written whenever it was laid
+        let chunks_saved = match &laid_now {
+            Ok(Some((m, chunks))) if m.chunked() => disk::save_chunks(&root, e.space, m, chunks).map(|_| true),
+            _ => Ok(false),
+        };
+        if let Err(err) = &chunks_saved {
+            failed += 1;
+            eprintln!("{}: {err}", path.display());
+        }
+        match laid_now.map(|l| l.map(|(m, _)| m)) {
+            Ok(Some(m)) if to_text(&m) != was || chunks_saved == Ok(true) => match disk::save(&root, e.space, &m) {
                 Ok(p) => {
                     laid += 1;
                     println!("{}: baked", p.display());

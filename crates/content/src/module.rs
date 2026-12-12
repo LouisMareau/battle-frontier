@@ -28,6 +28,26 @@ pub enum ModuleLayer {
 /// The faces a key of `tags` or `sockets` can name, in the order they're written.
 pub const FACES: [&str; 6] = ["north", "east", "south", "west", "up", "down"];
 
+/// The faces of the detail layer: an edge piece's two ends (its -x end, its +x end as
+/// authored) and a vertex piece's one socket, what it takes from the edge pieces meeting it.
+/// A face or cell piece has none (`detail_faces`).
+pub const DETAIL_FACES: [&str; 3] = ["start", "end", "join"];
+
+/// Where a detail piece stands (`Module::slot`): the slot kinds of the detail layer.
+pub const DETAIL_SLOTS: [&str; 4] = ["edge", "vertex", "face", "cell"];
+
+/// The scopes a detail piece's `count` may hold over.
+pub const COUNT_SCOPES: [&str; 3] = ["group", "run", "building"];
+
+/// The detail faces a piece standing in a slot of this kind has.
+pub fn detail_faces(slot: &str) -> &'static [&'static str] {
+    match slot {
+        "edge" => &DETAIL_FACES[..2],
+        "vertex" => &DETAIL_FACES[2..],
+        _ => &[],
+    }
+}
+
 impl ModuleLayer {
     pub fn name(self) -> &'static str {
         match self {
@@ -38,12 +58,13 @@ impl ModuleLayer {
     }
 
     /// The faces of a module of this layer: a stroke module's are the four sides of its cell,
-    /// open where it has a socket (the chain goes on that way). (The detail list is
-    /// provisional: its card fixes it.)
+    /// open where it has a socket (the chain goes on that way); the detail layer's are
+    /// `DETAIL_FACES`, of which one piece has those of its slot kind (`detail_faces`).
     pub fn faces(self) -> &'static [&'static str] {
         match self {
-            ModuleLayer::Volume | ModuleLayer::Detail => &FACES[..6],
+            ModuleLayer::Volume => &FACES[..6],
             ModuleLayer::Stroke => &FACES[..4],
+            ModuleLayer::Detail => &DETAIL_FACES,
         }
     }
 }
@@ -83,8 +104,8 @@ impl Occupancy {
     }
 }
 
-/// Tags (or sockets) by face name, written in the order of `FACES` (names that aren't faces
-/// last, by name), however they were typed.
+/// Tags (or sockets) by face name, written in the order of `FACES` then `DETAIL_FACES` (names
+/// that aren't faces last, by name), however they were typed.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(transparent)]
 pub struct Faces(pub BTreeMap<String, String>);
@@ -105,7 +126,14 @@ impl Faces {
             .iter()
             .map(|(k, v)| (k.as_str(), v.as_str()))
             .collect();
-        out.sort_by_key(|(k, _)| (FACES.iter().position(|f| f == k).unwrap_or(FACES.len()), *k));
+        let rank = |k: &str| {
+            FACES
+                .iter()
+                .chain(&DETAIL_FACES)
+                .position(|f| *f == k)
+                .unwrap_or(FACES.len() + DETAIL_FACES.len())
+        };
+        out.sort_by_key(|(k, _)| (rank(k), *k));
         out
     }
 }
@@ -126,15 +154,56 @@ fn sorted<S: Serializer>(ids: &[String], s: S) -> Result<S::Ok, S::Error> {
     s.collect_seq(ids)
 }
 
+fn is_zero(v: &u32) -> bool {
+    *v == 0
+}
+
+/// How many slots of a scope a detail piece may take (`Module::count`): `min` to `max` (each
+/// optional), the scope one of `COUNT_SCOPES` (`group`: the slots solved together, one style
+/// of one source; `run`: each run of edges between two junctions; `building`: every group of
+/// one building).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DetailCount {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max: Option<u32>,
+    pub scope: String,
+}
+
+/// A detail socket's words, sorted and each once: `rail|post` is `["post", "rail"]`. `None`
+/// unless every word is a plain tag name (no sign, no `@k`).
+pub fn socket_set(text: &str) -> Option<Vec<String>> {
+    let mut out = vec![];
+    for word in text.split('|') {
+        let tag = Tag::parse(word)?;
+        if tag.sign.is_some() || tag.rot.is_some() {
+            return None;
+        }
+        out.push(tag.name);
+    }
+    out.sort();
+    out.dedup();
+    Some(out)
+}
+
+/// What a detail socket set is, for the messages that refuse one.
+pub const SOCKET_SET_GRAMMAR: &str = "names of a-z, 0-9 and _ starting with a letter, joined by |";
+
 /// `data/modules/<id>.json`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Module {
     pub id: String,
     pub layer: ModuleLayer,
+    /// where a detail piece stands: one of `DETAIL_SLOTS` (detail layer only, and required
+    /// there)
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub slot: String,
     /// its model, under the space's assets/ (a .glb); empty only for nothing filled or
     /// everything filled, which draw nothing
     pub mesh: String,
-    /// how often the solver picks it: 1 to `MODULE_MAX_WEIGHT`, shared by its variants
+    /// how often the solver picks it: 1 to `MODULE_MAX_WEIGHT`, shared by its variants (a
+    /// detail piece's are not shared: each weighs it whole)
     pub weight: u32,
     /// it may be laid mirrored too (east and west swapped)
     #[serde(default, skip_serializing_if = "is_false")]
@@ -152,11 +221,13 @@ pub struct Module {
     /// tags on its faces (volume layer; a face without one mates any)
     #[serde(default, skip_serializing_if = "Faces::is_empty")]
     pub tags: Faces,
-    /// sockets on its faces (the other layers; every face of the detail layer has one, a
-    /// stroke module only its open sides)
+    /// sockets on its faces (the other layers; a stroke module only on its open sides, a
+    /// detail piece on every face of its slot kind, `detail_faces`, each a word or a set of
+    /// words `a|b` that mates any socket sharing one)
     #[serde(default, skip_serializing_if = "Faces::is_empty")]
     pub sockets: Faces,
-    /// the stroke style it's laid for (`Settings::strokes`; stroke layer only)
+    /// the stroke style it's laid for (`Settings::strokes`; stroke layer), or the style of the
+    /// slots a detail piece stands in (a railing's; detail layer, empty for unstyled slots)
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub style: String,
     /// a post stands in it (stroke layer): a style's `max_run` counts the cells between posts
@@ -169,6 +240,22 @@ pub struct Module {
         serialize_with = "sorted"
     )]
     pub not_next_to: Vec<String>,
+    /// the tags a slot must have for a detail piece to stand in it (detail layer), written in
+    /// order: the piece is laid only where they are all among the slot's; a need may be a set
+    /// (`end|line|corner`), met by any one of its tags
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        serialize_with = "sorted"
+    )]
+    pub needs: Vec<String>,
+    /// the most edge slots in a row, along a run, a detail piece may take (detail layer; 0
+    /// for no limit)
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub max_run: u32,
+    /// how many slots of a scope a detail piece may take (detail layer)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<DetailCount>,
 }
 
 impl Default for Module {
@@ -187,6 +274,10 @@ impl Default for Module {
             style: String::new(),
             post: false,
             not_next_to: vec![],
+            slot: String::new(),
+            needs: vec![],
+            max_run: 0,
+            count: None,
         }
     }
 }
@@ -235,7 +326,27 @@ impl Module {
                 out.push("stairs, but not a step: stairs fill their low slab and two side-by-side blocks of the high one (low 1111, high 0011 turned)".to_string());
             }
         }
-        let faces = self.layer.faces();
+        let detail = self.layer == ModuleLayer::Detail;
+        let slot_known = DETAIL_SLOTS.contains(&self.slot.as_str());
+        match (detail, self.slot.as_str()) {
+            (true, "") => out.push(
+                "no slot: a detail piece says where it stands (edge, vertex, face or cell)"
+                    .to_string(),
+            ),
+            (true, s) if !slot_known => out.push(format!(
+                "slot \"{s}\": no such slot ({})",
+                DETAIL_SLOTS.join(", ")
+            )),
+            (false, s) if !s.is_empty() => out.push(format!(
+                "slot on the {layer} layer: only detail modules have one"
+            )),
+            _ => {}
+        }
+        let faces = if detail {
+            detail_faces(&self.slot)
+        } else {
+            self.layer.faces()
+        };
         let list = faces.join(", ");
         let (named, other) = if self.layer == ModuleLayer::Volume {
             (("tags", &self.tags), ("sockets", &self.sockets))
@@ -249,30 +360,44 @@ impl Module {
             ));
         }
         for (face, tag) in named.1.ordered() {
-            if !faces.contains(&face) {
+            if detail && !slot_known {
+                // the slot's own message says it
+                break;
+            } else if detail && faces.is_empty() {
+                out.push(format!(
+                    "sockets \"{face}\": a {} piece has none",
+                    self.slot
+                ));
+            } else if !faces.contains(&face) {
                 out.push(format!("{} \"{face}\": no such face ({list})", named.0));
             } else if tag.is_empty() {
                 out.push(format!(
                     "{} {face}: empty (leave the face out for no tag)",
                     named.0
                 ));
+            } else if detail && socket_set(tag).is_none() {
+                out.push(format!(
+                    "sockets {face}: \"{tag}\" is not a socket ({SOCKET_SET_GRAMMAR})"
+                ));
             }
         }
-        match (self.layer == ModuleLayer::Stroke, self.style.is_empty()) {
-            (true, true) => out.push("no style: a stroke module says the stroke style it's laid for".to_string()),
-            (false, false) => out.push(format!("style \"{}\" on the {layer} layer: only stroke modules have one", self.style)),
+        match (self.layer, self.style.is_empty()) {
+            (ModuleLayer::Stroke, true) => out.push("no style: a stroke module says the stroke style it's laid for".to_string()),
+            (ModuleLayer::Volume, false) => out.push(format!("style \"{}\" on the {layer} layer: only stroke and detail modules have one", self.style)),
             _ => {}
         }
         if self.post && self.layer != ModuleLayer::Stroke {
             out.push(format!("post on the {layer} layer: only stroke modules have posts"));
         }
-        if self.layer == ModuleLayer::Detail {
+        if detail {
             for face in faces.iter().filter(|f| self.sockets.get(f).is_none()) {
                 out.push(format!(
-                    "sockets: none on {face} (every face of the {layer} layer has one)"
+                    "sockets: none on {face} (every face of a detail {} piece has one)",
+                    self.slot
                 ));
             }
         }
+        out.extend(self.detail_problems());
         if self.plain
             && !(self.tags.is_empty() && self.sockets.is_empty() && self.not_next_to.is_empty())
         {
@@ -302,6 +427,66 @@ impl Module {
         }
         out
     }
+
+    /// What's wrong with the detail layer's own fields: `needs`, `max_run` and `count`, which
+    /// only a detail piece has.
+    fn detail_problems(&self) -> Vec<String> {
+        let mut out = vec![];
+        let layer = self.layer.name();
+        if self.layer != ModuleLayer::Detail {
+            for (field, set) in [
+                ("needs", !self.needs.is_empty()),
+                ("max_run", self.max_run > 0),
+                ("count", self.count.is_some()),
+            ] {
+                if set {
+                    out.push(format!(
+                        "{field} on the {layer} layer: only detail modules have it"
+                    ));
+                }
+            }
+            return out;
+        }
+        let mut seen: Vec<&str> = vec![];
+        for n in &self.needs {
+            if socket_set(n).is_none() {
+                out.push(format!(
+                    "needs \"{n}\": not a tag, nor tags any one of which will do ({SOCKET_SET_GRAMMAR})"
+                ));
+            }
+            if seen.contains(&n.as_str()) {
+                out.push(format!("needs names \"{n}\" twice"));
+            }
+            seen.push(n);
+        }
+        if self.max_run > 0 && self.slot != "edge" {
+            out.push(format!(
+                "max_run on a {} piece: runs are of edge pieces",
+                self.slot
+            ));
+        }
+        if let Some(c) = &self.count {
+            if !COUNT_SCOPES.contains(&c.scope.as_str()) {
+                out.push(format!(
+                    "count scope \"{}\": {}",
+                    c.scope,
+                    COUNT_SCOPES.join(", ")
+                ));
+            }
+            if let (Some(min), Some(max)) = (c.min, c.max) {
+                if min > max {
+                    out.push(format!("count: min {min} above max {max}"));
+                }
+            }
+            if c.scope == "run" && self.slot != "edge" {
+                out.push(format!(
+                    "count scope run on a {} piece: runs are of edge pieces",
+                    self.slot
+                ));
+            }
+        }
+        out
+    }
 }
 
 /// The most variants one layer's kit may have (the solver's `MAX_VARIANTS`; a world test ties
@@ -312,10 +497,13 @@ pub const MODULE_MAX_VARIANTS: u32 = 4096;
 pub const MODULE_WEIGHT_SCALE: u32 = 840;
 
 impl ModuleLayer {
-    /// The face (by its index in `faces`) a neighbour shows back through face `face`.
+    /// The face (by its index in `faces`) a neighbour shows back through face `face`. On the
+    /// detail layer an edge piece's start and end meet a vertex piece's join; the join meets
+    /// a start or an end (which one is the tie's, its direction: `start` stands for both).
     pub fn opposite(self, face: usize) -> usize {
         match self {
-            ModuleLayer::Volume | ModuleLayer::Detail | ModuleLayer::Stroke => [2, 3, 0, 1, 5, 4][face],
+            ModuleLayer::Volume | ModuleLayer::Stroke => [2, 3, 0, 1, 5, 4][face],
+            ModuleLayer::Detail => [2, 2, 0][face],
         }
     }
 }
@@ -387,11 +575,54 @@ impl ModuleVariant {
 /// inner (`(0, 0), (1, 0), (2, 0), (3, 0), (0, 1), ...`), keeping the first of each distinct
 /// (occupancy, tags), so a mirrored mesh is laid only where no turn of the plain one does;
 /// the mirror only if the module has `mirror`. Each gets `weight * 840 / variants`. Stroke
-/// modules turn and mirror their four sockets the same way (distinct socket lists kept); detail
-/// modules have one variant (their symmetry waits for their card). None for a record the
-/// content check refuses (occupancy or a tag it can't read).
+/// modules turn and mirror their four sockets the same way (distinct socket lists kept). A
+/// detail piece is laid as authored (turn 0) and, an edge piece whose two ends differ, turned
+/// round (turn 2, its start and end swapped), each variant weighing `weight * 840` whole (a
+/// railing's span weighs the same either way round); its faces are `DETAIL_FACES`, each socket
+/// a set as one tag named by its words sorted and joined by `|` (`tags_mate` reads it). None
+/// for a record the content check refuses (occupancy or a tag it can't read).
 pub fn module_variants(m: &Module) -> Vec<ModuleVariant> {
     let mut kept: Vec<(u8, bool, u8, Vec<Option<Tag>>)> = vec![];
+    if m.layer == ModuleLayer::Detail {
+        if !DETAIL_SLOTS.contains(&m.slot.as_str()) {
+            return vec![];
+        }
+        let mut faces: Vec<Option<Tag>> = vec![None; DETAIL_FACES.len()];
+        for (i, &face) in DETAIL_FACES.iter().enumerate() {
+            if !detail_faces(&m.slot).contains(&face) {
+                continue;
+            }
+            match m.sockets.get(face).map(socket_set) {
+                Some(None) => return vec![],
+                words => {
+                    faces[i] = words.flatten().map(|w| Tag {
+                        name: w.join("|"),
+                        sign: None,
+                        rot: None,
+                    })
+                }
+            }
+        }
+        let turned = (m.slot == "edge" && faces[0] != faces[1])
+            .then(|| vec![faces[1].clone(), faces[0].clone(), faces[2].clone()]);
+        kept.push((0, false, 0, faces));
+        kept.extend(turned.map(|f| (2, false, 0, f)));
+        let whole =
+            (u64::from(m.weight) * u64::from(MODULE_WEIGHT_SCALE)).min(u64::from(u32::MAX)) as u32;
+        return kept
+            .into_iter()
+            .map(|(turn, flip, occupancy, faces)| ModuleVariant {
+                module: m.id.clone(),
+                layer: m.layer,
+                turn,
+                flip,
+                weight: whole,
+                occupancy,
+                faces,
+                not_next_to: m.not_next_to.clone(),
+            })
+            .collect();
+    }
     if m.layer == ModuleLayer::Volume {
         let Some(base) = Tuple::of(m) else {
             return vec![];
@@ -415,20 +646,16 @@ pub fn module_variants(m: &Module) -> Vec<ModuleVariant> {
                 socket => faces.push(socket.and_then(Result::ok)),
             }
         }
-        if m.layer == ModuleLayer::Stroke {
-            let flips: &[bool] = if m.mirror { &[false, true] } else { &[false] };
-            let mut seen: Vec<Vec<Option<Tag>>> = vec![];
-            for &flip in flips {
-                for turn in 0..4 {
-                    let f = stroke_faces(&faces, turn, flip);
-                    if !seen.contains(&f) {
-                        kept.push((turn, flip, 0, f.clone()));
-                        seen.push(f);
-                    }
+        let flips: &[bool] = if m.mirror { &[false, true] } else { &[false] };
+        let mut seen: Vec<Vec<Option<Tag>>> = vec![];
+        for &flip in flips {
+            for turn in 0..4 {
+                let f = stroke_faces(&faces, turn, flip);
+                if !seen.contains(&f) {
+                    kept.push((turn, flip, 0, f.clone()));
+                    seen.push(f);
                 }
             }
-        } else {
-            kept.push((0, false, 0, faces));
         }
     }
     kept.sort_by_key(|&(turn, flip, ..)| (turn, flip));
@@ -476,7 +703,8 @@ pub fn layer_variants<'a>(
 /// Where a face of a layer looks, as the kit check says it: "to the north", "above"...
 pub fn toward(layer: ModuleLayer, face: usize) -> &'static str {
     match layer {
-        ModuleLayer::Volume | ModuleLayer::Detail | ModuleLayer::Stroke => [
+        ModuleLayer::Detail => ["at its start", "at its end", "where it joins"][face],
+        ModuleLayer::Volume | ModuleLayer::Stroke => [
             "to the north",
             "to the east",
             "to the south",
@@ -548,7 +776,13 @@ pub fn kit_problems<'a>(
         ));
         return out;
     }
-    for (i, face) in dead_variants(&variants) {
+    // a detail slot can always take nothing (`none`), so no piece dies for want of a mate
+    let dead = if layer == ModuleLayer::Detail {
+        vec![]
+    } else {
+        dead_variants(&variants)
+    };
+    for (i, face) in dead {
         let v = &variants[i];
         out.push(format!(
             "modules: layer {name}: {} (turn {}, mirror {}) has no mate {}",
@@ -1061,20 +1295,24 @@ mod tests {
         assert_eq!(
             said(&Module { style: "fence".into(), post: true, ..corner() }),
             [
-                "style \"fence\" on the volume layer: only stroke modules have one",
+                "style \"fence\" on the volume layer: only stroke and detail modules have one",
                 "post on the volume layer: only stroke modules have posts"
             ]
         );
+        // a detail piece has a socket on each face of its slot kind
         let detail = Module {
             layer: ModuleLayer::Detail,
+            slot: "edge".into(),
             sockets: Faces::default(),
             style: String::new(),
             ..rail()
         };
-        assert_eq!(said(&detail).len(), 6, "{:?}", said(&detail));
         assert_eq!(
-            said(&detail)[0],
-            "sockets: none on north (every face of the detail layer has one)"
+            said(&detail),
+            [
+                "sockets: none on start (every face of a detail edge piece has one)",
+                "sockets: none on end (every face of a detail edge piece has one)"
+            ]
         );
         // the volume layer's absent tags are fine (they mate anything)
         assert!(said(&Module {

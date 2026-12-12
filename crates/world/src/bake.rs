@@ -69,6 +69,19 @@ pub fn railing_seed(b: &Building, f: usize) -> u64 {
     b.id.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, c| (h ^ c as u64).wrapping_mul(0x100_0000_01b3)) ^ (f as u64).wrapping_mul(0x9e37_79b9)
 }
 
+/// What the detail layer's seed (`WorldMap::detail_seed`) adds to each railing's: nothing at 0
+/// (the floors' own seeds, as railings always were), else a number of its own, xored in.
+pub fn detail_salt(seed: u32) -> u64 {
+    if seed == 0 {
+        0
+    } else {
+        crate::wfc::Dice::new(seed as u64 ^ DETAIL_TAG).next_u64()
+    }
+}
+
+/// Keeps the detail layer's dice apart from every other's.
+pub const DETAIL_TAG: u64 = 0xde7a_11d0_0000_0000;
+
 /// The step a piece's +x points along, from its turn (`railings::turn_of` the other way).
 fn step_of(turn: u16) -> (i32, i32) {
     match turn % 360 {
@@ -123,6 +136,11 @@ pub fn plain_edges(edges: &[railings::Edge], content: &Content) -> Vec<railings:
 /// moves this one's). A kept piece naming no prop puts every style together again. Pieces of
 /// a style no edge has any more go.
 pub fn railed(b: &Building, f: usize, edges: &[railings::Edge], content: &Content) -> Result<Vec<RailingPut>, railings::Unrailed> {
+    railed_with(b, f, edges, content, 0)
+}
+
+/// `railed`, each style's seed xored with `salt` (`detail_salt`).
+pub fn railed_with(b: &Building, f: usize, edges: &[railings::Edge], content: &Content, salt: u64) -> Result<Vec<RailingPut>, railings::Unrailed> {
     let style_of = |prop: &str| content.props.get(prop).and_then(|p| p.railing.as_ref()).map(|r| r.style.as_str());
     let kept_all = &b.floors[f].railings;
     let lost = kept_all.iter().any(|r| style_of(&r.prop).is_none());
@@ -134,7 +152,7 @@ pub fn railed(b: &Building, f: usize, edges: &[railings::Edge], content: &Conten
             out.extend(theirs);
             continue;
         }
-        if let Some(puts) = railings::one_style(style, &mine, content, &wall, WALL, railings::style_seed(railing_seed(b, f), k))? {
+        if let Some(puts) = railings::one_style(style, &mine, content, &wall, WALL, railings::style_seed(railing_seed(b, f), k) ^ salt)? {
             out.extend(puts.iter().map(kept));
         }
     }
@@ -197,6 +215,11 @@ pub struct Failed {
 /// unbaked), one whose railing can't be put together keeps its railings as they were; both
 /// say so in `failed`. Laid again, nothing changes.
 pub fn bake_building(b: &mut Building, content: &Content) -> Baked {
+    bake_building_with(b, content, 0)
+}
+
+/// `bake_building`, the railings from seeds xored with `salt` (`detail_salt`).
+pub fn bake_building_with(b: &mut Building, content: &Content, salt: u64) -> Baked {
     let mut changed = false;
     let mut failed = vec![];
     for f in 0..b.floors.len() {
@@ -219,7 +242,7 @@ pub fn bake_building(b: &mut Building, content: &Content) -> Baked {
             }
         }
         let edges = railed_edges(b, f, &open, &wells);
-        match railed(b, f, &edges, content) {
+        match railed_with(b, f, &edges, content, salt) {
             Ok(railings) => {
                 if railings != b.floors[f].railings {
                     b.floors[f].set_railings(railings);
@@ -239,9 +262,14 @@ pub fn bake_building(b: &mut Building, content: &Content) -> Baked {
 /// what couldn't be laid (each failure's `why` starting with the building's name). One laid
 /// already is left as it is, whatever the solver would lay now.
 pub fn bake_buildings(buildings: &mut [Building], content: &Content) -> Baked {
+    bake_buildings_with(buildings, content, 0)
+}
+
+/// `bake_buildings`, the railings from seeds xored with `salt` (`detail_salt`).
+pub fn bake_buildings_with(buildings: &mut [Building], content: &Content, salt: u64) -> Baked {
     let mut all = Baked::default();
     for b in buildings.iter_mut().filter(|b| !b.unbaked(content).is_empty()) {
-        let mut baked = bake_building(b, content);
+        let mut baked = bake_building_with(b, content, salt);
         for e in &mut baked.failed {
             e.why = format!("{}, floor {}: {}", b.name, e.floor + 1, e.why);
         }

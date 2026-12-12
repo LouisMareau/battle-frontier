@@ -152,6 +152,7 @@ impl MapEditor {
                 self.reroll_blocks();
             }
         }
+        self.detail_reroll_button(ui);
     }
 
     /// The pointer on the map with the Blocks tool.
@@ -262,6 +263,10 @@ impl MapEditor {
                 self.status = format!("Blocks: {what}, but the pieces round it can't be laid: the old ones stay, marked (Re-roll tries another seed)");
             }
             Err(e) => self.status = format!("Blocks: {what}, no piece laid ({e:?})"),
+        }
+        // the detail round the blocks changed, in the same undo step
+        if let Some(said) = self.relay_detail() {
+            self.status.push_str(&said);
         }
     }
 
@@ -441,6 +446,62 @@ mod tests {
             ed.undo();
         }
         assert_eq!(saved(&ed), empty);
+    }
+
+    /// The game's content and a lip along block tops, a detail piece (with its post).
+    fn with_lips() -> Content {
+        let mut c = game_content();
+        for (id, slot, needs, sockets) in [("lip", "edge", vec!["block_top"], vec![("start", "lip|none"), ("end", "lip|none")]), ("lip_post", "vertex", vec![], vec![("join", "lip")])] {
+            let m = content::Module {
+                id: id.into(),
+                layer: ModuleLayer::Detail,
+                slot: slot.into(),
+                mesh: format!("models/{id}.glb"),
+                weight: 2,
+                needs: needs.into_iter().map(String::from).collect(),
+                sockets: content::Faces(sockets.into_iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()),
+                ..Default::default()
+            };
+            c.modules.put(m, content::Space::Content);
+        }
+        c
+    }
+
+    fn detail(ed: &MapEditor) -> Vec<content::ModulePut> {
+        ed.map.modules.iter().filter(|p| p.layer == ModuleLayer::Detail).cloned().collect()
+    }
+
+    /// A block put lays the detail round it in the same undo step: one undo takes the block,
+    /// its pieces and its detail back together. Re-roll detail is one undo step of its own, and
+    /// leaves the blocks and their pieces as they were.
+    #[test]
+    fn a_block_lays_its_detail_and_reroll_moves_only_detail() {
+        let mut ed = editor(with_lips());
+        let empty = saved(&ed);
+        click(&mut ed, down(3, 4));
+        assert!(detail(&ed).iter().any(|p| p.module == "lip"), "{:?} / {}", detail(&ed), ed.status);
+        ed.undo();
+        assert_eq!(saved(&ed), empty, "one undo: the block, its pieces and its detail");
+        stroke(&mut ed, &[down(3, 4), down(6, 4)]);
+        let laid = saved(&ed);
+        let volume: Vec<content::ModulePut> = ed.map.modules.iter().filter(|p| p.layer == ModuleLayer::Volume).cloned().collect();
+        let (blocks_were, steps) = (blocks(&ed), ed.undo.len());
+        let lips = detail(&ed);
+        let mut rolls = vec![];
+        for k in 1..=3 {
+            ed.reroll_detail();
+            assert_eq!(ed.undo.len(), steps + k, "one undo step a re-roll");
+            assert_eq!(ed.map.detail_seed(), k as u32);
+            assert!(ed.status.starts_with("Detail: re-rolled"), "{}", ed.status);
+            assert_eq!(blocks(&ed), blocks_were);
+            assert_eq!(ed.map.modules.iter().filter(|p| p.layer == ModuleLayer::Volume).cloned().collect::<Vec<_>>(), volume, "the walls stay");
+            rolls.push(detail(&ed));
+        }
+        assert!(std::iter::once(&lips).chain(&rolls).collect::<Vec<_>>().windows(2).any(|w| w[0] != w[1]), "a re-roll lays the detail otherwise");
+        for _ in 0..3 {
+            ed.undo();
+        }
+        assert_eq!(saved(&ed), laid, "undone: as laid before the re-rolls");
     }
 
     /// Remove takes the block under the pointer out and lays its corner again; on the ground it

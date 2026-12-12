@@ -326,9 +326,14 @@ impl fmt::Display for Tag {
 }
 
 /// Whether two faces' tags meet on a layer. A face with no tag meets anything on the volume
-/// layer; the other layers have a socket on every face, so a missing one meets nothing.
+/// layer; the other layers have a socket on every face, so a missing one meets nothing. A
+/// detail socket is a set of words (`rail|post`, `module::socket_set`): two meet when they
+/// share a word.
 pub fn tags_mate(layer: ModuleLayer, a: Option<&Tag>, b: Option<&Tag>) -> bool {
     match (a, b) {
+        (Some(a), Some(b)) if layer == ModuleLayer::Detail => {
+            a.name.split('|').any(|w| b.name.split('|').any(|x| x == w))
+        }
         (Some(a), Some(b)) => a.mates(b),
         _ => layer == ModuleLayer::Volume,
     }

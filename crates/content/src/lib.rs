@@ -348,7 +348,7 @@ fn solver_order(blocks: &[Block], strokes: &[Stroke], modules: &[ModulePut]) -> 
     if !modules.is_sorted_by_key(ModulePut::key) {
         out.push("the modules aren't in order (by layer, row by row, then up): a save puts them in order".to_string());
     }
-    for pair in modules.windows(2).filter(|p| p[0].key() == p[1].key()) {
+    for pair in modules.windows(2).filter(|p| p[0].place() == p[1].place()) {
         let p = &pair[1];
         out.push(format!("modules: {} node [{}, {}] slab {}: two modules there (a save keeps the first)", p.layer.name(), p.at[0], p.at[1], p.slab));
     }
@@ -1161,7 +1161,10 @@ impl Content {
         }
         for p in &cells.modules {
             let name = format!("modules: {} node [{}, {}] slab {}", p.layer.name(), p.at[0], p.at[1], p.slab);
+            // a railing's piece is a detail record of its prop (`railings_to_modules`)
+            let railing = p.layer == ModuleLayer::Detail && self.props.get(&p.module).is_some_and(|r| r.railing.is_some());
             match self.modules.get(&p.module) {
+                None if railing => {}
                 None => out.push(format!("{at}: {name}: no such module \"{}\"", p.module)),
                 Some(module) => {
                     if module.layer != p.layer {
@@ -1233,6 +1236,14 @@ impl Content {
             out.push(format!("{at}: under: ground kept for strokes, but no path or river stroke on the map: remove it"));
         }
         out
+    }
+
+    /// What a chunked map's buildings haven't had laid yet (`Building::unbaked`), their
+    /// railings read from the chunk files' modules.
+    fn check_unbaked(&self, at: &str, m: &Map, cells: &Cells) -> Vec<String> {
+        let mut railed = m.buildings.clone();
+        railings_from_modules(&mut railed, &mut cells.modules.clone());
+        railed.iter().flat_map(|b| b.unbaked(self)).map(|p| format!("{at}: {p}")).collect()
     }
 
     /// A map's jumps on its cells: both ends on one level, neither on water.
@@ -1418,10 +1429,16 @@ impl Content {
         }
         let prop = |id: &str| self.props.get(id).map(|p| (p.category.clone(), p.footprint));
         let mut taken: BTreeMap<(i32, i32), String> = BTreeMap::new();
-        for b in &m.buildings {
+        // a map kept as rows has its railings in its record's modules; a chunked one in its
+        // chunk files, looked at with them (`check_unbaked`)
+        let mut railed = m.buildings.clone();
+        railings_from_modules(&mut railed, &mut m.modules.clone());
+        for (b, railed) in m.buildings.iter().zip(&railed) {
             out.extend(b.problems(&prop).into_iter().map(|p| format!("{at}: {p}")));
             out.extend(self.railing_problems(b).into_iter().map(|p| format!("{at}: {p}")));
-            out.extend(b.unbaked(self).into_iter().map(|p| format!("{at}: {p}")));
+            if !m.chunked() {
+                out.extend(railed.unbaked(self).into_iter().map(|p| format!("{at}: {p}")));
+            }
             if m.buildings.iter().filter(|o| o.id == b.id).count() > 1 {
                 out.push(format!("{at}: two buildings with the id \"{}\"", b.id));
             }
@@ -1953,6 +1970,9 @@ pub mod disk {
                 out.extend(content.check_ramps(&at, m, &cells, &world));
                 out.extend(content.check_jumps(&at, m, &cells));
                 out.extend(content.check_abyss(&at, m, &cells, &world));
+                if m.chunked() {
+                    out.extend(content.check_unbaked(&at, m, &cells));
+                }
             }
         }
         out

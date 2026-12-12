@@ -120,6 +120,7 @@ the project the desktop game was started in;
 - **One click or one drag is one undo step.** Undo puts the blocks and their pieces back exactly. A drag works on the blocks as they were when it began, so a run along a top stays on that top.
 - **What gets laid:** after each change only the pieces in a small area round it are laid again from the kit, and everything farther away stays as it was. The new pieces show at once. The map saves them with the blocks (`docs/maps.md`, **Volume layer: blocks and their pieces**).
 - **When the pieces can't be laid:** the old ones stay, their spots are marked in red, and the panel says how many. **Re-roll** lays the marked spots again with another seed (one undo step). The red marks are never saved. The starter kit can't fail, so this only shows up with a stricter kit (`docs/modules.md`).
+- **Detail:** railings and other small pieces follow your blocks and strokes: after a change they are laid again in a small area round it, inside the same undo step. **Re-roll detail** (under the Blocks and Strokes panels) lays every detail piece again another way and moves no block, stroke or wall; it is its own undo step (`docs/maps.md`, **Detail layer**).
 
 <!-- checked: dbc756f | crates/game/src/mapedit/blocks.rs, crates/game/src/mapedit.rs, crates/world/src/volume/window.rs -->
 

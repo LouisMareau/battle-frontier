@@ -2408,8 +2408,8 @@ impl Cells {
         strokes.sort();
         strokes.dedup();
         let mut modules = self.modules.clone();
-        modules.sort_by_key(ModulePut::key);
-        modules.dedup_by_key(|m| m.key());
+        modules.sort_by(|a, b| a.place().cmp(&b.place()));
+        modules.dedup_by(|a, b| a.place() == b.place());
         (blocks, strokes, modules)
     }
 
@@ -2457,7 +2457,8 @@ impl Map {
         let (w, h) = (self.width as usize, self.height as usize);
         let mut out = Cells { terrains: vec![], terrain: vec![0; w * h], level: vec![0; w * h], area: vec![0; w * h], zone: vec![0; w * h], ..Default::default() };
         let on_map = |x: i32, z: i32| x >= 0 && z >= 0 && (x as usize) < w && (z as usize) < h;
-        let on_lattice = |x: i32, z: i32| x >= 0 && z >= 0 && x as usize <= w && z as usize <= h;
+        // a node 0 to the width and height; a detail record's place, in half cells, twice that
+        let on_lattice = |x: i32, z: i32, k: i32| x >= 0 && z >= 0 && x as usize <= k as usize * w && z as usize <= k as usize * h;
         if self.chunked() {
             out.terrains = self.terrains.clone();
             let n = self.chunk as usize;
@@ -2483,10 +2484,12 @@ impl Map {
                     }
                 }
                 for m in &c.modules {
-                    let (mx, mz) = (at.0 as i32 + m.at[0], at.1 as i32 + m.at[1]);
-                    let own = node_square(mx, self.width, self.chunk) == c.chunk[0] && node_square(mz, self.height, self.chunk) == c.chunk[1];
-                    if own && on_lattice(mx, mz) && (0..=n as i32).contains(&m.at[0]) && (0..=n as i32).contains(&m.at[1]) {
-                        out.modules.push(ModulePut { at: [mx, mz], ..m.clone() });
+                    let k = m.per_cell();
+                    let put = ModulePut { at: [k * at.0 as i32 + m.at[0], k * at.1 as i32 + m.at[1]], ..m.clone() };
+                    let [cx, cz] = put.cell();
+                    let own = node_square(cx, self.width, self.chunk) == c.chunk[0] && node_square(cz, self.height, self.chunk) == c.chunk[1];
+                    if own && on_lattice(put.at[0], put.at[1], k) && (0..=k * n as i32).contains(&m.at[0]) && (0..=k * n as i32).contains(&m.at[1]) {
+                        out.modules.push(put);
                     }
                 }
                 out.strokes.extend(c.strokes.iter().filter(|s| self.stroke_square(s) == Some((c.chunk[0], c.chunk[1]))).cloned());
@@ -2501,7 +2504,7 @@ impl Map {
             out.voids = self.voids.iter().filter(|v| on_map(v.at[0], v.at[1])).copied().collect();
             out.under = self.under.iter().filter(|u| on_map(u.at[0], u.at[1])).cloned().collect();
             out.blocks = self.blocks.iter().filter(|b| on_map(b.at[0], b.at[1])).cloned().collect();
-            out.modules = self.modules.iter().filter(|m| on_lattice(m.at[0], m.at[1])).cloned().collect();
+            out.modules = self.modules.iter().filter(|m| on_lattice(m.at[0], m.at[1], m.per_cell())).cloned().collect();
             out.strokes = self.strokes.clone();
             let mut ids: BTreeMap<char, u16> = BTreeMap::new();
             for (c, t) in &self.legend {
@@ -2684,8 +2687,8 @@ impl Map {
                     strokes: strokes.iter().filter(|s| header.stroke_square(s) == Some((cx as i32, cz as i32))).cloned().collect(),
                     modules: modules
                         .iter()
-                        .filter(|m| node_square(m.at[0], self.width, size) == cx as i32 && node_square(m.at[1], self.height, size) == cz as i32)
-                        .map(|m| ModulePut { at: [m.at[0] - x0 as i32, m.at[1] - z0 as i32], ..m.clone() })
+                        .filter(|m| node_square(m.cell()[0], self.width, size) == cx as i32 && node_square(m.cell()[1], self.height, size) == cz as i32)
+                        .map(|m| ModulePut { at: [m.at[0] - m.per_cell() * x0 as i32, m.at[1] - m.per_cell() * z0 as i32], ..m.clone() })
                         .collect(),
                     under: under
                         .iter()
@@ -3240,6 +3243,29 @@ impl ModulePut {
     /// one module a place.
     pub fn key(&self) -> (&'static str, i32, i32, Level) {
         (self.layer.name(), self.at[1], self.at[0], self.slab)
+    }
+
+    /// The order laid modules are kept in and what one place is (one record a place): `key`,
+    /// and on the detail layer the module too, since two railings' posts may share a point.
+    pub fn place(&self) -> (&'static str, i32, i32, Level, &str) {
+        let (layer, z, x, slab) = self.key();
+        (layer, z, x, slab, if self.layer == crate::module::ModuleLayer::Detail { self.module.as_str() } else { "" })
+    }
+
+    /// How many steps of `at` a cell is: 2 on the detail layer (half cells from the map's
+    /// north-west corner, a slot's place), 1 on the others (a node, a cell).
+    pub fn per_cell(&self) -> i32 {
+        if self.layer == crate::module::ModuleLayer::Detail {
+            2
+        } else {
+            1
+        }
+    }
+
+    /// The cell whose chunk file keeps it: a node's south-east cell's, a detail record's the
+    /// cell its place is in (a point on an edge or corner: the cell south-east of it).
+    pub fn cell(&self) -> [i32; 2] {
+        [self.at[0].div_euclid(self.per_cell()), self.at[1].div_euclid(self.per_cell())]
     }
 }
 

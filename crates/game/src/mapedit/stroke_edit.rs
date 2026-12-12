@@ -104,6 +104,10 @@ impl MapEditor {
         if self.map.strokes.is_empty() && !self.map.modules.iter().any(|p| p.layer == ModuleLayer::Stroke) {
             self.map.wfc.remove(layer);
         }
+        // the detail round what the stroke changed, in the same undo step
+        if let Some(e) = self.relay_detail() {
+            said.push(e.trim_start_matches("; ").to_string());
+        }
         self.everything_changed();
         let style = now.as_ref().or(was.as_ref()).map_or("", |s| s.style.as_str());
         self.status = match said.is_empty() {

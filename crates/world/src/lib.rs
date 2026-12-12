@@ -3,9 +3,12 @@
 //! places, which cells block, and the geometry to draw it all (`mesh`).
 
 pub mod anim;
+pub mod auto_detail;
 pub mod bake;
 pub mod buildings;
 pub mod curves;
+pub mod detail_layer;
+pub mod detail_rules;
 pub mod dive;
 pub mod events;
 pub mod floors;
@@ -251,7 +254,15 @@ impl WorldMap {
         };
         // a file edited by hand may hold voids out of shape: put back as a dig leaves them
         map.normalize_voids();
+        // the buildings' railings, kept in the file as detail records, on their floors here
+        content::railings_from_modules(&mut map.buildings, &mut map.modules);
         map
+    }
+
+    /// The detail layer's seed (`wfc.detail`): 0 until it's rolled again, the railings then
+    /// as their floors' own seeds give them (`bake::detail_salt`).
+    pub fn detail_seed(&self) -> u32 {
+        self.wfc.get(content::ModuleLayer::Detail.name()).map_or(0, |w| w.seed)
     }
 
     /// The record: rows of characters, or for a chunked map the header alone (its cells
@@ -267,6 +278,17 @@ impl WorldMap {
 
     /// The record and the chunk files, as the map is stored.
     pub fn records(&self) -> (Map, Vec<Chunk>) {
+        // the railings as the file keeps them: detail records in the modules, the detail
+        // layer's header with them (its seed as it is, 0 the first time)
+        let (mut buildings, mut modules) = (self.buildings.clone(), self.modules.clone());
+        content::railings_to_modules(&mut buildings, &mut modules);
+        let mut wfc = self.wfc.clone();
+        let detail = content::ModuleLayer::Detail.name();
+        if modules.iter().any(|p| p.layer == content::ModuleLayer::Detail) {
+            wfc.entry(detail.to_string()).or_insert(content::Wfc { seed: 0, v: content::WFC_VERSION });
+        } else {
+            wfc.remove(detail);
+        }
         let header = Map {
             id: self.id.clone(),
             name: self.name.clone(),
@@ -277,11 +299,11 @@ impl WorldMap {
             legend: self.legend.clone(),
             tree_areas: self.tree_areas.clone(),
             props: self.props.clone(),
-            buildings: self.buildings.clone(),
+            buildings,
             ramps: self.ramps.clone(),
             floors: self.floors.clone(),
             jumps: self.jumps.clone(),
-            wfc: self.wfc.clone(),
+            wfc,
             zones: self.zones.clone(),
             links: self.links.clone(),
             actors: self.actors.clone(),
@@ -298,7 +320,7 @@ impl WorldMap {
             voids: self.voids.clone(),
             blocks: self.blocks.clone(),
             strokes: self.strokes.clone(),
-            modules: self.modules.clone(),
+            modules,
             under: self.under.clone(),
         };
         if self.chunk > 0 {

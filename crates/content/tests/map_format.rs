@@ -310,3 +310,107 @@ fn buildings_not_laid_yet_are_said() {
     let p: Vec<String> = older.validate().into_iter().filter(|p| p.starts_with("maps/hillside")).collect();
     assert!(p.len() == 1 && p[0].contains("its railings laid, so its format is 3"), "{p:?}");
 }
+
+/// A detail record (`ModulePut` on the detail layer).
+fn detail(at: [i32; 2], slab: Level, module: &str, turn: u8) -> ModulePut {
+    ModulePut { layer: ModuleLayer::Detail, at, slab, module: module.into(), turn, flip: false, by_hand: false }
+}
+
+#[test]
+fn railings_are_kept_as_detail_records_and_read_back_onto_their_floors() {
+    let block = ModulePut { layer: ModuleLayer::Volume, at: [0, 0], slab: 0, module: "block".into(), turn: 0, flip: false, by_hand: false };
+    let (mut buildings, mut modules) = (vec![tower(railed())], vec![block.clone()]);
+    railings_to_modules(&mut buildings, &mut modules);
+    assert!(buildings[0].floors.iter().all(|f| f.railings.is_empty()), "the floors' own lists emptied");
+    // the tower at (2, 0), level 4: its upper floor on slab 6; half cells from the map's
+    // corner; a span's turn its frame (1: along z), a post's its first span's step
+    assert_eq!(modules, [detail([6, 0], 6, "rail_post", 0), detail([6, 1], 6, "rail_span", 1), detail([6, 2], 6, "rail_post", 3), block.clone()]);
+    // read back: the floor's own list as it was; a record on its ground floor, or off the
+    // building, stays a record
+    modules.push(detail([5, 1], 4, "tuft", 0));
+    modules.push(detail([1, 1], 6, "tuft", 0));
+    let mut back = vec![tower(vec![])];
+    railings_from_modules(&mut back, &mut modules);
+    assert_eq!(back[0].floors[1].railings, railed());
+    assert_eq!(modules, [block, detail([5, 1], 4, "tuft", 0), detail([1, 1], 6, "tuft", 0)]);
+}
+
+#[test]
+fn a_chunked_map_keeps_detail_records_in_the_chunk_their_cell_is_in() {
+    let (m, _) = hillside();
+    let mut cells = m.cells(&[]);
+    // a cell's middle, an edge on a chunk's side, the map's far corner
+    cells.modules = vec![detail([3, 1], 0, "a", 0), detail([8, 3], 0, "b", 1), detail([12, 8], 0, "c", 0)];
+    let chunked = Map { chunk: 2, ..m.clone() };
+    let (header, chunks) = chunked.with_chunks(&cells);
+    let at = |name: &str| chunks.iter().find(|c| c.modules.iter().any(|p| p.module == name)).map(|c| (c.chunk, c.modules.iter().find(|p| p.module == name).unwrap().at));
+    // in half cells from the chunk's corner, in the chunk of the cell south-east of the place
+    assert_eq!(at("a"), Some(([0, 0], [3, 1])));
+    assert_eq!(at("b"), Some(([2, 0], [0, 3])));
+    assert_eq!(at("c"), Some(([2, 1], [4, 4])));
+    let mut want = cells.modules.clone();
+    want.sort_by(|a, b| a.key().cmp(&b.key()));
+    assert_eq!(header.cells(&chunks).modules, want);
+    // as rows: the same, and a place off the map's half cells is dropped
+    let mut off = cells.clone();
+    off.modules.push(detail([13, 1], 0, "d", 0));
+    let rows = m.with_rows(&off);
+    assert_eq!(rows.cells(&[]).modules, want);
+}
+
+#[test]
+fn a_map_with_railings_as_detail_records_is_laid() {
+    let (m, _) = hillside();
+    let mut c = Content::default();
+    for t in ["grass", "stones"] {
+        c.terrains.put(Terrain { id: t.into(), pattern: t.into(), walk: "walk".into(), ..Default::default() }, Space::Content);
+    }
+    let prop = |id: &str, category: &str| Prop { id: id.into(), name: id.into(), category: category.into(), footprint: [1, 1], height: 1.0, ..Default::default() };
+    for (id, category) in [("signpost", "sign"), ("boards", "floor"), ("plaster", "wall"), ("slates", "roof")] {
+        c.props.put(prop(id, category), Space::Content);
+    }
+    let piece = |id: &str, part: &str| Prop { railing: Some(RailingPiece { style: "wood".into(), part: part.into(), weight: 1.0, ..Default::default() }), ..prop(id, "railing") };
+    c.props.put(piece("rail_span", "span"), Space::Content);
+    c.props.put(piece("rail_post", "post"), Space::Content);
+    let said = |modules: Vec<ModulePut>| {
+        let mut c = c.clone();
+        let mut buildings = vec![tower(vec![])];
+        let mut cells = m.cells(&[]);
+        cells.modules = modules;
+        let mut header = Map { buildings: buildings.clone(), ..m.clone() };
+        if !cells.modules.is_empty() {
+            header.wfc.insert("detail".into(), Wfc { seed: 0, v: WFC_VERSION });
+        }
+        let saved = header.with_rows(&cells);
+        buildings.clear();
+        c.maps.put(saved, Space::Content);
+        c.validate().into_iter().filter(|p| p.starts_with("maps/hillside")).collect::<Vec<_>>()
+    };
+    let (mut b, mut laid) = (vec![tower(railed())], vec![]);
+    railings_to_modules(&mut b, &mut laid);
+    // the railing's pieces as records: laid, nothing to say
+    assert!(said(laid.clone()).is_empty(), "{:?}", said(laid.clone()));
+    // none: its hole's railing not put together
+    let p = said(vec![]);
+    assert!(p.len() == 1 && p[0].contains("floor 2: its holes' railings aren't put together yet"), "{p:?}");
+    // a record naming no module nor railing piece
+    let mut lost = laid.clone();
+    lost[0].module = "rail_lost".into();
+    let p = said(lost);
+    assert!(p.iter().any(|p| p.contains("no such module \"rail_lost\"")), "{p:?}");
+}
+
+#[test]
+fn two_railings_posts_may_share_a_point_but_not_a_record() {
+    let (m, _) = hillside();
+    let mut cells = m.cells(&[]);
+    // an iron post and a stone one on one point (two holes' railings meeting), and the stone
+    // one there twice
+    cells.modules = vec![detail([4, 2], 6, "stone_post", 0), detail([4, 2], 6, "iron_post", 1), detail([4, 2], 6, "stone_post", 2)];
+    let saved = m.with_rows(&cells).cells(&[]).modules;
+    assert_eq!(saved, [detail([4, 2], 6, "iron_post", 1), detail([4, 2], 6, "stone_post", 0)], "in order, the first of the two kept");
+    // a volume node holds one module whatever they are
+    let node = |module: &str| ModulePut { layer: ModuleLayer::Volume, at: [1, 1], slab: 0, module: module.into(), turn: 0, flip: false, by_hand: false };
+    cells.modules = vec![node("a"), node("b")];
+    assert_eq!(m.with_rows(&cells).cells(&[]).modules, [node("a")]);
+}

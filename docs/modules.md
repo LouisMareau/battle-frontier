@@ -35,7 +35,7 @@ So `"low": "0001"` fills only the south-east block of the low slab. `"high": "00
 | Field | What it says |
 | --- | --- |
 | `id` | the module's name; other records and maps refer to it |
-| `layer` | `volume` (blocks of the building), `stroke` (pieces down a drawn path, wall or fence: one a cell) or `detail`. `detail` isn't built yet |
+| `layer` | `volume` (blocks of the building), `stroke` (pieces down a drawn path, wall or fence: one a cell) or `detail` (a small piece laid on a slot: a railing, a kerb, a tuft; see **Detail layer** below) |
 | `mesh` | the `.glb` under `content/assets/`, drawn at the node. Empty only for a module that fills nothing or everything |
 | `weight` | how often the solver picks it, 1 to 65535 |
 | `mirror` | `true` if its mirror image may be used too (left out when `false`) |
@@ -44,8 +44,12 @@ So `"low": "0001"` fills only the south-east block of the low slab. `"high": "00
 | `occupancy` | `low` and `high`, as above (volume only) |
 | `tags` | words on its faces (volume only; below) |
 | `sockets` | words on every face of a `detail` module; on a `stroke` module, on each side (`north`, `east`, `south`, `west`) the stroke goes on through, and none on a closed side (below) |
-| `style` | the stroke style a `stroke` module is laid for (`path`, `wall`, `fence`: the world's `strokes`); stroke modules only |
+| `style` | the style a `stroke` or `detail` module is laid for (a stroke style such as `path`, `wall`, `fence`: the world's `strokes`; for a detail piece, the style of its slot, such as a railing's `iron`); those two layers only |
 | `post` | `true` for a `stroke` piece with a post in it: a fence's `max_run` counts the cells between posts (left out when `false`) |
+| `slot` | what a `detail` module stands on: `edge`, `vertex`, `face` or `cell` (detail only, required there) |
+| `needs` | the tags a `detail` slot must carry for the piece to be laid there; written sorted (detail only) |
+| `max_run` | the most pieces of this module in a row along a run of slots (detail edge pieces only; left out when 0) |
+| `count` | `{ "min": 1, "max": 4, "scope": "group" }`: how many of this module a scope holds (detail only) |
 | `not_next_to` | module ids it is never laid beside, in any turn; written in order |
 
 A field with its default value is left out when the file is saved. Run `cargo run -p engine-content --bin content -- format` and the files keep the standard layout.
@@ -99,7 +103,7 @@ Two tags mate when their names are equal and:
 
 Turning a module adds one to every `@k` (`cap@1` becomes `cap@2`); the signs stay. Mirroring a module flips every sign (`rim-@3` becomes `rim+@1`) and turns `@k` into `4 - k` (`cap@1` becomes `cap@3`; `cap@0` and `cap@2` stay). So a module with a chiral tag gets a different mirror image only if it says `mirror: true`.
 
-**A face with no tag mates anything** on the volume layer: leave a face out of `tags` and it fits any neighbour whose shape fits. This is how a plain module serves as a fall-back. Only the volume layer works so. A `detail` module carries a socket on every face (`sockets`, same words), and an absent one is an error, because nothing could say what it mates. A `stroke` module's sockets say where it's open: a cell of a stroke takes only a piece open exactly on the sides its stroke goes on through (an end one side, a line two opposite, a corner two others, a tee three, a cross four, a lone cell none), turned to fit, and along the stroke the two sockets that face each other must mate.
+**A face with no tag mates anything** on the volume layer: leave a face out of `tags` and it fits any neighbour whose shape fits. This is how a plain module serves as a fall-back. Only the volume layer works so. A `detail` module carries a socket on every face of its slot kind (`sockets`; see **Detail layer** below), and an absent one is an error, because nothing could say what it mates. A `stroke` module's sockets say where it's open: a cell of a stroke takes only a piece open exactly on the sides its stroke goes on through (an end one side, a line two opposite, a corner two others, a tee three, a cross four, a lone cell none), turned to fit, and along the stroke the two sockets that face each other must mate.
 
 `not_next_to` lists the modules a module is never laid beside, in any turn or mirror. It works both ways, so naming a module in one is enough.
 
@@ -115,7 +119,7 @@ Each message is printed with `modules/<id>: ` in front for a module, or as the `
 | `tags "top": no such face (north, east, south, west, up, down)` | use one of the six faces |
 | `tags north: "Stone" is not a tag (...)` | write the tag as in the grammar above |
 | `tags east: "cap@1": @k points a profile on up and down only` | move `@k` to `up` or `down`, or drop it |
-| `sockets: none on north (every face of the detail layer has one)` | put a socket on each face of that layer |
+| `sockets: none on end (every face of a detail edge piece has one)` | put a socket on each face of its slot kind |
 | `no style: a stroke module says the stroke style it's laid for` | add `style` |
 | `plain, so it has no tags, sockets or not_next_to` | a plain module is untagged: drop `plain`, or the tags |
 | `no mesh: only a module filling nothing or everything draws none` | name its `.glb`; the check also says when the file is missing |
@@ -195,6 +199,71 @@ A recipe says: where the blocks make this pattern, the marked nodes must take a 
 - The game ships no recipe yet.
 
 <!-- checked: dbc756f | crates/content/src/recipe.rs, crates/world/src/volume/window.rs, content/data/modules/ -->
+
+## Detail layer: small pieces on slots
+
+A detail piece is a small thing laid where the map's own shape asks for it: a railing along a drop, a kerb beside a path, a tuft of grass. You don't place one. The editor lists the **slots** of the map, says what is true at each (its **tags**), and the solver lays a piece in a slot only if the piece's `needs` are all among the slot's tags. How the map keeps them is in `docs/maps.md` (**Detail layer**). The design is `docs/research/auto-detail.md`. The code is `crates/world/src/auto_detail.rs` (slots) and `crates/world/src/detail_rules.rs` (rules).
+
+### Slots and tags
+
+A slot has a **kind**, a place in half cells from the map's north-west corner, a slab, a **style** (empty or a name) and tags.
+
+| kind | where | its sockets | what the editor raises it for |
+| --- | --- | --- | --- |
+| `edge` | the edge between two cells | `start`, `end` | holes of buildings (`hole_edge`), drops of the ground or of a block's top (`cliff_top`, plus `block_top`), the two sides of a stroke (`path_side`, `water_side`, `wall_side`, and `fence_side` for a fence) |
+| `vertex` | a cell corner | `join` | the points of the edges of one group, tagged with their junction kind: `end`, `line`, `corner`, `tee`, `cross`, `wall` |
+| `face` | a face of a block | none | `exposed`, `grounded`, `wall_base`, `roof`, and the name of a tag on the up face of a module laid over the block (`ridge`, `underside`) |
+| `cell` | a cell | none | `grass_border`, `path_side`, `wall_base`, `scatter`, `open` |
+
+Nothing stands beside a ramp, the Abyss, the map's edge or a building's own cell as a `cliff_top`. The tag rules are in code: a new tag name needs a code change, not data. *The check doesn't yet refuse a `needs` that no rule raises: such a piece is never laid.*
+
+### `needs`, `style` and `none`
+
+A piece is a candidate for a slot when its slot kind and its `style` equal the slot's, and every word of its `needs` is a tag of the slot. A piece with no `needs` is a candidate at every slot of its kind and style. A word of `needs` may be a set, `end|line`, and then any one of them will do (the railing posts use this).
+
+**`none`** is always a candidate: "nothing here". It is built in, it weighs the same as a piece of weight 1, and a slot that takes it has no record in the map. A slot whose only candidate is `none` binds nothing. The railings ask for a piece at every one of their slots, so a railing never goes missing.
+
+### Sockets, variants and weights
+
+An edge piece has two sockets, `start` and `end`; a vertex piece has one, `join`; face and cell pieces have none (a `sockets` key there is refused). Where an edge meets a vertex (at its first end, then its second) the two sockets must mate. A detail socket may be a **set**, `rail|post`: two sockets mate when they share a word. `none` says the word `none` on every face, so a piece that may end with nothing beside it writes `rail|none`. A set is allowed on detail sockets only, with plain words (no sign, no `@k`).
+
+A detail piece has one variant, turned 0, plus one turned 2 (start and end swapped) when its two ends differ. Unlike the other layers, **each variant weighs the whole `weight x 840`**: a weight 3 piece with two variants gives two of 2520.
+
+### `not_next_to`, `max_run` and `count`
+
+- `not_next_to` holds across a tie (an edge piece and the vertex piece at its end are never a listed pair) and **along** a line: two edge slots on either side of a straight point are never a listed pair. The along links are built only when some piece names an edge piece in `not_next_to`.
+- `max_run: 3` on an edge piece: no more than 3 of it in a row along a run. A run goes from one junction to the next, and closes into a ring when it comes back on itself.
+- `count: { "min": 1, "max": 2, "scope": "run" }`: how many of the piece a scope holds. `group` is every slot of one style from one source; `run` is each run; `building` is every group handed in together, so the caller solves a building's groups as one problem. Leave out `min` or `max` for no bound there. A `min` the slots can't hold is refused with a proof.
+- `max_run` and a `run`-scoped `count` are for edge pieces; the check says `max_run on a vertex piece: runs are of edge pieces`.
+
+### Seeds, windows and re-roll
+
+The detail layer has its own seed, `wfc.detail.seed` in the map, and it never uses the volume's or the strokes' seed (nor they its). Re-roll detail changes that one number and lays every detail piece again; no block, stroke or wall moves. At seed 0 a railing comes out as it always did. After an edit, the editor lays again only the groups with a slot that is new, retagged, restyled or whose piece no longer fits, and in each only a window of 2 steps along the slots' links, growing to 4, 6 and 8 if it can't be laid, with the pieces just outside kept. If it still can't, the old pieces stay and the status line says so. Pieces put by hand are never moved.
+
+### Add a detail piece
+
+1. Write `content/data/modules/<id>.json` with `"layer": "detail"` and a `slot`. Here is a kerb for the sides of paths (this is the one the world's tests lay, not a committed piece):
+
+   ```json
+   {
+     "id": "kerb",
+     "layer": "detail",
+     "slot": "edge",
+     "style": "path",
+     "needs": ["path_side"],
+     "mesh": "models/kerb.glb",
+     "weight": 2,
+     "sockets": { "start": "kerb|none", "end": "kerb|none" }
+   }
+   ```
+2. Set `needs` to the tags that must be true, and `style` to the slot's style. A path's edge slots have style `path`; a hole's, the hole's railing style. Leave `needs` out to lay it at every slot of its kind and style.
+3. Give it a socket on each face of its kind, with `|none` on any end that may stand free.
+4. Make the model, run `cargo run -p engine-content --bin content -- format`, then `-- check`, and read what it says (the table above; the messages for the new fields are `no slot: a detail piece says where it stands (edge, vertex, face or cell)`, `needs "Cliff": not a tag, nor tags any one of which will do (...)`, `count: min 3 above max 2`).
+5. Open a map in the editor and draw a stroke or block: the piece shows only where the tags match, and nowhere else.
+
+*The game draws a building's railings. It doesn't yet draw other detail records, and no committed module is a detail piece: the 11 railing props are turned into detail modules on the fly (one per prop, the same id) and stay authored as props.*
+
+<!-- checked: dbc756f+work | crates/content/src/module.rs, crates/content/src/socket.rs, crates/world/src/auto_detail.rs, crates/world/src/detail_rules.rs, crates/world/src/detail_layer.rs, crates/world/src/railings.rs, crates/content/tests/detail_modules.rs, crates/world/tests/detail_layer.rs -->
 
 *The page's steps follow the check's own messages and the sample kit's files. I have not added a new module while writing it: the first one to do so should say here whether a step was missing.*
 

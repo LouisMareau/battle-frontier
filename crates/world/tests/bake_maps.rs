@@ -1,5 +1,6 @@
 //! `bake-maps` on a project of its own (the game's records, and the fixture house whose floor
-//! and railings aren't laid yet): the house is laid and written as format 3, the maps with
+//! and railings aren't laid yet): the house is laid and written as format 4 (its railings the
+//! detail layer's records), the maps with
 //! nothing to lay are left as they were, and a second run changes nothing.
 
 use std::path::{Path, PathBuf};
@@ -38,10 +39,13 @@ fn bake_maps_lays_what_isnt_laid_and_only_that() {
     let first = run(&root);
     assert!(first.contains("maps/railed_house.json: baked"), "{first}");
     let house = text("railed_house");
-    assert!(house.contains("\"format\": 3,") && house.contains("\"railings\": ["), "{house}");
+    assert!(house.contains("\"format\": 4,") && house.contains("\"layer\": \"detail\"") && !house.contains("\"railings\": ["), "{house}");
     let m: content::Map = serde_json::from_str(&house).unwrap();
     let content = content::disk::load(&root);
-    assert!(m.buildings.iter().all(|b| b.unbaked(&content).is_empty()), "{:?}", m.buildings.iter().map(|b| b.unbaked(&content)).collect::<Vec<_>>());
+    let read = world::WorldMap::from_record(&m);
+    assert!(read.buildings.iter().any(|b| b.floors.iter().any(|f| !f.railings.is_empty())), "the railings read back onto their floors");
+    assert!(read.buildings.iter().all(|b| b.unbaked(&content).is_empty()), "{:?}", read.buildings.iter().map(|b| b.unbaked(&content)).collect::<Vec<_>>());
+    assert!(!content.validate().iter().any(|p| p.starts_with("maps/railed_house")), "{:?}", content.validate());
     for (id, was) in &before {
         assert!(first.contains(&format!("maps/{id}.json: unchanged")), "{first}");
         assert_eq!(&text(id), was, "{id} untouched");

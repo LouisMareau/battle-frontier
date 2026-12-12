@@ -114,6 +114,7 @@ impl MapEditor {
         for (style, (said, cells)) in &self.strokes.marks {
             warn(ui, &format!("The {style} pieces weren't laid ({} cell{} marked): {said}", cells.len(), if cells.len() == 1 { "" } else { "s" }));
         }
+        self.detail_reroll_button(ui);
     }
 
     fn stroke_draw_panel(&mut self, ui: &mut egui::Ui) {

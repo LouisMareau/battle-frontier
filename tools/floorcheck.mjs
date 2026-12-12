@@ -16,8 +16,8 @@
 // the bundle: a cell needs a rim on every side facing out) lays nothing, overwrites nothing,
 // and the editor says so in its status line and marks the cells (the `buildunsolved` and
 // `floorunsolved` hooks); an undo clears the marks. The house's second floor, opened over a
-// cell with a wooden railing, downloads with its railing's pieces laid (a `railings` list, the
-// map in format 3), and the game draws it, and the same map saved before anything was laid,
+// cell with a wooden railing, downloads with its railing's pieces laid (the detail layer's
+// records in `modules`, a `wfc.detail` header, the map in format 4), and the game draws it, and the same map saved before anything was laid,
 // without laying a floor or putting a railing together (the `solves` hook stays 0:0).
 // Screenshots to screenshots/floor-*.png. Exits 1 when something fails.
 //     node tools/floorcheck.mjs
@@ -45,7 +45,7 @@ const check = (what, ok, detail = '') => {
 const W = 20;
 const H = 16;
 let map = { id: 'floor_test', name: 'Floor test', width: W, height: H, legend: { g: 'grass' }, terrain: Array(H).fill('g'.repeat(W)) };
-// once downloaded: the same map saved before the editor kept what it lays (no `railings`, no
+// once downloaded: the same map saved before the editor kept what it lays (no detail records, no
 // floor tiles but those put by hand), for the game to draw as it is
 let raw = null;
 // the set's tiles as the bundle has them: each one's edges (north, east, south, west) and turns
@@ -367,9 +367,10 @@ try {
   check('downloaded: each cell its tile, its turn, whether mirrored, whether put by hand', same(saved(record.buildings?.[0]?.floors?.[0]?.tiles), sym),
     JSON.stringify(record.buildings?.[0]?.floors?.[0]?.tiles ?? null).slice(0, 300));
   check('  and the ground out of doors', same(saved(record.floors), after6b), JSON.stringify(record.floors ?? null).slice(0, 300));
-  const pieces = record.buildings?.[0]?.floors?.[1]?.railings ?? [];
-  check('  the hole\'s railing laid: its pieces kept, the map in format 3', record.format === 3 && pieces.length > 0 && pieces.every((r) => r.prop.startsWith('wood_railing') && r.at.length === 2),
-    `format ${record.format}, ${pieces.length} pieces: ${pieces.map((r) => `${r.prop} ${r.at} ${r.turn}`).join('; ')}`);
+  const pieces = (record.modules ?? []).filter((p) => p.layer === 'detail');
+  const onFloors = (record.buildings ?? []).some((b) => b.floors.some((f) => (f.railings ?? []).length));
+  check('  the hole\'s railing laid: its pieces kept as detail records, the map in format 4', record.format === 4 && record.wfc?.detail?.v >= 1 && !onFloors && pieces.length > 0 && pieces.every((p) => p.module.startsWith('wood_railing') && p.at.length === 2),
+    `format ${record.format}, wfc ${JSON.stringify(record.wfc ?? null)}, ${pieces.length} pieces: ${pieces.map((p) => `${p.module} ${p.at} ${p.turn ?? 0}`).join('; ')}`);
   await shot('6-saved');
 
   // 7. the game draws it as kept, laying nothing; and the map as saved before anything was
@@ -378,6 +379,10 @@ try {
   raw = JSON.parse(JSON.stringify(record));
   raw.id = 'floor_raw';
   delete raw.format;
+  raw.modules = (raw.modules ?? []).filter((p) => p.layer !== 'detail');
+  if (!raw.modules.length) delete raw.modules;
+  if (raw.wfc) delete raw.wfc.detail;
+  if (raw.wfc && !Object.keys(raw.wfc).length) delete raw.wfc;
   for (const b of raw.buildings) {
     for (const f of b.floors) {
       delete f.railings;

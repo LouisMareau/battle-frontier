@@ -147,6 +147,63 @@ pub struct RailingPut {
     pub turn: u16,
 }
 
+/// The slab floor `f` of a building stands on: its level, `FLOOR_LEVELS` a floor (within what a
+/// level holds).
+pub fn floor_slab(b: &Building, f: usize) -> crate::model::Level {
+    (b.level as i32 + f as i32 * crate::model::FLOOR_LEVELS as i32).clamp(i8::MIN as i32 + 1, i8::MAX as i32) as crate::model::Level
+}
+
+/// The buildings' railing pieces as a map file keeps them (format 4): records of the detail
+/// layer in `modules`, `at` in half cells from the map's north-west corner (`2 * b.at + at`),
+/// `slab` the floor's (`floor_slab`), `module` the piece's prop, `turn` its turn in quarter
+/// turns (a span's frame along x or z, plus 2 turned round; a post's along its first span).
+/// The floors' own lists are emptied; `modules` stays in order (`ModulePut::key`).
+pub fn railings_to_modules(buildings: &mut [Building], modules: &mut Vec<crate::model::ModulePut>) {
+    for b in buildings.iter_mut() {
+        let (at, slabs): ([i32; 2], Vec<_>) = (b.at, (0..b.floors.len()).map(|f| floor_slab(b, f)).collect());
+        for (floor, slab) in b.floors.iter_mut().zip(slabs) {
+            for r in floor.railings.drain(..) {
+                modules.push(crate::model::ModulePut {
+                    layer: crate::module::ModuleLayer::Detail,
+                    at: [2 * at[0] + r.at[0], 2 * at[1] + r.at[1]],
+                    slab,
+                    module: r.prop,
+                    turn: ((r.turn / 90) % 4) as u8,
+                    flip: false,
+                    by_hand: false,
+                });
+            }
+        }
+    }
+    modules.sort_by(|a, b| a.place().cmp(&b.place()));
+}
+
+/// The other way (`railings_to_modules`): each detail record standing on an upper floor of a
+/// building (the floor's slab, a cell it touches the building's) taken out of `modules` and
+/// kept as that floor's railing piece, from the building's `at`, its turn in degrees. Ground
+/// floors have no railings, so a record on one stays in `modules`, as every other does.
+pub fn railings_from_modules(buildings: &mut [Building], modules: &mut Vec<crate::model::ModulePut>) {
+    let floor_of = |buildings: &[Building], p: &crate::model::ModulePut| {
+        buildings.iter().enumerate().find_map(|(i, b)| {
+            let f = (1..b.floors.len()).find(|&f| floor_slab(b, f) == p.slab)?;
+            let (x, z) = (p.at[0] - 2 * b.at[0], p.at[1] - 2 * b.at[1]);
+            let touches = [(x - 1).div_euclid(2), x.div_euclid(2)].iter().any(|&cx| [(z - 1).div_euclid(2), z.div_euclid(2)].iter().any(|&cz| b.has(cx, cz)));
+            touches.then_some((i, f, [x, z]))
+        })
+    };
+    let mut kept = vec![];
+    for p in modules.drain(..) {
+        match (p.layer == crate::module::ModuleLayer::Detail).then(|| floor_of(buildings, &p)).flatten() {
+            Some((i, f, at)) => buildings[i].floors[f].railings.push(RailingPut { prop: p.module, at, turn: p.turn as u16 % 4 * 90 }),
+            None => kept.push(p),
+        }
+    }
+    *modules = kept;
+    for floor in buildings.iter_mut().flat_map(|b| b.floors.iter_mut()) {
+        floor.railings.sort();
+    }
+}
+
 /// Another style than the building's for one wall segment of a floor: the wall on `side` of
 /// `cell`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

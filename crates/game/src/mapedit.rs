@@ -18,6 +18,7 @@ mod build;
 mod builds;
 mod claude;
 mod blocks;
+mod detail;
 mod dig;
 mod dock;
 mod events;
@@ -1198,7 +1199,8 @@ impl MapEditor {
         if unbaked == 0 {
             return false;
         }
-        let baked = world::bake::bake_buildings(&mut self.map.buildings, &self.content);
+        let salt = world::bake::detail_salt(self.map.detail_seed());
+        let baked = world::bake::bake_buildings_with(&mut self.map.buildings, &self.content, salt);
         // what couldn't be laid stays as it was, said here (and by the content check)
         let n = baked.failed.len();
         let unlaid = (n > 0).then(|| format!("{n} floor{} couldn't be laid: {}", if n == 1 { "" } else { "s" }, baked.failed.iter().map(|e| e.why.as_str()).collect::<Vec<_>>().join("; ")));

@@ -367,13 +367,14 @@ impl MapEditor {
     /// laying changed it.
     pub(super) fn bake_draft(&mut self) -> bool {
         let content = self.content.clone();
+        let salt = world::bake::detail_salt(self.map.detail_seed());
         let Some(d) = &mut self.draft else { return false };
         if d.baked.as_ref() == Some(&d.b) {
             return false;
         }
         let bare = |b: &Building, &(f, (x, z)): &(usize, (i32, i32))| b.floors.get(f).is_some_and(|fl| fl.laid(x, z).is_none());
         let was_bare: Vec<(usize, (i32, i32))> = d.unsolved.iter().filter(|m| bare(&d.b, m)).copied().collect();
-        let baked = world::bake::bake_building(&mut d.b, &content);
+        let baked = world::bake::bake_building_with(&mut d.b, &content, salt);
         d.baked = Some(d.b.clone());
         // marks the laying laid go; what it couldn't lay is marked, and said
         d.unsolved.retain(|m| !(was_bare.contains(m) && !bare(&d.b, m)));
@@ -1466,7 +1467,7 @@ mod tests {
         assert!(ed.lay_cell(0, 0, 0, false).is_ok());
         ed.bake_draft();
         assert_eq!(ed.draft.as_ref().unwrap().b.floors[0].tiles.len(), 12);
-        // confirmed: on the map as laid, saved as format 3 with its railings
+        // confirmed: on the map as laid, saved as format 4 with its railings as detail records
         ed.confirm_building();
         assert!(ed.draft.is_none(), "{}", ed.status);
         let b = &ed.map.buildings[0];
@@ -1474,9 +1475,12 @@ mod tests {
         assert!(!b.floors[1].railings.is_empty());
         assert!(b.unbaked(&ed.content).is_empty());
         let (record, _) = ed.map.records();
-        assert_eq!(record.format, content::RAIL_FORMAT);
+        assert_eq!(record.format, content::WFC_FORMAT);
         let text = content::to_text(&record);
-        assert!(text.contains("\"format\": 3,") && text.contains("\"railings\": ["), "{text}");
+        assert!(text.contains("\"format\": 4,") && text.contains("\"layer\": \"detail\"") && !text.contains("\"railings\": ["), "{text}");
+        assert_eq!(record.wfc.get("detail"), Some(&content::Wfc { seed: 0, v: content::WFC_VERSION }));
+        // read back: the railings on their floor as they were
+        assert_eq!(world::WorldMap::from_record(&record).buildings[0].floors[1].railings, b.floors[1].railings);
         // (that drawing it lays nothing is the world crate's to show: `building_meshes`)
     }
 

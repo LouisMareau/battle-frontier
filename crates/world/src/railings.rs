@@ -1,22 +1,27 @@
 //! Railings put together from a style's pieces (props of category "railing": see
 //! `content::RailingPiece`): a span along each edge given railing, and a post on each point
-//! where spans meet or end. The pieces are picked by the shared solver (`crate::wfc`): each
-//! span and each point a post may stand on is a node, joined both ways (a span to the post at
-//! its first end, at its second end, and back); a span's variants are its style's spans
-//! (either way round, when their ends differ), a point's the posts that stand on its kind of
-//! point (`junction`), weighted in integers (`floors::int_weight`). The word a span's end
-//! says must be one the post there takes; the solver decides from a seed: the same railing
-//! every time. When no railing fits, or the solver gives up, nothing is put together: the
-//! `Unrailed` says where.
+//! where spans meet or end. They are the first pass of the auto-detail layer
+//! (`detail_rules`): each span is an edge slot tagged `hole_edge`, each point a vertex slot
+//! tagged with its kind (`junction`), the style's props detail pieces (`modules`: a span's
+//! ends its sockets, a post's `takes` its join, its `at` what it needs), weighted in integers
+//! (`floors::int_weight`). A span is joined to the post at its first end, at its second end,
+//! and back; its variants are its style's spans (either way round, when their ends differ), a
+//! point's the posts that stand on its kind of point; a point no post stands on binds
+//! nothing. The word a span's end says must be one the post there takes; the solver decides
+//! from a seed: the same railing every time, the same as before the port (the railings golden,
+//! `tests/railings_golden.rs`). When no railing fits, or the solver gives up, nothing is put
+//! together: the `Unrailed` says where.
 
 use std::collections::BTreeMap;
 use std::fmt;
 
-use content::{Content, RailingPiece};
+use content::{Content, Faces, Module, ModuleLayer, RailingPiece};
 use glam::Vec3;
 
+use crate::auto_detail::{ends, Slot, SlotKind};
+use crate::detail_rules::{group, Rules};
 use crate::floors::{int_weight, Why};
-use crate::wfc::{self, Budgets, Compat, Graph, Problem};
+use crate::wfc::Budgets;
 
 /// What one style's railing may spend: the solver's measured default.
 pub const BUDGETS: Budgets = Budgets::DEFAULT;
@@ -171,9 +176,39 @@ pub fn style_seed(seed: u64, k: usize) -> u64 {
     seed.wrapping_add(k as u64 * 7919)
 }
 
-/// One style's railing on its edges: `None` when the style has no span piece (drawn plainly).
-pub fn one_style(style: &str, edges: &[&Edge], content: &Content, at_wall: &dyn Fn((i32, i32)) -> bool, inset: f32, seed: u64) -> Result<Option<Vec<Put>>, Unrailed> {
+/// A style's pieces as detail modules (`detail_rules`), one per prop, its id the prop's: a
+/// span an edge piece needing `hole_edge`, its `ends` its start and end sockets; a post a
+/// vertex piece needing any one of its `at` (`end|line|...`), its `takes` its join. A post
+/// standing on no point is left out. Their weights are the props' (`int_weight`), set on the
+/// kit by `one_style`.
+pub fn modules(content: &Content, style: &str) -> Vec<Module> {
     let (spans_of, posts) = pieces(content, style);
+    let word = |w: Option<&String>| w.cloned().unwrap_or_else(|| "rail".to_string());
+    let faces = |pairs: Vec<(&str, String)>| Faces(pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect());
+    let piece = |id: &str, slot: &str, needs: Vec<String>, sockets: Faces| Module {
+        id: id.to_string(),
+        layer: ModuleLayer::Detail,
+        slot: slot.into(),
+        mesh: id.to_string(),
+        style: style.to_string(),
+        needs,
+        sockets,
+        ..Default::default()
+    };
+    let mut out: Vec<Module> = spans_of.iter().map(|(id, r)| piece(id, "edge", vec!["hole_edge".into()], faces(vec![("start", word(r.ends.first())), ("end", word(r.ends.get(1)))]))).collect();
+    for (id, r) in posts.iter().filter(|(_, r)| !r.at.is_empty()) {
+        let join = if r.takes.is_empty() { "none".to_string() } else { r.takes.join("|") };
+        out.push(piece(id, "vertex", vec![r.at.join("|")], faces(vec![("join", join)])));
+    }
+    out
+}
+
+/// One style's railing on its edges: `None` when the style has no span piece (drawn plainly).
+/// Put together on the auto-detail layer: each span an edge slot tagged `hole_edge`, each of its
+/// points a vertex slot tagged with its kind (`junction`), the style's pieces as `modules`, every
+/// slot needing a piece (`detail_rules::group`); a point no post stands on binds nothing.
+pub fn one_style(style: &str, edges: &[&Edge], content: &Content, at_wall: &dyn Fn((i32, i32)) -> bool, inset: f32, seed: u64) -> Result<Option<Vec<Put>>, Unrailed> {
+    let (spans_of, _) = pieces(content, style);
     if spans_of.is_empty() {
         return Ok(None);
     }
@@ -182,93 +217,50 @@ pub fn one_style(style: &str, edges: &[&Edge], content: &Content, at_wall: &dyn 
         return Ok(Some(vec![]));
     }
     crate::solves::RAILINGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    // the variants: each span unturned, and turned round when its ends differ; then the posts
-    let mut choices: Vec<(usize, bool)> = vec![];
-    for (k, (_, r)) in spans_of.iter().enumerate() {
-        choices.push((k, false));
-        if r.ends.first() != r.ends.get(1) {
-            choices.push((k, true));
-        }
-    }
-    let n_spans = choices.len() as u32;
-    let m = n_spans + posts.len() as u32;
-    let mut weights: Vec<u32> = choices.iter().map(|&(k, _)| int_weight(spans_of[k].1.weight, 1)).collect();
-    weights.extend(posts.iter().map(|(_, r)| int_weight(r.weight, 1)));
-    // the word a span says at one of its ends: its -x end's when unturned at its first point
-    let end_word = |v: u32, first: bool| -> &str {
-        let (k, flipped) = choices[v as usize];
-        spans_of[k].1.ends.get(if first != flipped { 0 } else { 1 }).map(String::as_str).unwrap_or("rail")
-    };
-    // the nodes: the spans, then the points some post stands on
+    let mut rules = Rules::new(&modules(content, style));
+    let weight_of = |id: &str| content.props.get(id).and_then(|p| p.railing.as_ref()).map_or(1, |r| int_weight(r.weight, 1));
+    rules.reweigh(&weight_of);
     let points = points(&edges);
-    let mut nodes: Vec<RailAt> = edges.iter().map(|&(a, b)| RailAt::Span(a, b)).collect();
-    let mut stands: Vec<(u32, Vec<u32>)> = vec![];
-    let mut ties: Vec<(u32, u32, bool)> = vec![];
-    for (&p, (here, steps)) in &points {
-        let kind = junction(steps, at_wall(p));
-        let fit: Vec<u32> = posts.iter().enumerate().filter(|(_, (_, r))| r.at.iter().any(|a| a == kind)).map(|(k, _)| n_spans + k as u32).collect();
-        // no post stands on such a point: none there, nothing to agree with
-        if fit.is_empty() {
-            continue;
+    let slot = |kind: SlotKind, at: [i32; 2], tag: &str| Slot { kind, at, slab: 0, dir: 0, source: String::new(), style: style.to_string(), tags: vec![tag.to_string()] };
+    let mut slots: Vec<Slot> = edges.iter().map(|&(a, b)| slot(SlotKind::Edge, [a.0 + b.0, a.1 + b.1], "hole_edge")).collect();
+    slots.extend(points.iter().map(|(&p, (_, steps))| slot(SlotKind::Vertex, [2 * p.0, 2 * p.1], junction(steps, at_wall(p)))));
+    let unrailed = |why: Why, at: Option<RailAt>| Unrailed { style: style.to_string(), why, at };
+    let group = group(&rules, &slots, &|_| true).map_err(|e| unrailed(Why::Build(e), None))?;
+    let rail_at = |n: u32| {
+        let s = &group.slots[n as usize];
+        match s.kind {
+            SlotKind::Edge => RailAt::Span(ends(s.at).0, ends(s.at).1),
+            _ => RailAt::Point((s.at[0] / 2, s.at[1] / 2)),
         }
-        let node = nodes.len() as u32;
-        nodes.push(RailAt::Point(p));
-        stands.push((node, fit));
-        ties.extend(here.iter().map(|&(i, first)| (i as u32, node, first)));
-    }
-    let mut graph = Graph::builder(nodes.len() as u32, 4);
-    // 0: a span to the post at its first end, 1: at its second; 2 and 3 back
-    for &(span, post, first) in &ties {
-        let d = if first { 0 } else { 1 };
-        graph.edge(span, post, d).edge(post, span, d + 2);
-    }
-    let mut compat = Compat::builder(m, 4);
-    for s in 0..n_spans {
-        for p in n_spans..m {
-            for (d, first) in [(0u8, true), (1, false)] {
-                if posts[(p - n_spans) as usize].1.takes.iter().any(|t| t == end_word(s, first)) {
-                    compat.allow(d, s, p).allow(d + 2, p, s);
-                }
-            }
-        }
-    }
-    let span_variants: Vec<u32> = (0..n_spans).collect();
-    let solved = (|| {
-        let mut problem = Problem::new(graph.build()?, compat.build()?, weights)?;
-        for i in 0..edges.len() as u32 {
-            problem.pin(i, &span_variants)?;
-        }
-        for (node, fit) in &stands {
-            problem.pin(*node, fit)?;
-        }
-        wfc::solve(problem, seed, BUDGETS)
-    })();
-    let unrailed = |why: Why, at: Option<u32>| Unrailed { style: style.to_string(), why, at: at.map(|n| nodes[n as usize]) };
-    let variants = match solved {
+    };
+    let variants = match group.solve(seed, BUDGETS) {
         Err(e) => return Err(unrailed(Why::Build(e), None)),
         Ok(Err(c)) => {
-            let at = c.node;
+            let at = c.node.map(rail_at);
             return Err(unrailed(Why::Conflict(Box::new(c)), at));
         }
-        Ok(Ok(s)) => s.variants,
+        Ok(Ok(v)) => v,
     };
     let mut out = vec![];
-    for (i, &(a, b)) in edges.iter().enumerate() {
-        let (k, flipped) = choices[variants[i] as usize];
-        let at = Vec3::new((a.0 + b.0) as f32 / 2.0, 0.0, (a.1 + b.1) as f32 / 2.0);
-        let turn = turn_of(((b.0 - a.0).signum(), (b.1 - a.1).signum())) + if flipped { 180.0 } else { 0.0 };
-        out.push(Put { prop: spans_of[k].0.to_string(), at, turn });
-    }
-    for (node, _) in &stands {
-        let RailAt::Point(p) = nodes[*node as usize] else { continue };
-        let steps = &points[&p].1;
-        let k = (variants[*node as usize] - n_spans) as usize;
-        let away = steps[0];
-        let mut at = Vec3::new(p.0 as f32, 0.0, p.1 as f32);
-        if junction(steps, at_wall(p)) == "wall" {
-            at += Vec3::new(away.0 as f32, 0.0, away.1 as f32) * inset;
+    for (s, prop, turn) in group.pieces(&rules, &variants) {
+        let (prop, half) = (prop.to_string(), if turn == 2 { 180.0 } else { 0.0 });
+        if s.kind == SlotKind::Edge {
+            let (a, b) = ends(s.at);
+            let at = Vec3::new((a.0 + b.0) as f32 / 2.0, 0.0, (a.1 + b.1) as f32 / 2.0);
+            out.push(Put { prop, at, turn: turn_of(((b.0 - a.0).signum(), (b.1 - a.1).signum())) + half });
         }
-        out.push(Put { prop: posts[k].0.to_string(), at, turn: turn_of(away) });
+    }
+    for (s, prop, _) in group.pieces(&rules, &variants) {
+        if s.kind == SlotKind::Vertex {
+            let p = (s.at[0] / 2, s.at[1] / 2);
+            let steps = &points[&p].1;
+            let away = steps[0];
+            let mut at = Vec3::new(p.0 as f32, 0.0, p.1 as f32);
+            if junction(steps, at_wall(p)) == "wall" {
+                at += Vec3::new(away.0 as f32, 0.0, away.1 as f32) * inset;
+            }
+            out.push(Put { prop: prop.to_string(), at, turn: turn_of(away) });
+        }
     }
     Ok(Some(out))
 }
