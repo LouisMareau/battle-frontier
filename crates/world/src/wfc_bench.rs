@@ -60,10 +60,21 @@ pub fn kit(variants: u32, density: u64, seed: u64) -> (Compat, Vec<u32>) {
     (c.build().expect("a kit fits"), weights)
 }
 
-/// The grid problem of a spec.
+/// The most cells a grid spec may ask for, and the most variants (the solver's own cap).
+pub const MAX_CELLS: u64 = 1 << 24;
+pub const MAX_VARIANTS: u64 = 4096;
+
+/// The grid problem of a spec; sizes out of range are an error, never a panic.
 pub fn grid_problem(spec: &Value) -> Result<Problem, String> {
-    let n = |k: &str| spec[k].as_u64().ok_or_else(|| format!("{k}: not a whole number"));
-    let (w, d, h, m) = (n("w")? as u32, n("d")? as u32, n("h")? as u32, n("variants")? as u32);
+    let n = |k: &str, max: u64| match spec[k].as_u64() {
+        Some(v) if (1..=max).contains(&v) => Ok(v as u32),
+        Some(v) => Err(format!("{k}: {v} is not between 1 and {max}")),
+        None => Err(format!("{k}: not a whole number")),
+    };
+    let (w, d, h, m) = (n("w", MAX_CELLS)?, n("d", MAX_CELLS)?, n("h", MAX_CELLS)?, n("variants", MAX_VARIANTS)?);
+    if (w as u64).checked_mul(d as u64).and_then(|c| c.checked_mul(h as u64)).is_none_or(|c| c > MAX_CELLS) {
+        return Err(format!("{w} x {d} x {h}: more than {MAX_CELLS} cells"));
+    }
     let graph = grid(w, d, h);
     let (compat, weights) = kit(m, spec["density"].as_u64().unwrap_or(50), spec["table_seed"].as_u64().unwrap_or(1));
     let mut p = Problem::new(graph.clone(), compat, weights).map_err(|e| format!("{e:?}"))?;

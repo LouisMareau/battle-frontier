@@ -1,3 +1,5 @@
+# Cargo's build output
+/target/
 /build/
 /screenshots/
 *.log

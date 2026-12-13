@@ -178,8 +178,12 @@ try {
   writeFileSync(join(checkRoot, 'content', 'data', 'maps', 'block_test.json'), built.text);
   const run = spawnSync('cargo', ['run', '-q', '-p', 'engine-content', '--bin', 'content', '--', 'check'], { cwd: root, env: { ...process.env, GAME_ROOT: checkRoot }, encoding: 'utf8' });
   const told = `${run.stdout ?? ''}${run.stderr ?? ''}`;
-  const problems = told.split('\n').filter((l) => l.startsWith('problem') && l.includes('block_test'));
-  check('  the saved map passes the content check', problems.length === 0 && run.status !== null, problems.join('; ') || `exit ${run.status}`);
+  // the content's own problems the check knows of today (not the saved map's): any other line,
+  // or an exit that doesn't match the lines, fails
+  const known = ['problem: maps/route_1: building "building_1": floor 2: its holes\' railings aren\'t put together yet: open it in the editor (or `bake-maps`)'];
+  const problems = told.split('\n').map((l) => l.trim()).filter((l) => l.startsWith('problem'));
+  const unknown = problems.filter((l) => !known.includes(l));
+  check('  the saved map passes the content check', unknown.length === 0 && run.status === (problems.length ? 1 : 0), unknown.join('; ') || `exit ${run.status}, ${problems.length} known problems`);
   rmSync(checkRoot, { recursive: true, force: true });
 
   // 3. a block taken out: only the pieces in its window change in the saved file

@@ -22,3 +22,22 @@ fn benchmark() {
         );
     }
 }
+
+/// The app's `wfcbench:` command never panics on a malformed spec: its answer says what's wrong.
+#[test]
+fn a_malformed_spec_is_an_error_not_a_panic() {
+    let now = || 0.0;
+    for (spec, says) in [
+        ("{", "?|error: "),
+        (r#"{"name":"g","w":4,"d":4,"h":1}"#, "g|error: variants: not a whole number"),
+        (r#"{"name":"g","w":0,"d":1,"h":1,"variants":2}"#, "g|error: w: 0 is not between 1"),
+        (r#"{"name":"g","w":1,"d":1,"h":1,"variants":0}"#, "g|error: variants: 0 is not between 1"),
+        (r#"{"name":"g","w":2,"d":2,"h":1,"variants":5000}"#, "g|error: variants: 5000 is not between 1"),
+        (r#"{"name":"g","w":4294967296,"d":1,"h":1,"variants":2}"#, "g|error: w: 4294967296 is not between 1"),
+        (r#"{"name":"g","w":16777216,"d":16777216,"h":16777216,"variants":2}"#, "g|error: 16777216 x 16777216 x 16777216: more than"),
+        (r#"{"name":"g","w":1,"d":1,"h":1,"variants":2,"connected":true,"seeds":1}"#, "g|{"),
+    ] {
+        let got = world::wfc_bench::answer(spec, &now);
+        assert!(got.starts_with(says), "{spec}: {got}");
+    }
+}

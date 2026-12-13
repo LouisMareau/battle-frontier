@@ -331,8 +331,8 @@ that crashes, one not logged in, one gone silent, one cancelled, one that stops 
 lines for the user's check, one that goes on from them with the user's note, one made again
 with the user's comments, one split into a request per drawing, grass with its variants, and
 the variants of a model made; and a set of floor tiles,
-laid by the engine's rules (`floor_wfc.py`: every two cells side by side agreeing, rims all
-round, the same seed the same floor), its run the floor recipe; and a request made in
+laid as a preview, checked by the engine's rules (`floor_wfc.py`: every two cells side by side
+agreeing, rims all round, the same seed the same preview), its run the floor recipe; and a request made in
 stages, each stage's run (below).
 
 ### Made in stages
@@ -1196,9 +1196,11 @@ no lines (a floor is seen from above, laid out):
   triangles a tile smooth, 100 low-poly, 1500 accurate; the request's shapes are its most
   detailed tile's). Then `kit.floor_tile(job, "Name", [objects], [north, east, south, west],
   weight=, turns=)` for each.
-- **Laid out:** `files = kit.layout(job)` lays the set on 8 x 6 cells by the game's rules
-  (`floor_wfc.py`: the engine's, in plain Python) and renders it from above (`layout.png`)
-  and slanting (`layout_side.png`), printing each edge that doesn't fit (none should);
+- **Laid out:** `files = kit.layout(job)` lays the set on 8 x 6 cells and renders it
+  from above (`layout.png`) and slanting (`layout_side.png`), printing each edge that doesn't
+  fit (none should). `floor_wfc.py` checks the engine's rules in plain Python (every two cells
+  side by side agree on their shared edge); the layout is only a preview, since the game lays
+  the real floor with its own solver, so its seeds and tiles will differ;
   `kit.compare(job, files)` sets them beside the pictures. Rendered (`run_request.py ID`)
   and changed until it reads as the picture's floor.
 - **Into the project:** `kit.finish_floor_set(job, files, reply=...)`, then `--finish`: each
@@ -1278,7 +1280,7 @@ degrees about X, Y and Z. Each shape takes a colour `region` (a name).
 | `drop([objects])` | out of the scene, their meshes with them (a variant once it's added) |
 | A set of floor tiles | |
 | `floor_tile(job, name, objects, [north, east, south, west], weight=1.0, turns=False)` | one tile of a `floor` request's set: its meshes, modelled a cell wide on the origin, and its edges' words; kept on the job (`job.tiles`) |
-| `layout(job, cells=(8, 6))` | the set laid by the game's rules (`floor_wfc.py`), rendered from above and slanting (`layout.png`, `layout_side.png`), each edge that doesn't fit printed; returns the files |
+| `layout(job, cells=(8, 6))` | the set laid as a preview, its edges checked by the engine's rules (`floor_wfc.py`), rendered from above and slanting (`layout.png`, `layout_side.png`), each edge that doesn't fit printed; returns the files |
 | `finish_floor_set(job, files, reply=)` | with `-- --finish`: each tile a `floor` prop of the set, where it was modelled; a tile an earlier run made and this one didn't taken away; the request done |
 
 The steps set the editor's bar by themselves: reading the pictures (5%), building (15%),

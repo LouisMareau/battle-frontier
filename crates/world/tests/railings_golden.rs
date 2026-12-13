@@ -2,8 +2,9 @@
 //! of the fixture house (`tests/fixtures/maps/railed_house.json`), put together afresh on each
 //! floor of each building, pinned in `tests/fixtures/railings_golden.json`: each piece's prop,
 //! foot and turn, from the floor's own seed (`bake::railing_seed`) and from a few fixed ones.
-//! Whatever puts railings together (today `railings::one_style`; the auto-detail layer once
-//! railings are ported to it) must give exactly these: only `solve` below names it.
+//! Railings are the auto-detail layer's first pass: each span an edge slot, put together on
+//! that layer by `railings::one_style`. Any change to the layer or to that entry must give
+//! exactly these: only `solve` below names it.
 //! `RAILINGS_GOLDEN_WRITE=1` writes the fixture from what's put together now (to pin it once,
 //! never to make a change pass).
 

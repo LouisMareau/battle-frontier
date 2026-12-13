@@ -3,7 +3,9 @@
 //! lays the same cases in the built site and compares them with the same lines, so a target
 //! that lays otherwise fails one check or the other. `WFC_GOLDEN` reads another fixture (a
 //! planted one, to see both fail). `WFC_GOLDEN_WRITE=1` fills in the `expected` lines of the
-//! cases that have none (a new case), and writes the fixture back.
+//! cases that have none (a new case), and writes the fixture back; `WFC_GOLDEN_WRITE=<case>`
+//! (names, comma-separated) lays those cases again and rewrites their `expected` lines, after a
+//! change meant to lay them otherwise. A name that is no case fails the test.
 
 use std::path::PathBuf;
 
@@ -24,12 +26,15 @@ fn content() -> Content {
 fn the_golden_cases_lay_as_pinned() {
     let (path, mut golden) = fixture();
     let content = content();
-    let write = std::env::var_os("WFC_GOLDEN_WRITE").is_some();
+    // `1`: fill the empty cases; anything else: the cases named, rewritten
+    let write = std::env::var("WFC_GOLDEN_WRITE").ok();
+    let fill = write.as_deref() == Some("1");
+    let named: Vec<&str> = write.as_deref().filter(|w| *w != "1").map(|w| w.split(',').map(str::trim).filter(|n| !n.is_empty()).collect()).unwrap_or_default();
     let mut wrong = vec![];
     for c in golden["cases"].as_array_mut().expect("cases") {
         let name = c["name"].as_str().unwrap().to_string();
         let got = world::golden::lay_with(&c["case"], Some(&content)).unwrap_or_else(|e| panic!("{name}: {e}"));
-        if write && c["expected"].as_array().is_none_or(Vec::is_empty) {
+        if (fill && c["expected"].as_array().is_none_or(Vec::is_empty)) || named.contains(&name.as_str()) {
             c["expected"] = got.iter().map(|l| Value::from(l.as_str())).collect();
         }
         let want: Vec<String> = c["expected"].as_array().unwrap().iter().map(|l| l.as_str().unwrap().to_string()).collect();
@@ -41,7 +46,10 @@ fn the_golden_cases_lay_as_pinned() {
         let text = serde_json::to_string(&c["case"]).unwrap();
         assert_eq!(world::golden::answer_with(&text, Some(&content)), format!("{name}|{}", got.join(";")));
     }
-    if write {
+    if write.is_some() {
+        let names: Vec<&str> = golden["cases"].as_array().unwrap().iter().filter_map(|c| c["name"].as_str()).collect();
+        let unknown: Vec<&&str> = named.iter().filter(|n| !names.contains(n)).collect();
+        assert!(unknown.is_empty(), "WFC_GOLDEN_WRITE: no case named {unknown:?} in {}", path.display());
         let text = serde_json::to_string_pretty(&golden).unwrap().replace('\n', "\r\n") + "\r\n";
         std::fs::write(&path, text).unwrap();
     }

@@ -624,16 +624,17 @@ mod tests {
         // the whole floor still fits, the same edit and seed the same tiles
         let mut dice = wfc::Dice::new(11);
         let mut grown = 0;
+        let (first, widest) = (GROWTH.r as i32, GROWTH.r_max as i32);
         for k in 0..300 {
             let at = ((dice.below(14) as i32) - 1, (dice.below(12) as i32) - 1);
             let laid: HashMap<(i32, i32), Laid> = floor.clone().into_iter().collect();
             let out = relay_window(&c, "flags", &cells, &laid, &[at], &HashMap::new(), k).unwrap();
             assert_eq!(out, relay_window(&c, "flags", &cells, &laid, &[at], &HashMap::new(), k).unwrap(), "edit {k}: the same every time");
-            let r = if out.keys().all(|&o| near(o, at, 2)) { 2 } else { 8 };
-            grown += (r > 2) as u32;
+            let r = if out.keys().all(|&o| near(o, at, first)) { first } else { widest };
+            grown += (r > first) as u32;
             assert!(out.contains_key(&at) && out.keys().all(|&o| near(o, at, r)), "edit {k} at {at:?}: {:?}", out.keys().collect::<Vec<_>>());
-            if r == 2 {
-                assert_eq!(out.len(), cells.iter().chain([&at]).filter(|&&o| near(o, at, 2)).collect::<BTreeSet<_>>().len(), "edit {k}: the whole square, clipped to the floor");
+            if r == first {
+                assert_eq!(out.len(), cells.iter().chain([&at]).filter(|&&o| near(o, at, first)).collect::<BTreeSet<_>>().len(), "edit {k}: the whole square, clipped to the floor");
             }
             let before = floor.clone();
             floor.extend(out.clone());
@@ -643,7 +644,7 @@ mod tests {
                 cells.push(at);
             }
         }
-        assert!(grown < 30, "a window of 2 nearly always lays: {grown} grew");
+        assert!(grown < 30, "the first window nearly always lays: {grown} grew");
         // a cell with a tile not of the set, or none: laid with the window
         let mut laid: HashMap<(i32, i32), Laid> = floor.clone().into_iter().collect();
         laid.insert((3, 3), Laid { tile: "gone".into(), turn: 0, flip: false });
