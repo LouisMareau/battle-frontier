@@ -4,6 +4,7 @@
   "category": "character",
   "footprint": [1, 1],
   "height": 1.5,
+  "blocks": true,
   "parts": [
     { "shape": "cylinder", "size": [0.18, 0.5, 0.18], "at": [-0.1, 0.0, 0.0], "color": "#2f3238" },
     { "shape": "cylinder", "size": [0.18, 0.5, 0.18], "at": [0.1, 0.0, 0.0], "color": "#2f3238" },

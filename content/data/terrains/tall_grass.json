@@ -7,7 +7,7 @@
   "pattern": "tall",
   "side": "#7a5d40",
   "walk": "walk",
-  "priority": 2,
+  "rigidity": 0.29,
   "growth": {
     "tiled": true,
     "meadow": {
@@ -15,17 +15,17 @@
         {
           "name": "Meadow grass",
           "shape": "blade",
-          "height": [0.6, 1.0],
-          "width": 0.095,
-          "lean": 0.21,
-          "bend": 0.52,
-          "sway": 0.4
+          "height": [0.02, 1.52],
+          "width": 0.2,
+          "lean": 0.13,
+          "bend": 0.0,
+          "rigidity": 0.07
         }
       ],
-      "density": 128.0,
-      "patchy": 0.65,
-      "clump": 1.15,
-      "clumping": 0.67,
+      "density": 118.0,
+      "patchy": 0.0,
+      "clump": 1.5,
+      "clumping": 0.64,
       "toon": true
     }
   }
