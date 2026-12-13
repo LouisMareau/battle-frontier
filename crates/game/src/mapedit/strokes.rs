@@ -585,7 +585,7 @@ mod tests {
         ed.stroke_command("salt,0,5");
         ed.map.strokes[0].seed_salt = 0;
         let fence = |m: &[ModulePut]| m.iter().filter(|p| p.module.starts_with("fence")).cloned().collect::<Vec<_>>();
-        assert_ne!(fence(&world::stroke_layer::lay(&ed.map, &ed.content).unwrap()), fence(&ed.map.modules));
+        assert_ne!(fence(&world::stroke_layer::lay(&ed.map, &ed.content).unwrap().modules),fence(&ed.map.modules));
         let edits = [
             "draw,path,1,9,21,41,21",
             "change,3,1,9,21,41,21,41,33",

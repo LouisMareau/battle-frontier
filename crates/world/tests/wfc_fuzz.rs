@@ -87,6 +87,9 @@ fn a_threshold_breach_fails_the_harness() {
     let e = check_thresholds(reports, &halved).unwrap_err();
     assert!(e.iter().any(|e| e.starts_with("volume_starter: p99 steps")), "{e:?}");
     assert!(e.iter().any(|e| e.contains("total steps")), "{e:?}");
+    // the curves layer's steps are guarded too, not only the volumes'
+    assert!(e.iter().any(|e| e.starts_with("curves_styles: p99 steps")), "{e:?}");
+    assert!(e.iter().any(|e| e.starts_with("curves_styles: total steps")), "{e:?}");
     let rates: Vec<Limits> = committed().into_iter().map(|l| Limits { max_unsolved_permille: 0, ..l }).collect();
     let e = check_thresholds(reports, &rates).unwrap_err();
     assert!(e.iter().any(|e| e.starts_with("volume_count: unsolved rate")), "{e:?}");
@@ -138,7 +141,7 @@ fn the_checkers_refuse_bad_maps() {
     let mut m = WorldMap::new("t", "Test", 24, 6, "grass");
     m.level.fill(0);
     m.strokes = vec![content::Stroke { style: "fence".into(), points: vec![[1, 1], [21, 1]], ..Default::default() }];
-    m.modules = world::stroke_layer::lay(&m, c).unwrap();
+    m.modules = world::stroke_layer::lay(&m, c).unwrap().modules;
     assert_eq!(check_curves(&m, c), Vec::<String>::new());
     let mut gone = m.clone();
     gone.modules.remove(3);

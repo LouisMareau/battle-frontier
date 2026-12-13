@@ -94,7 +94,8 @@ pub struct SpecReport {
     pub unsolved: u64,
     /// refused before solving (strokes: crossing styles, a junction with no piece)
     pub refused: u64,
-    /// each solve's steps (the last window's), laid or not
+    /// each solve's steps, laid or not (never a refused edit's): the last window's for volumes,
+    /// every window tried for strokes (`stroke_layer::relay`), one a style re-laid
     pub steps: Vec<u64>,
     /// what the checker found wrong, each with its case
     pub invalid: Vec<String>,
@@ -628,6 +629,14 @@ fn random_stroke(dice: &mut Dice, style: &str, w: u64, d: u64) -> Stroke {
     Stroke { style: style.into(), points, seed_salt: dice.below(100) as u32, ..Default::default() }
 }
 
+/// The most steps a stroke re-lay can spend: the budget of each window width it tries
+/// (`stroke_layer::relay` grows by `Growth::default()` and counts every width).
+fn curves_budget() -> u64 {
+    let g = Growth::default();
+    let widths = g.r_max.saturating_sub(g.r).checked_div(g.step).map_or(1, |n| n as u64 + 1);
+    g.budgets.steps.saturating_mul(widths)
+}
+
 fn run_curves(spec: &Spec, content: &Content, dice: &mut Dice, case: &str, out: &mut SpecReport) {
     let styles = ["path", "wall", "fence"];
     let (w, d) = (16 + dice.below(10), 10 + dice.below(6));
@@ -662,6 +671,14 @@ fn run_curves(spec: &Spec, content: &Content, dice: &mut Dice, case: &str, out: 
             edits.entry(s.style.clone()).or_default().extend(chain(&s.points));
         }
         let mut failed = false;
+        // one sample a style re-laid, as `edits` counts them (an edit here changes one stroke,
+        // so one style); a refused one never reached the solver and gives none
+        let spent = |out: &mut SpecReport, style: &str, steps: u64| {
+            out.steps.push(steps);
+            if steps > curves_budget() {
+                out.invalid.push(format!("{case}: {steps} steps laying the {style}, past the budget"));
+            }
+        };
         for (style, cells) in &edits {
             out.edits += 1;
             let was = m.clone();
@@ -670,8 +687,9 @@ fn run_curves(spec: &Spec, content: &Content, dice: &mut Dice, case: &str, out: 
                     out.invalid.push(format!("{case}: a panic laying the {style}"));
                     failed = true;
                 }
-                Ok(Ok(modules)) => {
+                Ok(Ok(stroke_layer::Laid { modules, steps })) => {
                     out.laid += 1;
+                    spent(out, style, steps);
                     let others = |ms: &[ModulePut]| -> Vec<ModulePut> { ms.iter().filter(|p| p.layer != ModuleLayer::Stroke).cloned().collect() };
                     if others(&modules) != others(&was.modules) {
                         out.invalid.push(format!("{case}: laying the {style} moved another layer's records"));
@@ -681,7 +699,10 @@ fn run_curves(spec: &Spec, content: &Content, dice: &mut Dice, case: &str, out: 
                 Ok(Err(r)) => {
                     failed = true;
                     match r {
-                        Report::Unsolved { .. } => out.unsolved += 1,
+                        Report::Unsolved { .. } => {
+                            out.unsolved += 1;
+                            spent(out, style, r.steps());
+                        }
                         _ => out.refused += 1,
                     }
                     let text = r.to_string();

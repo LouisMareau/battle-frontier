@@ -72,7 +72,7 @@ pub fn lay_with(case: &Value, content: Option<&Content>) -> Result<Vec<String>, 
             map.strokes.sort();
             map.wfc.insert(ModuleLayer::Stroke.name().into(), Wfc { seed: seed as u32, v: content::WFC_VERSION });
             Ok(match crate::stroke_layer::lay(&map, &content) {
-                Ok(puts) => puts.iter().filter(|p| p.layer == ModuleLayer::Stroke).map(|p| format!("{},{} {} {} {}", p.at[0], p.at[1], p.module, p.turn, p.flip)).collect(),
+                Ok(laid) => laid.modules.iter().filter(|p| p.layer == ModuleLayer::Stroke).map(|p| format!("{},{} {} {} {}", p.at[0], p.at[1], p.module, p.turn, p.flip)).collect(),
                 Err(r) => vec![format!("refused: {r}")],
             })
         }

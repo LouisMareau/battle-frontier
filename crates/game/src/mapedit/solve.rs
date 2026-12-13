@@ -159,8 +159,8 @@ impl MapEditor {
     /// report's text, if any.
     pub(super) fn relay_style(&mut self, style: &str, cells: &[Cell]) -> Option<String> {
         match stroke_layer::relay(&self.map, &self.content, style, cells) {
-            Ok(modules) => {
-                self.map.modules = modules;
+            Ok(laid) => {
+                self.map.modules = laid.modules;
                 self.strokes.marks.remove(style);
                 self.solve.reports.retain(|r| r.layer != style);
                 None

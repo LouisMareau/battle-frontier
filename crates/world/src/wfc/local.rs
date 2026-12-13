@@ -83,7 +83,10 @@ pub struct Patch {
     pub inside: Vec<Node>,
     pub variants: Vec<Variant>,
     pub seed: u64,
+    /// the solve of this window
     pub stats: Stats,
+    /// the solver's steps over every window tried, the narrower failed ones too
+    pub spent: u64,
 }
 
 impl Patch {
@@ -110,6 +113,8 @@ pub struct Unsolved {
     pub r: u32,
     pub inside: Vec<Node>,
     pub why: Why,
+    /// the solver's steps over every window tried
+    pub spent: u64,
 }
 
 impl Whole {
@@ -212,9 +217,10 @@ pub fn resolve(whole: &Whole, baked: &[Variant], edit: &[Node], seed: LayerSeed,
         return Err(BuildError::Node(x));
     }
     if edit.is_empty() {
-        return Ok(Ok(Patch { r: growth.r, inside: vec![], variants: vec![], seed: 0, stats: Stats::default() }));
+        return Ok(Ok(Patch { r: growth.r, inside: vec![], variants: vec![], seed: 0, stats: Stats::default(), spent: 0 }));
     }
     let mut r = growth.r;
+    let mut spent = 0;
     loop {
         let mut inside = dilate(edit, r);
         inside.extend_from_slice(edit);
@@ -228,14 +234,18 @@ pub fn resolve(whole: &Whole, baked: &[Variant], edit: &[Node], seed: LayerSeed,
             Some(p) => match solve(p, window_seed, growth.budgets)? {
                 Ok(s) => {
                     let variants = inside.iter().map(|&x| s.variants[w.local(x).unwrap() as usize]).collect();
-                    return Ok(Ok(Patch { r, inside, variants, seed: window_seed, stats: s.stats }));
+                    spent += s.stats.steps;
+                    return Ok(Ok(Patch { r, inside, variants, seed: window_seed, stats: s.stats, spent }));
                 }
-                Err(c) => Why::Conflict(c),
+                Err(c) => {
+                    spent += c.stats.steps;
+                    Why::Conflict(c)
+                }
             },
         };
         let whole_window = inside.len() == n as usize;
         if whole_window || r >= growth.r_max || growth.step == 0 {
-            return Ok(Err(Unsolved { r, inside, why }));
+            return Ok(Err(Unsolved { r, inside, why, spent }));
         }
         r = (r + growth.step).min(growth.r_max);
     }
