@@ -324,8 +324,12 @@ impl MapEditor {
 
     /// The checks' solve commands (`solve:`): `off,<layer>` and `on,<layer>` (volumes, curves,
     /// detail), `reroll` (the Blocks tool's Re-roll), `pin,x,z,s` and `unpin,x,z,s` (the volume
-    /// pieces round a block, one undo step).
+    /// pieces round a block, one undo step). None while playing: the game never solves.
     pub fn solve_command(&mut self, arg: &str) {
+        if self.play {
+            self.status = "Solve: not while playing".into();
+            return;
+        }
         let parts: Vec<&str> = arg.split(',').map(str::trim).collect();
         let nums: Vec<i32> = parts.iter().skip(1).filter_map(|n| n.parse().ok()).collect();
         match (parts[0], parts.get(1).and_then(|n| Layer::of(n))) {

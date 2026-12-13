@@ -361,8 +361,13 @@ impl MapEditor {
     /// The checks' stroke edits (`stroke:` commands), each one undo step as the tool's:
     /// `draw,<style>,<width>,x,z,x,z…`, `change,<i>,<width>,x,z,x,z…`, `delete,<i>`,
     /// `salt,<i>,<n>`, `anchors,<i>,<a>|<b>…`, `pick,<x>,<z>` (the stroke through a cell),
-    /// `reroll,<i>` (its Re-roll), `pin,<i>` and `unpin,<i>` (its pieces).
+    /// `reroll,<i>` (its Re-roll), `pin,<i>` and `unpin,<i>` (its pieces). None while playing:
+    /// the game never edits nor solves its map.
     pub fn stroke_command(&mut self, arg: &str) {
+        if self.play {
+            self.status = "Strokes: not while playing".into();
+            return;
+        }
         let mut parts = arg.splitn(3, ',');
         let (verb, a, rest) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""), parts.next().unwrap_or(""));
         let nums = |t: &str| t.split(',').filter_map(|n| n.trim().parse::<i32>().ok()).collect::<Vec<_>>();

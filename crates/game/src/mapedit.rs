@@ -1103,8 +1103,12 @@ impl MapEditor {
     }
 
     /// Points the camera (tests and screenshots): "x,z[,distance[,yaw[,pitch]]]".
-    /// The Requests window open (`--requests`, `<body data-cmd="requests">`).
+    /// The Requests window open (`--requests`, `<body data-cmd="requests">`), not while
+    /// playing: the window is the editor's.
     pub fn open_requests(&mut self) {
+        if self.play {
+            return;
+        }
         self.requests.open = true;
     }
 
@@ -3927,5 +3931,94 @@ mod tests {
         let back = round_trip(&ed);
         assert_eq!(back.level_at(9, 4), Some(2), "the floor the building stands on");
         assert_eq!(back.voids, ed.map.voids);
+    }
+
+    /// The env var a child run of `play_ignores_map_edit_hooks` is started with.
+    const PLAY_HOOKS_ALONE: &str = "BF_PLAY_HOOKS_ALONE";
+
+    /// The committed block house, played or open in the editor, up (a map held as rows is up
+    /// at once; a chunked one would wait for its files).
+    fn block_house(play: bool) -> MapEditor {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let (c, files) = (Arc::new(content::disk::load(&root)), crate::platform::Files::new(root.to_str().unwrap()));
+        let mut ed = if play { MapEditor::new_play(c, "block_house", files, None) } else { MapEditor::new(c, Some("block_house"), files) };
+        for _ in 0..100 {
+            if ed.loading.is_none() {
+                break;
+            }
+            ed.poll_loading();
+        }
+        assert!(ed.playing() == play && ed.loading.is_none() && ed.map.id == "block_house");
+        ed
+    }
+
+    /// The map as saved, to compare.
+    fn saved(ed: &MapEditor) -> String {
+        serde_json::to_string(&ed.map.records()).unwrap()
+    }
+
+    /// While the game is playing, the checks' map-editing hooks (`stroke:`, `solve:`,
+    /// `review:`, `requests`) do nothing: the map stays as it was opened, no solver runs and
+    /// the editor's windows stay shut. The map is checked here; the solve counters are
+    /// process-wide and other tests solve beside this one, so they are checked in a child run
+    /// of this test alone.
+    #[test]
+    fn play_ignores_map_edit_hooks() {
+        let alone = std::env::var_os(PLAY_HOOKS_ALONE).is_some();
+        let child = (!alone).then(|| {
+            let name = format!("{}::play_ignores_map_edit_hooks", module_path!().split_once("::").map_or(module_path!(), |(_, m)| m));
+            let exe = std::env::current_exe().unwrap();
+            std::process::Command::new(exe).args([name.as_str(), "--exact", "--test-threads=1", "--nocapture"]).env(PLAY_HOOKS_ALONE, "1").output().unwrap()
+        });
+        let mut ed = block_house(true);
+        let (before, wfc, so_far) = (saved(&ed), world::solves::wfc(), world::solves::so_far());
+        ed.stroke_command("draw,path,1,2,2,6,2");
+        ed.solve_command("off,curves");
+        ed.solve_command("on,curves");
+        ed.solve_command("reroll");
+        ed.review_ask(7);
+        ed.open_requests();
+        let mut problems = vec![];
+        if saved(&ed) != before {
+            problems.push(format!("the map changed while playing ({} strokes, {} modules)", ed.map.strokes.len(), ed.map.modules.len()));
+        }
+        if ed.reviewer.open || ed.reviewer.want.is_some() || ed.requests.open {
+            problems.push(format!("an editor window asked for while playing: review {} (#{:?}), requests {}", ed.reviewer.open, ed.reviewer.want, ed.requests.open));
+        }
+        if alone && (world::solves::wfc(), world::solves::so_far()) != (wfc, so_far) {
+            problems.push(format!("solved while playing: wfc {wfc} -> {}, (floors, railings) {so_far:?} -> {:?}", world::solves::wfc(), world::solves::so_far()));
+        }
+        if let Some(out) = child {
+            if !String::from_utf8_lossy(&out.stdout).contains("running 1 test") {
+                problems.push(format!("the child run didn't find this test:\n{}", String::from_utf8_lossy(&out.stdout)));
+            } else if !out.status.success() {
+                problems.push(format!("the child run alone failed:\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)));
+            }
+        }
+        assert!(problems.is_empty(), "{}", problems.join("\n"));
+    }
+
+    /// The same hooks in the editor (not playing) still do their work: the stroke is drawn
+    /// with its pieces, a stroke drawn with the curves off waits for them to be on again,
+    /// Re-roll answers as the Blocks tool does, the windows open.
+    #[test]
+    fn the_editor_takes_map_edit_hooks() {
+        let mut ed = block_house(false);
+        let before = saved(&ed);
+        let curves = |ed: &MapEditor| ed.map.modules.iter().filter(|p| p.layer == content::ModuleLayer::Stroke).count();
+        ed.stroke_command("draw,path,1,2,2,6,2");
+        assert_eq!((ed.map.strokes.len(), saved(&ed) != before), (1, true), "{}", ed.status);
+        let laid = curves(&ed);
+        assert!(laid > 0, "{}", ed.status);
+        ed.solve_command("off,curves");
+        ed.stroke_command("draw,path,1,2,18,6,18");
+        assert_eq!((ed.map.strokes.len(), curves(&ed)), (2, laid), "{}", ed.status);
+        ed.solve_command("on,curves");
+        assert!(curves(&ed) > laid, "{}", ed.status);
+        ed.solve_command("reroll");
+        assert!(ed.status.starts_with("Blocks:"), "{}", ed.status);
+        ed.review_ask(7);
+        ed.open_requests();
+        assert!(ed.reviewer.open && ed.reviewer.want == Some(7) && ed.requests.open);
     }
 }

@@ -263,7 +263,7 @@ only the files that change.
 
 The sample is `content/data/maps/module_kit.json`: nine modules laid beside the ones that fit them, with a `wfc` header of seed 1 and `v` 1.
 
-**The game never solves.** It draws what `modules` holds, each module's model at its node, mirrored first and then turned, as it was laid. `v` is only a marker for whoever lays the map again: the game never reads it to decide anything, so a map with a different `v` draws the same. Only the editor lays modules.
+**The game never solves.** It draws what `modules` holds, each module's model at its node, mirrored first and then turned, as it was laid. `v` is only a marker for whoever lays the map again: the game never reads it to decide anything, so a map with a different `v` draws the same. Only the editor lays modules. The checks' map-editing hooks (`stroke:`, `solve:`, `review:`, `requests`) are ignored while the game is playing too, so a page script can't re-solve the played map.
 
 **A module that is gone.** If a laid module's id is no longer in `content/data/modules/` (it was renamed or deleted), the content check says `maps/<id>: modules: volume node [5, 8] slab 3: no such module "wall_outer_corner"`, and the game draws plain grey boxes there, one for each of the map's blocks round that node, rather than crashing or leaving a hole. Fix the id, or lay the node again.
 

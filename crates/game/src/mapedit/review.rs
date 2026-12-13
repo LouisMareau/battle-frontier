@@ -599,8 +599,12 @@ impl MapEditor {
         }
     }
 
-    /// The checks: a pull request asked for (opened as soon as GitHub lists it).
+    /// The checks: a pull request asked for (opened as soon as GitHub lists it). Not while
+    /// playing: a review opens in the editor.
     pub fn review_ask(&mut self, number: u64) {
+        if self.play {
+            return;
+        }
         self.reviewer.open = true;
         self.reviewer.want = Some(number);
         self.reviewer.listed = None;
