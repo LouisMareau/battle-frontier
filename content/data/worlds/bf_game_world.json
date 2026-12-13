@@ -2,6 +2,7 @@
   "id": "bf_game_world",
   "name": "bf game world",
   "pieces": [
-    { "map": "route_1", "at": [24, 12] }
+    { "map": "route_1", "at": [24, 12] },
+    { "map": "westerm_shores_1", "at": [-40, 140] }
   ]
 }

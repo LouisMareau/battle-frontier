@@ -3,6 +3,7 @@
   "character_height": 1.5,
   "level_padding": 0.5,
   "max_level": 9,
+  "min_level": -20,
   "toon": {
     "bands": 2,
     "softness": 1.0,
@@ -11,7 +12,7 @@
     "rim": 0.3,
     "rim_width": 0.4,
     "glint": 0.8,
-    "glint_size": 0.2,
+    "glint_size": 0.25,
     "ink": true,
     "ink_color": "#000000",
     "ink_width": 3.1,
@@ -31,9 +32,17 @@
     "facing": 180.0
   },
   "wind": {
-    "direction": 150.0,
-    "strength": 0.2,
-    "gusts": 0.0
+    "direction": 110.0,
+    "strength": 0.3,
+    "gusts": 1.0
+  },
+  "light": {
+    "exposure": 1.0,
+    "tone": "filmic",
+    "bloom": 0.35,
+    "threshold": 1.0,
+    "gi": 1.0,
+    "gi_range": 32.0
   },
   "lifeforce": 100,
   "lifeforce_ko_cap": 20
