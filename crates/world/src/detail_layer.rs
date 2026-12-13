@@ -134,14 +134,16 @@ impl Unlaid {
     }
 }
 
-/// What a relay did: the groups it laid again, the records it wrote and took out, and the
-/// windows it couldn't lay.
+/// What a relay did: the groups it laid again, the records it wrote and took out, the
+/// windows it couldn't lay, and the solver's steps over every window it tried (laid or not,
+/// the narrower failed ones too; 0 when nothing was dirty, and from `reroll`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Relaid {
     pub groups: usize,
     pub put: usize,
     pub taken: usize,
     pub unlaid: Vec<Unlaid>,
+    pub steps: u64,
 }
 
 /// Lays again the detail pieces round what changed between `before` (the slots of the map as
@@ -186,6 +188,7 @@ pub fn relay(map: &mut WorldMap, content: &Content, before: &[Slot]) -> Result<R
         match resolve(&g.whole, &baked, &dirty, LayerSeed { layer: group_seed(key, seed), version: content::WFC_VERSION }, &growth, &dilate)? {
             Ok(patch) => {
                 out.groups += 1;
+                out.steps += patch.spent;
                 for (&n, &v) in patch.inside.iter().zip(&patch.variants) {
                     let s = &g.slots[n as usize];
                     if let Some(i) = whose[n as usize] {
@@ -202,7 +205,10 @@ pub fn relay(map: &mut WorldMap, content: &Content, before: &[Slot]) -> Result<R
                     }
                 }
             }
-            Err(u) => out.unlaid.push(Unlaid::of(key, &rules, &g, &u.inside, &u.why, u.r)),
+            Err(u) => {
+                out.steps += u.spent;
+                out.unlaid.push(Unlaid::of(key, &rules, &g, &u.inside, &u.why, u.r));
+            }
         }
     }
     // records standing in no slot of the layer any more, or in one they don't fit

@@ -18,10 +18,16 @@
 //!   }]`, `"seed"` (the stroke layer's): the strokes laid on flat ground with the styles' kits
 //!   (`stroke_layer::lay`); a line `"x,z module turn flip"` a piece, in order, or one
 //!   `"refused: ..."`.
+//! - `"kind": "detail"`, `"map"` (a committed map's id, with blocks or strokes to give it
+//!   slots), `"pieces"` (detail modules as their files have them, standing in for the content's
+//!   own: the game has none yet), `"seed"` (the detail seed, never 0): the map's detail laid
+//!   whole from that seed by a re-roll (`detail_layer::reroll`, its detail records taken out
+//!   first); a line `"x,z,s module turn flip"` a record (in half cells), in record order, or a
+//!   line `"unlaid: source style: why"` a group that couldn't be laid.
 
 use std::collections::HashMap;
 
-use content::{Content, FloorTile, ModuleLayer, Prop, Space, Stroke, Wfc};
+use content::{Content, FloorTile, Module, ModuleLayer, Prop, Space, Stroke, Wfc};
 use serde_json::Value;
 
 use crate::floors::{self, Laid};
@@ -76,7 +82,35 @@ pub fn lay_with(case: &Value, content: Option<&Content>) -> Result<Vec<String>, 
                 Err(r) => vec![format!("refused: {r}")],
             })
         }
-        _ => Err(format!("kind: {kind} isn't floors, volume or curves")),
+        "detail" => {
+            let id = case["map"].as_str().ok_or("map: not a text")?;
+            let mut map = WorldMap::from_record(content.maps.get(id).ok_or(format!("{id}: no such committed map"))?);
+            let mut content = content;
+            if let Some(pieces) = case["pieces"].as_array() {
+                let own: Vec<String> = content.modules.iter().filter(|m| m.layer == ModuleLayer::Detail).map(|m| m.id.clone()).collect();
+                for id in own {
+                    content.modules.remove(&id);
+                }
+                for p in pieces {
+                    let m: Module = serde_json::from_value(p.clone()).map_err(|e| format!("a piece: {e}"))?;
+                    if m.layer != ModuleLayer::Detail {
+                        return Err(format!("{}: not a detail piece", m.id));
+                    }
+                    content.modules.put(m, Space::Content);
+                }
+            }
+            let seed = u32::try_from(seed).ok().filter(|&s| s > 0).ok_or("seed: a detail seed is 1 to 4294967295")?;
+            map.modules.retain(|p| p.layer != ModuleLayer::Detail);
+            // a re-roll lays from the seed after the map's
+            map.wfc.insert(ModuleLayer::Detail.name().into(), Wfc { seed: seed - 1, v: content::WFC_VERSION });
+            let (relaid, _) = crate::detail_layer::reroll(&mut map, &content).map_err(|e| e.to_string())?;
+            Ok(if relaid.unlaid.is_empty() {
+                map.modules.iter().filter(|p| p.layer == ModuleLayer::Detail).map(|p| format!("{},{},{} {} {} {}", p.at[0], p.at[1], p.slab, p.module, p.turn, p.flip)).collect()
+            } else {
+                relaid.unlaid.iter().map(|u| format!("unlaid: {} {}: {}", u.source, u.style, u.report.headline().replace(';', ","))).collect()
+            })
+        }
+        _ => Err(format!("kind: {kind} isn't floors, volume, curves or detail")),
     }
 }
 

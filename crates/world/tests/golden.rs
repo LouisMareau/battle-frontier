@@ -54,14 +54,15 @@ fn the_golden_cases_lay_as_pinned() {
         std::fs::write(&path, text).unwrap();
     }
     let kinds: Vec<&str> = golden["cases"].as_array().unwrap().iter().map(|c| c["case"]["kind"].as_str().unwrap_or("floors")).collect();
-    for kind in ["floors", "volume", "curves"] {
+    for kind in ["floors", "volume", "curves", "detail"] {
         assert!(kinds.contains(&kind), "{}: no {kind} case", path.display());
     }
     assert!(wrong.is_empty(), "{}: the golden cases lay otherwise:\n{}", path.display(), wrong.join("\n"));
 }
 
 /// The pinned volume and curves lines are valid layers: put back on their map, the harness's
-/// own checkers (`wfc_fuzz`) find nothing wrong, so the pins are worth keeping.
+/// own checkers (`wfc_fuzz`) find nothing wrong, so the pins are worth keeping. The pinned
+/// detail lines each stand in a slot their piece fits, and the layer leaves them be.
 #[test]
 fn the_pinned_layers_are_valid() {
     let (_, golden) = fixture();
@@ -109,6 +110,36 @@ fn the_pinned_layers_are_valid() {
                     })
                     .collect();
                 assert_eq!(world::wfc_fuzz::check_curves(&m, &content), Vec::<String>::new(), "{}", c["name"]);
+            }
+            "detail" => {
+                assert!(!lines.is_empty() && !lines[0].starts_with("unlaid"), "{}: {:?}", c["name"], lines.first());
+                let pieces: Vec<content::Module> = case["pieces"].as_array().unwrap().iter().map(|p| serde_json::from_value(p.clone()).unwrap()).collect();
+                let mut kit = content.clone();
+                let own: Vec<String> = kit.modules.iter().filter(|m| m.layer == ModuleLayer::Detail).map(|m| m.id.clone()).collect();
+                for id in own {
+                    kit.modules.remove(&id);
+                }
+                for p in &pieces {
+                    kit.modules.put(p.clone(), content::Space::Content);
+                }
+                let mut m = world::WorldMap::from_record(content.maps.get(case["map"].as_str().unwrap()).unwrap());
+                m.modules.retain(|p| p.layer != ModuleLayer::Detail);
+                let slots: Vec<_> = world::auto_detail::slots(&m, &kit).into_iter().filter(|s| !s.source.starts_with("hole:")).collect();
+                for l in &lines {
+                    let parts: Vec<&str> = l.split(' ').collect();
+                    let n: Vec<i32> = parts[0].split(',').map(|v| v.parse().unwrap()).collect();
+                    let r = put([n[0], n[1]], n[2], &parts[1..], ModuleLayer::Detail);
+                    // read off the pieces as written, not the solver's rules: the slot it stands
+                    // in is of its kind and style and has every tag it needs
+                    let piece = pieces.iter().find(|p| p.id == r.module).unwrap_or_else(|| panic!("{}: {l}: no such piece", c["name"]));
+                    let kind = |s: &world::auto_detail::Slot| format!("{:?}", s.kind).to_lowercase();
+                    let fits = slots.iter().any(|s| s.at == r.at && s.slab == r.slab as i32 && kind(s) == piece.slot && s.style == piece.style && piece.needs.iter().all(|need| need.split('|').any(|t| s.has(t))));
+                    assert!(fits, "{}: {l}: in no slot it fits", c["name"]);
+                    m.modules.push(r);
+                }
+                // and the layer finds every piece standing: a relay with nothing changed lays nothing
+                let relaid = world::detail_layer::relay(&mut m, &kit, &slots).unwrap();
+                assert_eq!((relaid.groups, relaid.put, relaid.taken), (0, 0, 0), "{}: a relay of the pinned pieces", c["name"]);
             }
             _ => {}
         }

@@ -1,6 +1,7 @@
 //! The solver's fuzz and regression harness (docs/research/wfc-feedback-and-harness.md, D-6):
 //! random maps, random edits of their blocks and strokes, each solved through the layers' own
-//! entry points (`volume::window::relay` and `reroll`, `stroke_layer::relay`), and every result
+//! entry points (`volume::window::relay` and `reroll`, `stroke_layer::relay`,
+//! `detail_layer::relay` after either), and every result
 //! checked by a checker of its own that never asks the solver: each piece fills its blocks or
 //! its cell's links, every two side by side mate (`ModuleVariant::mates`, not the solver's
 //! table), the kit's rule holds, pieces put by hand stay, nothing outside a window moves, a
@@ -22,9 +23,12 @@ use std::collections::BTreeMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use content::socket::{class_key, occupancy_strings, Dir};
-use content::{Content, Level, Module, ModuleLayer, ModulePut, ModuleVariant, Occupancy, Stroke, Wfc};
+use content::{Content, Level, Module, ModuleLayer, ModulePut, ModuleVariant, Occupancy, Space, Stroke, Wfc};
 
+use crate::auto_detail::{self, ends, Slot, SlotKind};
 use crate::curves::{by_style, chain, Cell};
+use crate::detail_layer;
+use crate::detail_rules;
 use crate::kit::Kit;
 use crate::stroke_layer::{self, Report, STEPS};
 use crate::volume::window::{self, Area, Rules, GROWTH};
@@ -47,6 +51,9 @@ pub enum Kind {
     VolumeCount,
     /// strokes of the game's styles against their kits
     Curves,
+    /// the detail pieces (`detail_kit`) laid again after random block and stroke edits, on the
+    /// game's committed volume and stroke kits
+    Detail,
 }
 
 /// A solver bug put in on purpose.
@@ -57,6 +64,9 @@ pub enum Fault {
     LooseCompat,
     /// the kit's global rule is left out of the solve (its propagator never runs)
     SkipCount,
+    /// the detail pieces the solve sees need no tag: any piece fits any slot of its kind and
+    /// style (the checker reads the true pieces)
+    LooseDetail,
 }
 
 /// One spec: a kind, how many maps and edits a map, and its seed.
@@ -70,11 +80,12 @@ pub struct Spec {
 }
 
 /// The committed specs (counts measured to fit the check time: D-7).
-pub const SPECS: [Spec; 4] = [
+pub const SPECS: [Spec; 5] = [
     Spec { name: "volume_starter", kind: Kind::VolumeStarter, maps: 30, edits: 25, seed: 0x5eed_0001 },
     Spec { name: "volume_random", kind: Kind::VolumeRandom, maps: 40, edits: 15, seed: 0x5eed_0002 },
     Spec { name: "volume_count", kind: Kind::VolumeCount, maps: 30, edits: 15, seed: 0x5eed_0003 },
     Spec { name: "curves_styles", kind: Kind::Curves, maps: 30, edits: 20, seed: 0x5eed_0004 },
+    Spec { name: "detail_edits", kind: Kind::Detail, maps: 14, edits: 20, seed: 0x5eed_0005 },
 ];
 
 /// The shape a `VolumeCount` kit has twins of: one block at a node's corner, the commonest.
@@ -95,7 +106,8 @@ pub struct SpecReport {
     /// refused before solving (strokes: crossing styles, a junction with no piece)
     pub refused: u64,
     /// each solve's steps, laid or not (never a refused edit's): the last window's for volumes,
-    /// every window tried for strokes (`stroke_layer::relay`), one a style re-laid
+    /// every window tried for strokes (`stroke_layer::relay`), one a style re-laid, and for
+    /// detail (`detail_layer::relay`, `Relaid::steps`), one a relay
     pub steps: Vec<u64>,
     /// what the checker found wrong, each with its case
     pub invalid: Vec<String>,
@@ -162,11 +174,17 @@ impl SpecReport {
 /// Runs a spec, its counts times `scale`, with `fault` put in.
 pub fn run(spec: &Spec, content: &Content, fault: Fault, scale: u32) -> SpecReport {
     let mut out = SpecReport { spec: spec.name.into(), ..SpecReport::default() };
+    // the detail spec's content: laid with (loosened under the fault), checked against
+    let detail = (spec.kind == Kind::Detail).then(|| (detail_content(content, fault == Fault::LooseDetail), detail_content(content, false)));
     for i in 0..spec.maps * scale.max(1) {
         let mut dice = Dice::new(spec.seed ^ (i as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15));
         let case = format!("{} map {i}", spec.name);
         match spec.kind {
             Kind::Curves => run_curves(spec, content, &mut dice, &case, &mut out),
+            Kind::Detail => {
+                let (laying, checked) = detail.as_ref().expect("the detail spec's content");
+                run_detail(spec, laying, checked, &mut dice, &case, &mut out)
+            }
             _ => run_volume(spec, content, fault, &mut dice, &case, &mut out),
         }
     }
@@ -718,5 +736,303 @@ fn run_curves(spec: &Spec, content: &Content, dice: &mut Dice, case: &str, out: 
             continue;
         }
         out.invalid.extend(check_curves(&m, content).into_iter().map(|e| format!("{case}: {e}")));
+    }
+}
+
+// --- detail ---------------------------------------------------------------------------------
+
+/// A detail piece of the harness's kit.
+fn detail_piece(id: &str, slot: &str, style: &str, needs: &[&str], sockets: &[(&str, &str)], weight: u32) -> Module {
+    Module {
+        id: id.into(),
+        layer: ModuleLayer::Detail,
+        slot: slot.into(),
+        mesh: format!("models/{id}.glb"),
+        weight,
+        style: style.into(),
+        needs: needs.iter().map(|s| s.to_string()).collect(),
+        sockets: content::Faces(sockets.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()),
+        ..Default::default()
+    }
+}
+
+/// The harness's detail pieces (the game ships none yet): a lip along block tops in two
+/// looks, a post where lips meet, a kerb along a path's sides, a tuft on grass beside a
+/// stroke. No face piece: a face slot's record doesn't say which face it's on.
+pub fn detail_kit() -> Vec<Module> {
+    let lip = [("start", "lip|none"), ("end", "lip|none")];
+    vec![
+        detail_piece("fuzz_lip", "edge", "", &["block_top"], &lip, 2),
+        detail_piece("fuzz_lip_alt", "edge", "", &["block_top"], &lip, 1),
+        detail_piece("fuzz_lip_post", "vertex", "", &[], &[("join", "lip")], 1),
+        detail_piece("fuzz_kerb", "edge", "path", &["path_side"], &[("start", "kerb|none"), ("end", "kerb|none")], 2),
+        detail_piece("fuzz_tuft", "cell", "", &["grass_border"], &[], 2),
+    ]
+}
+
+/// The game's committed modules (never the local placeholders, as `golden` lays with) and
+/// `detail_kit`, whose pieces need no tag when `loose` (`Fault::LooseDetail`).
+pub fn detail_content(content: &Content, loose: bool) -> Content {
+    let mut out = content.clone();
+    let temporary: Vec<String> = out.modules.entries().iter().filter(|e| e.space != Space::Content).map(|e| e.value.id.clone()).collect();
+    for id in temporary {
+        out.modules.remove(&id);
+    }
+    for mut m in detail_kit() {
+        if loose {
+            m.needs.clear();
+        }
+        out.modules.put(m, Space::Content);
+    }
+    out
+}
+
+/// The quarter turns a slot adds to a piece's own turn (as `detail_layer` writes its records):
+/// an edge along z one, every other slot none.
+fn frame(s: &Slot) -> u8 {
+    u8::from(s.kind == SlotKind::Edge && s.at[0].rem_euclid(2) == 0)
+}
+
+/// Whether a piece may stand in a slot, read off the piece: made for the slot's kind, of its
+/// style, each of its needs (any one of its words) among the slot's tags.
+fn takes(m: &Module, s: &Slot) -> bool {
+    let kind = match s.kind {
+        SlotKind::Edge => "edge",
+        SlotKind::Vertex => "vertex",
+        SlotKind::Cell => "cell",
+        SlotKind::Face => "face",
+    };
+    m.slot == kind && m.style == s.style && m.needs.iter().all(|n| n.split('|').any(|t| s.has(t)))
+}
+
+/// The detail layer of `m` checked against `content`'s pieces and the map's slots
+/// (`auto_detail::slots`), never the solver: each record not put by hand stands in a slot whose
+/// kind, style and tags its piece needs, turned by the slot's frame; no slot holds two; and at
+/// each end of every edge slot its piece (or nothing) meets the post there (or nothing).
+pub fn check_detail(m: &WorldMap, content: &Content) -> Vec<String> {
+    let rules = detail_rules::Rules::of(content);
+    let slots: Vec<Slot> = auto_detail::slots(m, content).into_iter().filter(|s| !s.source.starts_with("hole:")).collect();
+    let mut out = vec![];
+    let mut at: Vec<Option<Variant>> = vec![None; slots.len()];
+    for r in m.modules.iter().filter(|p| p.layer == ModuleLayer::Detail) {
+        let Some(piece) = content.modules.get(&r.module) else {
+            out.push(format!("{} at {:?} level {}: no such piece", r.module, r.at, r.slab));
+            continue;
+        };
+        let home = slots.iter().enumerate().find_map(|(i, s)| {
+            let here = s.at == r.at && s.slab == r.slab as i32 && takes(piece, s);
+            here.then(|| rules.index_of(&r.module, (r.turn + 4 - frame(s)) % 4).map(|v| (i, v))).flatten()
+        });
+        match home {
+            Some((i, v)) => {
+                if at[i].replace(v).is_some() {
+                    out.push(format!("two pieces in the slot at {:?} level {}", r.at, r.slab));
+                }
+            }
+            // a piece put by hand stays where it was put, fitting or not
+            None if r.by_hand => {}
+            None => out.push(format!("{} at {:?} level {} stands in no slot that takes it", r.module, r.at, r.slab)),
+        }
+    }
+    let posts: BTreeMap<(&str, &str, i32, [i32; 2]), usize> =
+        slots.iter().enumerate().filter(|(_, s)| s.kind == SlotKind::Vertex).map(|(i, s)| ((s.source.as_str(), s.style.as_str(), s.slab, s.at), i)).collect();
+    let name = |v: Variant| rules.key(v).map_or("nothing".to_string(), |(m, _)| m.to_string());
+    for (i, e) in slots.iter().enumerate().filter(|(_, s)| s.kind == SlotKind::Edge) {
+        let (a, b) = ends(e.at);
+        for (end, p) in [(0, a), (1, b)] {
+            let post = posts.get(&(e.source.as_str(), e.style.as_str(), e.slab, [2 * p.0, 2 * p.1])).and_then(|&j| at[j]).unwrap_or(detail_rules::NONE);
+            let edge = at[i].unwrap_or(detail_rules::NONE);
+            if !rules.meet(edge, end, post) {
+                out.push(format!("{} at {:?} and {} at the point {p:?} level {} don't meet", name(edge), e.at, name(post), e.slab));
+            }
+        }
+    }
+    out
+}
+
+/// The records of every layer but the detail's.
+fn not_detail(m: &WorldMap) -> Vec<ModulePut> {
+    m.modules.iter().filter(|p| p.layer != ModuleLayer::Detail).cloned().collect()
+}
+
+/// A random edit of the blocks (one toggled, or a line of 2 to 6) or the strokes (one added,
+/// taken out or a point moved), laid again by its own layer; false when its layer refused it.
+fn detail_edit(m: &mut WorldMap, rules: &Rules, content: &Content, dice: &mut Dice) -> bool {
+    let (w, d) = (m.width as u64, m.height as u64);
+    if dice.below(2) == 0 {
+        let (x, z, s) = (dice.below(w) as i32, dice.below(d) as i32, dice.below(2) as Level);
+        let blocks: Vec<(i32, i32, Level)> = if dice.below(3) == 0 {
+            let (along_x, len) = (dice.below(2) == 0, 2 + dice.below(5) as i32);
+            (0..len).map(|k| if along_x { (x + k, z, s) } else { (x, z + k, s) }).filter(|&(x, z, _)| (x as u64) < w && (z as u64) < d).collect()
+        } else {
+            vec![(x, z, s)]
+        };
+        for &b in &blocks {
+            toggle(m, b);
+        }
+        return window::relay(m, rules, &blocks).expect("the solver takes the kit").is_ok();
+    }
+    let mut changed: Vec<Stroke> = vec![];
+    match dice.below(10) {
+        k if k < 5 || m.strokes.is_empty() => {
+            let style = ["path", "wall", "fence"][dice.below(3) as usize];
+            let s = random_stroke(dice, style, w, d);
+            changed.push(s.clone());
+            m.strokes.push(s);
+        }
+        5 | 6 => changed.push(m.strokes.remove(dice.below(m.strokes.len() as u64) as usize)),
+        _ => {
+            let i = dice.below(m.strokes.len() as u64) as usize;
+            changed.push(m.strokes[i].clone());
+            let j = dice.below(m.strokes[i].points.len() as u64) as usize;
+            let [x, z] = m.strokes[i].points[j];
+            let step = if dice.below(2) == 0 { [2, 0] } else { [0, 2] };
+            m.strokes[i].points[j] = [(x + step[0]).min(2 * w as i32 - 1), (z + step[1]).min(2 * d as i32 - 1)];
+            changed.push(m.strokes[i].clone());
+        }
+    }
+    m.strokes.sort();
+    let mut edits: BTreeMap<String, Vec<Cell>> = BTreeMap::new();
+    for s in &changed {
+        edits.entry(s.style.clone()).or_default().extend(chain(&s.points));
+    }
+    for (style, cells) in &edits {
+        match stroke_layer::relay(m, content, style, cells) {
+            Ok(l) => m.modules = l.modules,
+            Err(_) => return false,
+        }
+    }
+    true
+}
+
+/// Random maps of blocks and strokes laid with the game's committed kits, each edit followed
+/// by `detail_layer::relay` with `detail_kit` (loosened under `Fault::LooseDetail`; checked
+/// against the true pieces). An edit its own layer refuses is taken back and counted refused;
+/// a relay leaving a window unlaid is unsolved and taken back too (the harness keeps every map
+/// laid whole). Steps: `Relaid::steps`, every window tried.
+fn run_detail(spec: &Spec, laying: &Content, checked: &Content, dice: &mut Dice, case: &str, out: &mut SpecReport) {
+    let kit = crate::volume::kit(laying).expect("the game's volume kit");
+    let rules = Rules::new(&kit, laying);
+    let (w, d) = (12 + dice.below(6), 10 + dice.below(5));
+    let mut m = WorldMap::new("fuzz", "Fuzz", w as usize, d as usize, "grass");
+    m.level.fill(0);
+    for z in 0..d as i32 {
+        for x in 0..w as i32 {
+            for s in 0..2 {
+                if dice.below(6) == 0 {
+                    m.blocks.push(block(x, z, s));
+                }
+            }
+        }
+    }
+    m.blocks.sort_by_key(content::Block::key);
+    for layer in [window::LAYER, ModuleLayer::Stroke.name(), ModuleLayer::Detail.name()] {
+        m.wfc.insert(layer.into(), Wfc { seed: 1 + dice.below(1000) as u32, v: content::WFC_VERSION });
+    }
+    for _ in 0..1 + dice.below(3) {
+        let style = ["path", "wall", "fence"][dice.below(3) as usize];
+        let s = random_stroke(dice, style, w, d);
+        m.strokes.push(s);
+    }
+    m.strokes.sort();
+    // the first lay: every block, every stroke (none, if they can't all be laid), every slot
+    let all: Vec<(i32, i32, Level)> = m.blocks.iter().map(|b| (b.at[0], b.at[1], b.slab)).collect();
+    let first = catch_unwind(AssertUnwindSafe(|| {
+        if window::relay(&mut m, &rules, &all).expect("the solver takes the kit").is_err() {
+            return false;
+        }
+        match stroke_layer::lay(&m, laying) {
+            Ok(l) => m.modules = l.modules,
+            Err(_) => m.strokes.clear(),
+        }
+        detail_layer::relay(&mut m, laying, &[]).expect("the detail pieces build").unlaid.is_empty()
+    }));
+    match first {
+        Err(_) => {
+            out.invalid.push(format!("{case} first lay: a panic"));
+            return;
+        }
+        Ok(false) => {
+            out.edits += 1;
+            out.unsolved += 1;
+            return;
+        }
+        Ok(true) => {}
+    }
+    // every ninth detail piece put by hand
+    for p in m.modules.iter_mut().filter(|p| p.layer == ModuleLayer::Detail).step_by(9) {
+        p.by_hand = true;
+    }
+    let pinned: Vec<ModulePut> = m.modules.iter().filter(|p| p.layer == ModuleLayer::Detail && p.by_hand).cloned().collect();
+    out.invalid.extend(check_detail(&m, checked).into_iter().map(|e| format!("{case} first lay: {e}")));
+    for e in 0..spec.edits {
+        let case = format!("{case} edit {e}");
+        let before = m.clone();
+        let slots = auto_detail::slots(&m, laying);
+        out.edits += 1;
+        match catch_unwind(AssertUnwindSafe(|| detail_edit(&mut m, &rules, laying, dice))) {
+            Ok(true) => {}
+            Ok(false) => {
+                out.refused += 1;
+                m = before;
+                continue;
+            }
+            Err(_) => {
+                out.invalid.push(format!("{case}: a panic editing the blocks or the strokes"));
+                m = before;
+                continue;
+            }
+        }
+        let was = m.clone();
+        let relaid = match catch_unwind(AssertUnwindSafe(|| detail_layer::relay(&mut m, laying, &slots))) {
+            Ok(Ok(r)) => r,
+            Ok(Err(why)) => {
+                out.invalid.push(format!("{case}: the detail pieces don't build: {why:?}"));
+                m = before;
+                continue;
+            }
+            Err(_) => {
+                out.invalid.push(format!("{case}: a panic laying the detail"));
+                m = before;
+                continue;
+            }
+        };
+        out.steps.push(relaid.steps);
+        if relaid.steps > curves_budget() * (relaid.groups + relaid.unlaid.len()) as u64 {
+            out.invalid.push(format!("{case}: {} steps over {} windows, past the budget", relaid.steps, relaid.groups + relaid.unlaid.len()));
+        }
+        if !relaid.unlaid.is_empty() {
+            out.unsolved += 1;
+            for u in &relaid.unlaid {
+                let text = u.report.to_string();
+                if text.is_empty() || text.contains('{') || text.contains("Some(") {
+                    out.invalid.push(format!("{case}: the message isn't readable: {text}"));
+                }
+            }
+            m = before;
+            continue;
+        }
+        out.laid += 1;
+        if not_detail(&m) != not_detail(&was) {
+            out.invalid.push(format!("{case}: laying the detail moved another layer's records"));
+        }
+        for p in &pinned {
+            if !m.modules.contains(p) {
+                out.invalid.push(format!("{case}: {} put by hand at {:?} level {} moved", p.module, p.at, p.slab));
+            }
+        }
+        // a group whose slots are as they were keeps its records byte for byte, except where a
+        // slot of a changed group stands
+        let now = auto_detail::slots(&m, laying);
+        let key = |s: &Slot| (s.source.clone(), s.style.clone(), s.slab);
+        let of = |slots: &[Slot], k: &(String, String, i32)| -> Vec<Slot> { slots.iter().filter(|s| key(s) == *k).cloned().collect() };
+        let keys: std::collections::BTreeSet<(String, String, i32)> = slots.iter().chain(&now).map(key).collect();
+        let dirty: std::collections::BTreeSet<([i32; 2], i32)> =
+            keys.iter().filter(|k| of(&slots, k) != of(&now, k)).flat_map(|k| of(&slots, k).into_iter().chain(of(&now, k))).map(|s| (s.at, s.slab)).collect();
+        let outside = |m: &WorldMap| -> Vec<ModulePut> { m.modules.iter().filter(|p| p.layer == ModuleLayer::Detail && !dirty.contains(&(p.at, p.slab as i32))).cloned().collect() };
+        if outside(&m) != outside(&was) {
+            out.invalid.push(format!("{case}: a detail record of a group no edit changed moved"));
+        }
+        out.invalid.extend(check_detail(&m, checked).into_iter().map(|e| format!("{case}: {e}")));
     }
 }

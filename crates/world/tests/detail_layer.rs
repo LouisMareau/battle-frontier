@@ -121,6 +121,17 @@ fn detail_follows_block_edits_within_their_windows() {
 }
 
 #[test]
+fn a_relay_counts_its_solver_steps() {
+    let (mut map, c) = field();
+    let out = put_block(&mut map, &c, [5, 5]);
+    assert!(out.groups > 0 && out.steps > 0, "a block's lips took no step: {out:?}");
+    // nothing dirty: no window, no step
+    let before = auto_detail::slots(&map, &c);
+    let again = relay(&mut map, &c, &before).unwrap();
+    assert_eq!((again.groups, again.steps), (0, 0), "{again:?}");
+}
+
+#[test]
 fn detail_follows_stroke_edits_and_leaves_the_rest() {
     let (mut map, c) = field();
     put_block(&mut map, &c, [12, 2]);

@@ -10,7 +10,8 @@ use std::sync::OnceLock;
 
 use content::{Content, ModuleLayer};
 use world::kit::Kit;
-use world::wfc_fuzz::{check_curves, check_thresholds, check_volume, limits, run, Fault, Limits, SpecReport, SPECS};
+use world::volume::window;
+use world::wfc_fuzz::{check_curves, check_detail, check_thresholds, check_volume, detail_content, limits, run, Fault, Limits, SpecReport, SPECS};
 use world::WorldMap;
 
 fn content() -> &'static Content {
@@ -77,6 +78,9 @@ fn an_injected_solver_bug_fails_the_harness() {
     assert!(loose.invalid.iter().any(|e| e.contains("don't mate")), "a loose table went unseen: {:?}", loose.invalid.first());
     let skipped = run(&spec("volume_count"), content(), Fault::SkipCount, 1);
     assert!(skipped.invalid.iter().any(|e| e.contains("not the rule")), "a rule left out went unseen: {:?}", skipped.invalid.first());
+    // detail pieces laid where their needs aren't
+    let loose = run(&spec("detail_edits"), content(), Fault::LooseDetail, 1);
+    assert!(loose.invalid.iter().any(|e| e.contains("stands in no slot that takes it")), "loosened detail pieces went unseen: {:?}", loose.invalid.first());
 }
 
 /// A breached limit fails, naming the spec and the metric; a spec with no limits fails too.
@@ -90,11 +94,17 @@ fn a_threshold_breach_fails_the_harness() {
     // the curves layer's steps are guarded too, not only the volumes'
     assert!(e.iter().any(|e| e.starts_with("curves_styles: p99 steps")), "{e:?}");
     assert!(e.iter().any(|e| e.starts_with("curves_styles: total steps")), "{e:?}");
-    let rates: Vec<Limits> = committed().into_iter().map(|l| Limits { max_unsolved_permille: 0, ..l }).collect();
+    // and the detail layer's
+    assert!(e.iter().any(|e| e.starts_with("detail_edits: p99 steps")), "{e:?}");
+    assert!(e.iter().any(|e| e.starts_with("detail_edits: total steps")), "{e:?}");
+    let rates: Vec<Limits> = committed().into_iter().map(|l| Limits { max_unsolved_permille: 0, max_refused_permille: 0, ..l }).collect();
     let e = check_thresholds(reports, &rates).unwrap_err();
     assert!(e.iter().any(|e| e.starts_with("volume_count: unsolved rate")), "{e:?}");
+    assert!(e.iter().any(|e| e.starts_with("detail_edits: refused rate")), "{e:?}");
     let missing: Vec<Limits> = committed().into_iter().filter(|l| l.spec != "curves_styles").collect();
     assert_eq!(check_thresholds(reports, &missing).unwrap_err(), ["curves_styles: no limits in the thresholds file"]);
+    let missing: Vec<Limits> = committed().into_iter().filter(|l| l.spec != "detail_edits").collect();
+    assert_eq!(check_thresholds(reports, &missing).unwrap_err(), ["detail_edits: no limits in the thresholds file"]);
     assert!(limits(r#"{"specs": [{"spec": "x", "max_unsolved_permille": 0, "max_refused_permille": 0, "max_p99_steps": 1, "max_total_steps": 1}]}"#).is_err(), "a limit needs its why");
 }
 
@@ -157,4 +167,37 @@ fn the_checkers_refuse_bad_maps() {
     let mut stray = m.clone();
     stray.modules[3].at = [5, 4];
     assert!(check_curves(&stray, c).iter().any(|e| e.contains("where no fence goes")));
+    // detail: a row of blocks and a path, laid; then a tuft moved off its grass border, a
+    // second piece in a slot, a post where a lip doesn't meet it
+    let dc = detail_content(c, false);
+    let mut m = WorldMap::new("t", "Test", 14, 10, "grass");
+    m.level.fill(0);
+    m.blocks = (2..7).map(|x| content::Block { at: [x, 2], slab: 0, style: String::new() }).collect();
+    m.strokes = vec![content::Stroke { style: "path".into(), points: vec![[1, 13], [25, 13]], ..Default::default() }];
+    m.wfc.insert(ModuleLayer::Detail.name().into(), content::Wfc { seed: 7, v: content::WFC_VERSION });
+    let kit = world::volume::kit(&dc).unwrap();
+    let all: Vec<_> = m.blocks.iter().map(|b| (b.at[0], b.at[1], b.slab)).collect();
+    assert!(window::relay(&mut m, &window::Rules::new(&kit, &dc), &all).unwrap().is_ok());
+    m.modules = world::stroke_layer::lay(&m, &dc).unwrap().modules;
+    let laid = world::detail_layer::relay(&mut m, &dc, &[]).unwrap();
+    assert!(laid.unlaid.is_empty() && laid.steps > 0, "{laid:?}");
+    assert_eq!(check_detail(&m, &dc), Vec::<String>::new());
+    let detail = |m: &WorldMap, id: &str| m.modules.iter().position(|p| p.layer == ModuleLayer::Detail && p.module.starts_with(id));
+    for id in ["fuzz_lip", "fuzz_kerb", "fuzz_tuft"] {
+        assert!(detail(&m, id).is_some(), "no {id} laid: {:?}", m.modules);
+    }
+    let mut moved = m.clone();
+    let i = detail(&moved, "fuzz_tuft").unwrap();
+    moved.modules[i].at = [9, 1];
+    assert!(check_detail(&moved, &dc).iter().any(|e| e.contains("stands in no slot")), "{:?}", check_detail(&moved, &dc));
+    let mut two = m.clone();
+    let mut p = two.modules[detail(&two, "fuzz_lip").unwrap()].clone();
+    p.module = if p.module == "fuzz_lip" { "fuzz_lip_alt" } else { "fuzz_lip" }.into();
+    two.modules.push(p);
+    assert!(check_detail(&two, &dc).iter().any(|e| e.starts_with("two pieces")), "{:?}", check_detail(&two, &dc));
+    // a post at the row's end (block (6, 2)'s top corner, half cells (14, 4)), its lip taken out
+    let mut posted = m.clone();
+    posted.modules.retain(|p| !(p.layer == ModuleLayer::Detail && [[14, 5], [13, 4]].contains(&p.at)));
+    posted.modules.push(content::ModulePut { layer: ModuleLayer::Detail, at: [14, 4], slab: 1, module: "fuzz_lip_post".into(), turn: 0, flip: false, by_hand: false });
+    assert!(check_detail(&posted, &dc).iter().any(|e| e.contains("don't meet")), "{:?}", check_detail(&posted, &dc));
 }

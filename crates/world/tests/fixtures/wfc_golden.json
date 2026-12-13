@@ -626,6 +626,129 @@
         "21,10 fence_post 0 false",
         "22,10 fence_end 0 false"
       ]
+    },
+    {
+      "name": "detail_house",
+      "case": {
+        "name": "detail_house",
+        "kind": "detail",
+        "map": "block_house",
+        "pieces": [
+          {
+            "id": "lip",
+            "layer": "detail",
+            "slot": "edge",
+            "mesh": "models/lip.glb",
+            "weight": 2,
+            "needs": [
+              "block_top"
+            ],
+            "sockets": {
+              "start": "lip|none",
+              "end": "lip|none"
+            }
+          },
+          {
+            "id": "lip_alt",
+            "layer": "detail",
+            "slot": "edge",
+            "mesh": "models/lip_alt.glb",
+            "weight": 1,
+            "needs": [
+              "block_top"
+            ],
+            "sockets": {
+              "start": "lip|none",
+              "end": "lip|none"
+            }
+          },
+          {
+            "id": "lip_post",
+            "layer": "detail",
+            "slot": "vertex",
+            "mesh": "models/lip_post.glb",
+            "weight": 1,
+            "sockets": {
+              "join": "lip"
+            }
+          },
+          {
+            "id": "trim",
+            "layer": "detail",
+            "slot": "face",
+            "mesh": "models/trim.glb",
+            "weight": 1,
+            "needs": [
+              "wall_base"
+            ]
+          }
+        ],
+        "seed": 3
+      },
+      "expected": [
+        "6,1,2 lip_alt 1 false",
+        "7,1,0 trim 0 false",
+        "9,1,0 trim 0 false",
+        "10,1,2 lip_alt 1 false",
+        "6,2,2 lip_post 0 false",
+        "10,2,2 lip_post 0 false",
+        "6,3,2 lip 1 false",
+        "7,3,0 trim 0 false",
+        "10,3,2 lip 1 false",
+        "4,4,2 lip_post 0 false",
+        "5,4,2 lip_alt 0 false",
+        "10,4,2 lip_post 0 false",
+        "11,4,2 lip 0 false",
+        "13,4,2 lip_alt 0 false",
+        "4,5,2 lip 1 false",
+        "5,5,0 trim 0 false",
+        "11,5,0 trim 0 false",
+        "13,5,0 trim 0 false",
+        "14,5,2 lip_alt 1 false",
+        "7,6,3 lip 0 false",
+        "8,6,3 lip_post 0 false",
+        "9,6,3 lip 0 false",
+        "14,6,2 lip_post 0 false",
+        "5,7,0 trim 0 false",
+        "12,7,3 lip 1 false",
+        "13,7,0 trim 0 false",
+        "14,7,2 lip 1 false",
+        "15,8,2 lip 0 false",
+        "16,8,2 lip_post 0 false",
+        "17,8,2 lip 0 false",
+        "18,8,2 lip_post 0 false",
+        "6,9,3 lip 1 false",
+        "12,9,3 lip 1 false",
+        "17,9,0 trim 0 false",
+        "18,9,2 lip_alt 1 false",
+        "7,10,3 lip_alt 0 false",
+        "11,10,3 lip_alt 0 false",
+        "12,10,3 lip_post 0 false",
+        "5,11,0 trim 0 false",
+        "15,11,0 trim 0 false",
+        "18,11,2 lip_alt 1 false",
+        "5,12,2 lip 0 false",
+        "6,12,1 lip_post 0 false",
+        "6,12,2 lip_post 0 false",
+        "7,12,2 lip 0 false",
+        "9,12,2 lip 0 false",
+        "11,12,2 lip 0 false",
+        "12,12,2 lip_post 0 false",
+        "13,12,2 lip 0 false",
+        "14,12,2 lip_post 0 false",
+        "15,12,2 lip 0 false",
+        "16,12,2 lip_post 0 false",
+        "17,12,2 lip 0 false",
+        "6,13,1 lip_alt 1 false",
+        "9,13,0 trim 0 false",
+        "11,13,0 trim 0 false",
+        "12,13,1 lip 1 false",
+        "6,14,1 lip_post 0 false",
+        "7,14,1 lip 0 false",
+        "9,14,1 lip_alt 0 false",
+        "11,14,1 lip 0 false",
+        "12,14,1 lip_post 0 false"
+      ]
     }
   ]
 }

@@ -1,13 +1,14 @@
 // The solver's whole check, before a pull request that touches crates/world solving or a kit:
 // 1. the fuzz and regression harness (crates/world/tests/wfc_fuzz.rs: random edits of blocks
-//    and strokes on random maps, every result checked, held to the limits committed in
-//    tests/fixtures/wfc_thresholds.json), its table printed;
+//    and strokes on random maps, the volume_*, curves_styles and detail_edits specs, every
+//    result checked, held to the limits committed in tests/fixtures/wfc_thresholds.json), its
+//    table printed;
 // 2. the walkability oracle: WorldMap::unreached_floors against the solver's connectivity over
 //    every committed map and random block maps (tests/walk_oracle.rs), and against a walk of
 //    its own (the engine-world test walkability_agrees_with_unreached_floors);
 // 3. the golden cases (tests/fixtures/wfc_golden.json: floors, the block house's volumes, a
-//    yard's strokes) laid natively (tests/golden.rs) and in the built site (tools/goldencheck.mjs,
-//    WebAssembly): the same lines on both targets;
+//    yard's strokes, the block house's detail) laid natively (tests/golden.rs) and in the built
+//    site (tools/goldencheck.mjs, WebAssembly): the same lines on both targets;
 // 4. constraints as data (tests/declared_constraints.rs): a kit whose records declare a count
 //    and a walk, read from disk, grown from blocks then laid again round an edit, its counts
 //    and walkways kept and the map outside the window untouched, or nothing laid (D2).
