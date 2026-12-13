@@ -66,7 +66,7 @@ fn check(inst: &Instance, d: &mut Dice, case: &str) {
         }
         let root = s.core.store.data.clone();
         s.run(u64::MAX);
-        s.core.store.undo_to(mark);
+        s.core.undo_to(mark);
         assert!(s.core.store.data == root, "{case}: undoing to the root left the store changed");
     } else {
         assert!(sols.is_empty(), "{case}: the root failed with {} solutions", sols.len());
@@ -298,17 +298,7 @@ fn window_summaries_say_what_lies_outside() {
 
 #[test]
 fn connected_gives_the_same_answer_for_the_same_seed() {
-    let make = || {
-        let mut p = slopes(12, 12, 5);
-        let mut sockets = Sockets::new(vec![1, 0, 3, 2]);
-        for v in 0..5 {
-            sockets.open(v, &[0, 1, 2, 3]);
-        }
-        let c = Connected::new(p.graph(), (0..144).collect(), &[0, 1], sockets).anchors(&[0, 143]);
-        p.with(Box::new(c)).unwrap();
-        p.with(Box::new(Count::new((0..144).collect(), &[0, 1], 30, 90))).unwrap();
-        p
-    };
+    let make = walkable_slopes;
     let whole = sliced(make(), 5, Budgets::default(), u64::MAX, false);
     assert_eq!(whole.0, Status::Solved, "{:?}", whole.2.as_ref().map(|c| c.kind));
     for slice in [1, 2, 7] {
@@ -385,15 +375,7 @@ fn fixed_cells_are_pins_that_hold_through_restarts() {
 
 #[test]
 fn counts_and_runs_give_the_same_answer_for_the_same_seed() {
-    let make = || {
-        let mut p = slopes(12, 12, 5);
-        p.with(Box::new(Count::new((0..144).collect(), &[4], 10, 20))).unwrap();
-        for r in 0..12 {
-            p.with(Box::new(MaxRun::line((0..12).map(|x| r * 12 + x).collect(), &[0, 1], 3))).unwrap();
-        }
-        p.with(Box::new(MaxRun::ring((0..12).collect(), &[2], 4))).unwrap();
-        p
-    };
+    let make = counted_slopes;
     let whole = sliced(make(), 5, Budgets::default(), u64::MAX, false);
     assert_eq!(whole.0, Status::Solved, "{:?}", whole.2.as_ref().map(|c| c.kind));
     for slice in [1, 2, 7] {
@@ -464,6 +446,201 @@ fn the_same_seed_gives_the_same_output() {
 /// The answer's hash and decisions for `slopes(24, 24, 6)`, seed 42.
 const GOLDEN: (u64, u64) = (9_100_760_494_398_964_143, 547);
 
+/// 4 nodes all pairwise different over 3 variants: the edges see it only after decisions, so
+/// every run backtracks to the end.
+fn all_different() -> Problem {
+    let mut g = Graph::builder(4, 1);
+    let mut cb = Compat::builder(3, 1);
+    for a in 0..4 {
+        for b in (0..4).filter(|&b| b != a) {
+            g.edge(a, b, 0);
+            if a < 3 && b < 3 {
+                cb.allow(0, a, b);
+            }
+        }
+    }
+    Problem::new(g.build().unwrap(), cb.build().unwrap(), vec![1, 1, 1]).unwrap()
+}
+
+/// Slopes on 12 by 12 whose low cells walk from corner to corner, 30 to 90 of them.
+fn walkable_slopes() -> Problem {
+    let mut p = slopes(12, 12, 5);
+    let mut sockets = Sockets::new(vec![1, 0, 3, 2]);
+    for v in 0..5 {
+        sockets.open(v, &[0, 1, 2, 3]);
+    }
+    let c = Connected::new(p.graph(), (0..144).collect(), &[0, 1], sockets).anchors(&[0, 143]);
+    p.with(Box::new(c)).unwrap();
+    p.with(Box::new(Count::new((0..144).collect(), &[0, 1], 30, 90))).unwrap();
+    p
+}
+
+/// Slopes on 12 by 12 with 10 to 20 peaks, short low runs along each row, a ring on the first.
+fn counted_slopes() -> Problem {
+    let mut p = slopes(12, 12, 5);
+    p.with(Box::new(Count::new((0..144).collect(), &[4], 10, 20))).unwrap();
+    for r in 0..12 {
+        p.with(Box::new(MaxRun::line((0..12).map(|x| r * 12 + x).collect(), &[0, 1], 3))).unwrap();
+    }
+    p.with(Box::new(MaxRun::ring((0..12).collect(), &[2], 4))).unwrap();
+    p
+}
+
+/// A random graph of `n` nodes and `edges` edges (both ways) coloured with 3 colours, no two
+/// joined alike, weighted 1 to 3: near the threshold, so a search backtracks a lot (salt 1 of
+/// 60 nodes solves after hundreds; salt 4 has no solution).
+fn colouring(n: u32, edges: u32, salt: u64) -> Problem {
+    let mut d = Dice::new(salt);
+    let mut g = Graph::builder(n, 1);
+    let mut seen = std::collections::BTreeSet::new();
+    while seen.len() < edges as usize {
+        let (a, b) = (d.below(n as u64) as u32, d.below(n as u64) as u32);
+        if a != b && seen.insert((a.min(b), a.max(b))) {
+            g.edge(a, b, 0).edge(b, a, 0);
+        }
+    }
+    let mut cb = Compat::builder(3, 1);
+    for a in 0..3 {
+        for b in (0..3).filter(|&b| b != a) {
+            cb.allow(0, a, b);
+        }
+    }
+    Problem::new(g.build().unwrap(), cb.build().unwrap(), vec![1, 2, 3]).unwrap()
+}
+
+/// Whether the next step is a decision's: nothing queued, no propagator waiting, no failure.
+fn quiet(s: &Solver) -> bool {
+    s.core.queue.is_empty() && s.core.pending.iter().all(Vec::is_empty) && s.core.failed.is_none()
+}
+
+/// A solve one step at a time, each decision recorded in order (the one node a decision step
+/// leaves with a single variant: seen from outside, so it holds however `pick` finds it),
+/// until it ends or, at a quiet step, `until` decisions are made.
+fn picks(s: &mut Solver, until: u64) -> Vec<(Node, Variant)> {
+    let n = s.problem().graph().nodes();
+    let mut out = vec![];
+    while !(s.stats().decisions >= until && quiet(s)) {
+        let before = s.stats().decisions;
+        let sizes: Vec<u32> = (0..n).map(|x| s.size(x)).collect();
+        let status = s.run(1);
+        if s.stats().decisions > before {
+            let decided: Vec<Node> = (0..n).filter(|&x| s.size(x) != sizes[x as usize]).collect();
+            assert_eq!(decided.len(), 1, "a decision step changes one node, not {decided:?}");
+            out.push((decided[0], bits::first_one(s.domain(decided[0])).unwrap()));
+        }
+        if status != Status::Paused {
+            break;
+        }
+    }
+    out
+}
+
+/// FNV-1a of a decision sequence, each node then its variant.
+fn fnv_of(picks: &[(Node, Variant)]) -> u64 {
+    picks.iter().flat_map(|&(x, v)| [x as u64, v as u64]).fold(0xcbf2_9ce4_8422_2325u64, |h, k| (h ^ k).wrapping_mul(0x0000_0100_0000_01b3))
+}
+
+/// Undoes the store from outside the search, as a restart does (the one place a test does it
+/// to a running solver: a pick structure kept beside the store must hear of it here too).
+fn undo(s: &mut Solver, mark: usize) {
+    s.core.undo_to(mark);
+}
+
+/// A pick-order case: its name, its problem, the seed and the budgets.
+type PickCase = (&'static str, fn() -> Problem, u64, Budgets);
+
+/// The pick order, pinned before `pick` stops scanning every node: each case's decisions in
+/// order, their count and hash (`fnv_of`), so another way of finding the least `(entropy >>
+/// 6, noise, index)` must pick the same node every time, through backtracks, restarts and an
+/// undo from outside. A changed hash names the case; its first decisions are printed.
+#[test]
+fn the_pick_order_is_pinned() {
+    let unlimited = Budgets::unlimited();
+    let restarting = Budgets { steps: u64::MAX, backtracks: 1, restarts: 2 };
+    let cases: [PickCase; 14] = [
+        ("slopes 6x6 seed 1", || slopes(6, 6, 5), 1, Budgets::DEFAULT),
+        ("slopes 6x6 seed 2", || slopes(6, 6, 5), 2, Budgets::DEFAULT),
+        ("slopes 6x6 seed 3", || slopes(6, 6, 5), 3, Budgets::DEFAULT),
+        ("slopes 24x24 seed 42", || slopes(24, 24, 6), 42, Budgets::DEFAULT),
+        ("slopes 24x24 seed 43", || slopes(24, 24, 6), 43, Budgets::DEFAULT),
+        ("slopes 32x32 seed 9", || slopes(32, 32, 8), 9, Budgets::DEFAULT),
+        ("walkable slopes seed 5", walkable_slopes, 5, Budgets::DEFAULT),
+        ("counted slopes seed 5", counted_slopes, 5, Budgets::DEFAULT),
+        ("colouring 60 salt 1, backtracking", || colouring(60, 126, 1), 9, unlimited),
+        ("colouring 60 salt 4, searched out", || colouring(60, 126, 4), 9, unlimited),
+        ("all different, searched out", all_different, 3, unlimited),
+        ("colouring 60 salt 7, restarting", || colouring(60, 126, 7), 9, restarting),
+        ("colouring 40 salt 7, restarting", || colouring(40, 84, 7), 9, restarting),
+        ("all different, restarting", all_different, 3, restarting),
+    ];
+    let mut got = vec![];
+    for (name, make, seed, budgets) in cases {
+        let mut s = Solver::new(make(), seed, budgets).unwrap();
+        let p = picks(&mut s, u64::MAX);
+        assert_ne!(s.run(1), Status::Paused, "{name}: ended");
+        assert_eq!(p.len() as u64, s.stats().decisions, "{name}: every decision seen");
+        got.push((name, p, s.stats()));
+    }
+    // the cases do what they're named for
+    let stats = |name: &str| got.iter().find(|g| g.0 == name).unwrap().2;
+    assert_eq!(stats("slopes 24x24 seed 42").decisions, GOLDEN.1, "the golden's solve");
+    for name in ["colouring 60 salt 1, backtracking", "colouring 60 salt 4, searched out", "all different, searched out"] {
+        assert!(stats(name).backtracks > 0 && stats(name).restarts == 0, "{name}: {:?}", stats(name));
+    }
+    for name in ["colouring 60 salt 7, restarting", "colouring 40 salt 7, restarting", "all different, restarting"] {
+        assert!(stats(name).restarts > 0, "{name}: {:?}", stats(name));
+    }
+    // undone from outside at a quiet step, to a mark mid-search then to the root: the nodes
+    // given back their choices are picked again (free slopes never backtrack, so the frames
+    // past the mark are never popped)
+    let mut s = Solver::new(slopes(16, 16, 5), 7, Budgets::DEFAULT).unwrap();
+    let mut p = picks(&mut s, 40);
+    let mark = s.core.store.mark();
+    p.extend(picks(&mut s, 80));
+    undo(&mut s, mark);
+    s.audit().unwrap();
+    p.extend(picks(&mut s, 120));
+    let root = s.root_mark.unwrap();
+    undo(&mut s, root);
+    s.audit().unwrap();
+    p.extend(picks(&mut s, u64::MAX));
+    let sol = s.solution().unwrap_or_else(|| panic!("undone: {:?}", s.conflict().map(|c| c.kind)));
+    let g = s.problem().graph();
+    assert!((0..g.nodes()).all(|a| g.out(a).iter().all(|e| sol.variants[a as usize].abs_diff(sol.variants[e.to as usize]) <= 1)), "undone: not a solution");
+    assert!(p.len() > 256 + 80, "undone: decided again ({})", p.len());
+    let stats = s.stats();
+    got.push(("slopes 16x16 seed 7, undone twice", p, stats));
+
+    let wrong: Vec<String> = got
+        .iter()
+        .zip(PICK_ORDER)
+        .filter(|((name, p, _), want)| (*name, p.len(), fnv_of(p)) != *want)
+        .map(|((name, p, st), _)| format!("(\"{name}\", {}, {}), // {:?}, first {:?}", p.len(), fnv_of(p), st, &p[..p.len().min(8)]))
+        .collect();
+    assert_eq!(got.len(), PICK_ORDER.len());
+    assert!(wrong.is_empty(), "the pick order moved:\n{}", wrong.join("\n"));
+}
+
+/// Each case's decisions and their hash, as the full scan picks them (backtracks: 291 and
+/// 2,770 for the colourings searched, restarts: 2 and 1 for those restarting).
+const PICK_ORDER: [(&str, usize, u64); 15] = [
+    ("slopes 6x6 seed 1", 34, 5_811_427_374_152_251_767),
+    ("slopes 6x6 seed 2", 34, 5_454_105_246_561_198_384),
+    ("slopes 6x6 seed 3", 34, 2_492_840_761_885_540_583),
+    ("slopes 24x24 seed 42", 547, 14_572_781_140_957_437_093),
+    ("slopes 24x24 seed 43", 537, 4_175_052_000_328_949_473),
+    ("slopes 32x32 seed 9", 916, 5_210_852_735_553_819_751),
+    ("walkable slopes seed 5", 146, 8_785_068_060_487_746_169),
+    ("counted slopes seed 5", 126, 14_956_388_790_730_421_507),
+    ("colouring 60 salt 1, backtracking", 311, 4_930_095_164_581_402_416),
+    ("colouring 60 salt 4, searched out", 2770, 14_755_583_351_656_098_093),
+    ("all different, searched out", 5, 10_536_858_700_553_212_350),
+    ("colouring 60 salt 7, restarting", 43, 17_765_966_845_510_970_829),
+    ("colouring 40 salt 7, restarting", 19, 3_461_941_925_595_954_682),
+    ("all different, restarting", 6, 14_429_558_677_323_462_599),
+    ("slopes 16x16 seed 7, undone twice", 374, 6_811_531_233_501_994_108),
+];
+
 #[test]
 fn failures_say_why() {
     // a pin leaving nothing: at the root
@@ -492,20 +669,7 @@ fn failures_say_why() {
 
 #[test]
 fn backtracking_restarts_then_gives_up() {
-    // 4 nodes all pairwise different over 3 variants: the edges see it only after decisions
-    let make = || {
-        let mut g = Graph::builder(4, 1);
-        let mut cb = Compat::builder(3, 1);
-        for a in 0..4 {
-            for b in (0..4).filter(|&b| b != a) {
-                g.edge(a, b, 0);
-                if a < 3 && b < 3 {
-                    cb.allow(0, a, b);
-                }
-            }
-        }
-        Problem::new(g.build().unwrap(), cb.build().unwrap(), vec![1, 1, 1]).unwrap()
-    };
+    let make = all_different;
     let c = run(make(), 3, Budgets { steps: u64::MAX, backtracks: 0, restarts: 2 }).unwrap_err();
     assert_eq!((c.kind, c.stats.restarts, c.is_proof()), (ConflictKind::Budget(BudgetKind::Backtracks), 2, false));
     assert_eq!(run(make(), 3, Budgets::unlimited()).unwrap_err().kind, ConflictKind::Contradiction);
@@ -558,7 +722,7 @@ fn entropy_sums_hold_at_the_limits() {
         s.audit().unwrap();
         let (rs, rt, rh) = reference(s.problem().weights(), bits::ones(s.domain(0)).collect::<Vec<_>>().into_iter());
         assert_eq!((s.sums(0).0 as u128, s.sums(0).1 as u128, s.entropy(0) as u128), (rs, rt, rh), "vector {k} halved");
-        s.core.store.undo_to(mark);
+        s.core.undo_to(mark);
         s.audit().unwrap();
         assert_eq!(s.size(0), 4096);
     }
@@ -592,7 +756,7 @@ fn taking_and_giving_back_every_bit_keeps_the_sums() {
     let Solver { core, problem, .. } = &mut s;
     assert_eq!(core.cut(problem, 0, &bits::mask(130, &[129]), false), Err(Fail { node: Some(0) }), "the last one empties it");
     for m in marks.into_iter().rev() {
-        s.core.store.undo_to(m);
+        s.core.undo_to(m);
         s.audit().unwrap();
     }
     assert_eq!(s.size(0), 130);
@@ -669,3 +833,4 @@ fn no_file_of_the_module_dodges_the_grep() {
         assert!(DECISION_PATH.iter().any(|(n, _)| n == f) || TEST_ONLY.contains(&f.as_str()), "{f} is in neither list");
     }
 }
+

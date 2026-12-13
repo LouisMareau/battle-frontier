@@ -34,10 +34,12 @@ impl Store {
         self.trail.len()
     }
 
-    pub(super) fn undo_to(&mut self, mark: usize) {
+    /// Puts back everything past `mark`; `undone` hears each index restored.
+    fn undo_with(&mut self, mark: usize, mut undone: impl FnMut(usize)) {
         while self.trail.len() > mark {
             let (i, old) = self.trail.pop().unwrap();
             self.data[i as usize] = old;
+            undone(i as usize);
         }
     }
 
@@ -71,6 +73,9 @@ pub(super) struct Core {
     pub(super) failed: Option<Cause>,
     /// the first node emptied since this was last cleared (even if a propagator let it pass)
     pub(super) emptied: Option<Node>,
+    /// nodes whose size, `S` or `T` changed since the solver last looked (for its pick queue)
+    pub(super) dirty: Vec<Node>,
+    is_dirty: Vec<bool>,
 }
 
 impl Core {
@@ -88,7 +93,39 @@ impl Core {
         data.extend(std::iter::repeat_n(m as u64, n));
         data.extend(std::iter::repeat_n(s, n));
         data.extend(std::iter::repeat_n(t, n));
-        Core { store: Store::new(data), n, w, queue: VecDeque::new(), in_queue: vec![false; n], watch_start: vec![0; n + 1], watch: vec![], pending: vec![], failed: None, emptied: None }
+        Core { store: Store::new(data), n, w, queue: VecDeque::new(), in_queue: vec![false; n], watch_start: vec![0; n + 1], watch: vec![], pending: vec![], failed: None, emptied: None, dirty: vec![], is_dirty: vec![false; n] }
+    }
+
+    /// The one way to undo during a search: the store goes back to `mark`, and every node
+    /// whose size changed back is noted dirty (a change to its domain always changes its size).
+    pub(super) fn undo_to(&mut self, mark: usize) {
+        let (sizes, n) = (self.n * self.w, self.n);
+        let (dirty, is_dirty) = (&mut self.dirty, &mut self.is_dirty);
+        self.store.undo_with(mark, |i| {
+            if (sizes..sizes + n).contains(&i) {
+                let x = i - sizes;
+                if !is_dirty[x] {
+                    is_dirty[x] = true;
+                    dirty.push(x as Node);
+                }
+            }
+        });
+    }
+
+    fn note(&mut self, node: Node) {
+        if !self.is_dirty[node as usize] {
+            self.is_dirty[node as usize] = true;
+            self.dirty.push(node);
+        }
+    }
+
+    /// The dirty nodes, handed over in `into` (emptied first) and forgotten.
+    pub(super) fn take_dirty(&mut self, into: &mut Vec<Node>) {
+        for &x in &self.dirty {
+            self.is_dirty[x as usize] = false;
+        }
+        into.clear();
+        std::mem::swap(&mut self.dirty, into);
     }
 
     /// Learns who watches what (each list sorted and unique).
@@ -152,6 +189,9 @@ impl Core {
         if size == 0 {
             self.emptied.get_or_insert(node);
             return Err(Fail { node: Some(node) });
+        }
+        if size > 1 {
+            self.note(node);
         }
         self.touch(node);
         Ok(true)

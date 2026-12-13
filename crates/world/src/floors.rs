@@ -25,7 +25,8 @@ pub const SIDES: [(i32, i32); 4] = [(0, -1), (1, 0), (0, 1), (-1, 0)];
 /// The word an edge says to face out of the cells laid, when the set has it.
 pub const RIM: &str = "rim";
 
-/// What one laying may spend: the solver's measured default.
+/// What one laying of a window may spend: the solver's measured default. A whole-set lay
+/// (`lay`) spends `Budgets::for_cells` of its cells instead, the same up to 3,125 cells.
 pub const BUDGETS: Budgets = Budgets::DEFAULT;
 
 /// A tile laid on a cell: the prop, its quarter turns clockwise (seen from above), and
@@ -174,6 +175,7 @@ fn whole_of(content: &Content, set: &str, ways: &[Way], cells: &[(i32, i32)], fi
 /// `cells` laid with `set`'s tiles (each one once, in any order), `fixed` the cells laid
 /// already round them; the same seed, the same floor. A set with no tiles, or no cells, lays
 /// nothing (`Ok`, empty). When no floor fits, or the solver gives up: `Unlaid`, nothing laid.
+/// Its budgets grow with the cells (`Budgets::for_cells`), so a large floor lays whole.
 pub fn lay(content: &Content, set: &str, cells: &[(i32, i32)], fixed: &HashMap<(i32, i32), Laid>, seed: u64) -> Result<BTreeMap<(i32, i32), Laid>, Unlaid> {
     let ways = ways(content, set);
     let cells: Vec<(i32, i32)> = cells.iter().copied().collect::<BTreeSet<_>>().into_iter().collect();
@@ -182,7 +184,7 @@ pub fn lay(content: &Content, set: &str, cells: &[(i32, i32)], fixed: &HashMap<(
     }
     crate::solves::FLOORS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let unlaid = |why: Why, at: Option<u32>| Unlaid { set: set.to_string(), why, at: at.map(|n| cells[n as usize]), cells: cells.clone() };
-    let solved = whole_of(content, set, &ways, &cells, fixed).and_then(|w| wfc::solve(w.problem()?, seed, BUDGETS));
+    let solved = whole_of(content, set, &ways, &cells, fixed).and_then(|w| wfc::solve(w.problem()?, seed, Budgets::for_cells(cells.len())));
     match solved {
         Err(e) => Err(unlaid(Why::Build(e), None)),
         Ok(Err(c)) => {
@@ -505,6 +507,20 @@ mod tests {
         // a building floor of it: nothing laid, the floor's cells named
         let b = Building { id: "hall".into(), cells: vec!["##".into()], floors: vec![content::Floor { tile: "odd".into(), ..Default::default() }], ..Default::default() };
         assert_eq!(floor_laid(&b, 0, &c, &b.cells()).unwrap_err().cells, vec![(0, 0), (1, 0)]);
+    }
+
+    #[test]
+    fn whole_lays_keep_their_budgets_small_and_grow_them_large() {
+        // up to 3,125 cells (windows, the golden cases, every committed floor) nothing moves
+        for cells in [0, 1, 9 * 7, 25 * 25, 64 * 48, 3_125] {
+            assert_eq!(Budgets::for_cells(cells), Budgets::DEFAULT, "{cells} cells");
+        }
+        assert_eq!(BUDGETS, Budgets::DEFAULT, "windows keep the default");
+        assert_eq!(GROWTH.budgets, Budgets::DEFAULT);
+        // past it, 32 steps a cell; backtracks and restarts as ever
+        assert_eq!(Budgets::for_cells(3_126), Budgets { steps: 100_032, ..Budgets::DEFAULT });
+        assert_eq!(Budgets::for_cells(256 * 256), Budgets { steps: 2_097_152, ..Budgets::DEFAULT });
+        assert_eq!(Budgets::for_cells(usize::MAX).steps, u64::MAX, "saturates");
     }
 
     #[test]

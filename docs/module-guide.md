@@ -179,7 +179,7 @@ The editor says it in the bottom bar, and the Solve section of the Strokes panel
 - `A wall and a fence both go through 4, 4: one stroke piece a cell`: two styles meet in one cell; move one stroke.
 - `The path from 1, 1 can't join "cell:0,0" and "cell:6,4": a gap of 6 cells between 3, 0 and 6, 4`: the path's anchors are not on one connected part.
 - `The path climbs or drops between 2, 2 and 3, 2: its pieces are flat`: the ground steps between two cells of one stroke.
-- `... the solver gave up after 100000 steps ...: Re-roll tries another seed`: not a proof; Re-roll lays it from the next seed.
+- `... the solver gave up after 100000 steps ...: Re-roll tries another seed`: not a proof; Re-roll lays it from the next seed. (The number is the step allowance: 100,000 for a window, and for a whole floor of more than 3,125 cells 32 steps a cell, so a big floor's report names a bigger number.)
 
 ### When a volume window can't be laid
 

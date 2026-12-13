@@ -2,7 +2,8 @@
 //! entropy node decided by a weighted draw, chronological backtracking that bans the value
 //! refuted, restarts, all counted in steps so a solve can be paused and resumed.
 
-use std::collections::BTreeMap;
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BinaryHeap};
 
 use super::bits;
 use super::compat::Compat;
@@ -123,6 +124,19 @@ impl Budgets {
     /// measured needs about 800); two restarts.
     pub const DEFAULT: Budgets = Budgets { steps: 100_000, backtracks: 1_000, restarts: 2 };
 
+    /// Steps a cell a whole-set lay may take. Measured: the bench's flagstones take about 5
+    /// a cell (4.96 at 142 by 142, the first square `DEFAULT` stopped) and the benchmark's
+    /// hardest kits that don't backtrack 17 to 27 a node, so 32 leaves headroom over both.
+    pub const STEPS_PER_CELL: u64 = 32;
+
+    /// A whole-set lay of `cells` cells: `DEFAULT`, its steps raised to `STEPS_PER_CELL` a
+    /// cell once that is more. Up to 3,125 cells (every window round an edit, the golden
+    /// cases) it is `DEFAULT` exactly; a 256 by 256 floor gets 2,097,152 steps.
+    pub const fn for_cells(cells: usize) -> Budgets {
+        let steps = Budgets::STEPS_PER_CELL.saturating_mul(cells as u64);
+        Budgets { steps: if steps > Budgets::DEFAULT.steps { steps } else { Budgets::DEFAULT.steps }, ..Budgets::DEFAULT }
+    }
+
     /// No limit: one run, searched to the end (a failure is then always a proof).
     pub fn unlimited() -> Budgets {
         Budgets { steps: u64::MAX, backtracks: u64::MAX, restarts: 0 }
@@ -201,6 +215,9 @@ struct Frame {
 
 const HISTORY: usize = 8;
 
+/// `(entropy >> 6, noise, index)`
+type Key = (u64, u32, Node);
+
 /// A solve that can be run a slice of steps at a time; however it is sliced, it ends the
 /// same as one `run(u64::MAX)`.
 pub struct Solver {
@@ -211,6 +228,13 @@ pub struct Solver {
     dice: Dice,
     /// each node's tie-break for this run
     noise: Vec<u32>,
+    /// the nodes to pick from, least key first; an entry whose node has since changed or has
+    /// no choice left is stale and dropped when it comes up (every node with a choice has one
+    /// entry with its current key, or is in `Core::dirty`)
+    picks: BinaryHeap<Reverse<Key>>,
+    /// the queue must be built again from every node (a new run's noise changes every key)
+    rebuild: bool,
+    fresh: Vec<Node>,
     frames: Vec<Frame>,
     started: bool,
     /// the restart this is (0: the first run)
@@ -262,6 +286,9 @@ impl Solver {
             budgets,
             dice: Dice::run(seed, 0),
             noise: vec![],
+            picks: BinaryHeap::new(),
+            rebuild: true,
+            fresh: vec![],
             frames: vec![],
             started: false,
             run: 0,
@@ -415,6 +442,7 @@ impl Solver {
     fn redraw(&mut self) {
         self.dice = Dice::run(self.seed, self.run);
         self.noise = (0..self.core.n).map(|_| (self.dice.next_u64() >> 32) as u32).collect();
+        self.rebuild = true;
     }
 
     /// A propagation step: every node `a` points at keeps only what `a` allows.
@@ -456,14 +484,38 @@ impl Solver {
         }
     }
 
-    /// The node to decide: the least `(entropy >> 6, noise, index)` of those with a choice.
-    fn pick(&self) -> Option<Node> {
-        (0..self.core.n as Node)
-            .filter(|&x| self.core.size(x) > 1)
-            .min_by_key(|&x| {
-                let (s, t) = self.core.sums(x);
-                (entropy(s, t) >> 6, self.noise[x as usize], x)
-            })
+    /// A node's place in the pick order (a total order: the index breaks ties).
+    fn key(&self, x: Node) -> Key {
+        let (s, t) = self.core.sums(x);
+        (entropy(s, t) >> 6, self.noise[x as usize], x)
+    }
+
+    /// The node to decide: the least `(entropy >> 6, noise, index)` of those with a choice,
+    /// from the queue kept in step with every change instead of a scan of every node.
+    fn pick(&mut self) -> Option<Node> {
+        let mut fresh = std::mem::take(&mut self.fresh);
+        self.core.take_dirty(&mut fresh);
+        // stale entries pile up between picks; past a few per node, start again from the nodes
+        if self.rebuild || self.picks.len() + fresh.len() > 4 * self.core.n + 64 {
+            self.rebuild = false;
+            let all: Vec<_> = (0..self.core.n as Node).filter(|&x| self.core.size(x) > 1).map(|x| Reverse(self.key(x))).collect();
+            self.picks = BinaryHeap::from(all);
+        } else {
+            for &x in &fresh {
+                if self.core.size(x) > 1 {
+                    self.picks.push(Reverse(self.key(x)));
+                }
+            }
+        }
+        self.fresh = fresh;
+        while let Some(&Reverse(k)) = self.picks.peek() {
+            let x = k.2;
+            if self.core.size(x) > 1 && self.key(x) == k {
+                return Some(x);
+            }
+            self.picks.pop();
+        }
+        None
     }
 
     /// A decision step: one variant drawn by weight, the rest taken away.
@@ -514,7 +566,7 @@ impl Solver {
         };
         self.stats.backtracks += 1;
         self.run_backtracks += 1;
-        self.core.store.undo_to(f.mark);
+        self.core.undo_to(f.mark);
         if self.run_backtracks > self.budgets.backtracks {
             if self.run < self.budgets.restarts {
                 self.restart();
@@ -532,7 +584,7 @@ impl Solver {
 
     /// The next run: back to the root's fixpoint, new dice.
     fn restart(&mut self) {
-        self.core.store.undo_to(self.root_mark.unwrap());
+        self.core.undo_to(self.root_mark.unwrap());
         self.frames.clear();
         self.run += 1;
         self.run_backtracks = 0;
