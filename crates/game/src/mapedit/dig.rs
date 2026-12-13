@@ -114,9 +114,15 @@ impl MapEditor {
         }
     }
 
-    /// A stroke ends: if it dug nothing, its undo step is taken back.
+    /// A stroke ends: the detail round what it dug laid again, in its undo step; if it dug
+    /// nothing, its undo step is taken back.
     pub(super) fn dig_stroke_ends(&mut self) {
-        if !self.dig.dug && self.undo.pop().is_some() {
+        if self.dig.dug {
+            self.need_buildings = true;
+            if let Some(said) = self.relay_detail() {
+                self.status.push_str(&said);
+            }
+        } else if self.undo.pop().is_some() {
             self.dirty = self.dig.was_dirty;
         }
         self.dig.dug = false;

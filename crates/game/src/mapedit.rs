@@ -1668,6 +1668,7 @@ impl MapEditor {
                 self.map.set_level(x, z, level);
                 sunk |= level < 0 && level != content::ABYSS;
                 self.need_ground = true;
+                self.stroke_ground = true;
                 // what stood on the old ground keeps standing on it
                 self.need_trees = true;
                 // a ramp's cells are on one level: one painted to another, it's gone (and what
@@ -1687,6 +1688,18 @@ impl MapEditor {
         // water beside it, a word (and no water added)
         if sunk && self.status == said && !self.water_near(centre, self.level) {
             self.status = format!("Level {} under no water: nothing shows the sea over it yet; paint water around it (it's painted all the same)", self.level);
+        }
+    }
+
+    /// A Ground stroke ends: when it changed the ground or its terrain, the detail round what
+    /// it changed is laid again, in the stroke's own undo step.
+    fn ground_stroke_ends(&mut self) {
+        if !self.stroke_ground {
+            return;
+        }
+        self.need_buildings = true;
+        if let Some(said) = self.relay_detail() {
+            self.status.push_str(&said);
         }
     }
 
@@ -3050,9 +3063,7 @@ impl MapEditor {
             } else if let (Tool::Ground, true, Some(i)) = (self.tool, self.jump.on, self.jump.selected) {
                 self.remove_jump(i);
             } else if let Some(i) = self.selected_building.take() {
-                self.checkpoint();
-                self.map.buildings.remove(i);
-                self.need_buildings = true;
+                self.delete_building(i);
             } else {
                 self.delete_selected();
             }
@@ -3063,14 +3074,8 @@ impl MapEditor {
                 if self.tool == Tool::Build && self.draft.is_some() {
                     self.build_keys(dir * step, false);
                 } else if let Some(i) = self.selected_building {
-                    if dir > 0.0 {
-                        self.turn_building(i);
-                    } else {
-                        // a quarter back is three quarters forward
-                        for _ in 0..3 {
-                            self.turn_building(i);
-                        }
-                    }
+                    // a quarter back is three quarters forward
+                    self.turn_building(i, if dir > 0.0 { 1 } else { 3 });
                 } else if self.tool == Tool::Place {
                     self.turn = (self.turn + dir * step).rem_euclid(360.0);
                 } else {
@@ -3182,6 +3187,9 @@ impl MapEditor {
             }
             if self.stroke && self.tool == Tool::Blocks {
                 self.blocks_stroke_ends();
+            }
+            if self.stroke && self.tool == Tool::Ground {
+                self.ground_stroke_ends();
             }
             if self.tool == Tool::Strokes {
                 self.strokes_released();
@@ -3355,7 +3363,7 @@ impl MapEditor {
                     }
                 }
                 if let (Some(i), true, true) = (self.selected_building, primary_released, self.stroke) {
-                    self.settle(i);
+                    self.building_moved(i);
                 }
                 // a prop moves to other cells, where there's room; tweaked, within its own; one
                 // along a ramp, onto another ramp

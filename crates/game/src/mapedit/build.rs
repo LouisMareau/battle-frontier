@@ -331,7 +331,7 @@ impl MapEditor {
         self.need_buildings = true;
     }
 
-    fn open_design(&mut self) {
+    pub(super) fn open_design(&mut self) {
         let taken = self.taken(self.draft.as_ref().and_then(|d| d.editing));
         let Some(d) = &mut self.draft else { return };
         if d.cells.is_empty() {
@@ -390,7 +390,7 @@ impl MapEditor {
         baked.changed
     }
 
-    fn confirm_building(&mut self) {
+    pub(super) fn confirm_building(&mut self) {
         self.bake_draft();
         let taken = self.taken(self.draft.as_ref().and_then(|d| d.editing));
         let Some(d) = &mut self.draft else { return };
@@ -428,6 +428,10 @@ impl MapEditor {
         self.selected_building = Some(i);
         self.tool = super::Tool::Select;
         self.status = format!("{} is on the map: walls block, doors let you in", self.map.buildings[i].name);
+        // the detail round its cells laid again, in the same undo step
+        if let Some(said) = self.relay_detail() {
+            self.status.push_str(&said);
+        }
     }
 
     /// Drops the draft: an edit leaves the building as it was, selected.
@@ -451,6 +455,16 @@ impl MapEditor {
         self.map.buildings[i] = b;
         self.need_buildings = true;
         true
+    }
+
+    /// A building's drag from Select ends (its one undo step taken at the drag's first move):
+    /// the ground under it levelled and the detail round where it was and is laid again.
+    pub(super) fn building_moved(&mut self, i: usize) {
+        self.status = format!("{} moved", self.map.buildings[i].name);
+        self.settle(i);
+        if let Some(said) = self.relay_detail() {
+            self.status.push_str(&said);
+        }
     }
 
     /// Levels the ground under a building to its floor and clears tree areas from it (and
@@ -1360,7 +1374,7 @@ impl MapEditor {
                 self.start_building(Some(i));
             }
             if ui.button("Turn").on_hover_text("A quarter turn (Q / E)").clicked() {
-                self.turn_building(i);
+                self.turn_building(i, 1);
             }
             let export = ui.button("To Blender").on_hover_text("This building as a .glb");
             super::mark("uiExportBuilding", &export);
@@ -1368,10 +1382,7 @@ impl MapEditor {
                 self.export_building(i);
             }
             if ui.button("Delete").on_hover_text("Delete").clicked() {
-                self.checkpoint();
-                self.map.buildings.remove(i);
-                self.selected_building = None;
-                self.need_buildings = true;
+                self.delete_building(i);
             }
             let t = ui.button("Make a template").on_hover_text("This building with what's inside and outside it, to put down again anywhere (Select's Templates)");
             super::mark("uiTemplateBuilding", &t);
@@ -1382,16 +1393,38 @@ impl MapEditor {
         hint(ui, "It fills its cells: it stays where it was built. Edit changes it, Turn turns it on its cells.");
     }
 
-    pub(super) fn turn_building(&mut self, i: usize) {
-        let turned = self.map.buildings[i].turned();
+    /// A building turned `quarters` quarter turns on its cells, one undo step with the detail
+    /// round it laid again.
+    pub(super) fn turn_building(&mut self, i: usize, quarters: usize) {
+        let mut turned = self.map.buildings[i].clone();
+        for _ in 0..quarters {
+            turned = turned.turned();
+        }
         let taken = self.taken(Some(i));
         if turned.map_cells().iter().any(|&(x, z)| !self.map.inside(x, z) || taken.contains(&(x, z))) {
             self.status = "No room to turn it there".into();
             return;
         }
         self.checkpoint();
+        self.status = format!("{} turned", turned.name);
         self.map.buildings[i] = turned;
         self.settle(i);
+        if let Some(said) = self.relay_detail() {
+            self.status.push_str(&said);
+        }
+    }
+
+    /// A building off the map, its railings with it; its cells are open ground again and the
+    /// detail round them is laid again, one undo step.
+    pub(super) fn delete_building(&mut self, i: usize) {
+        self.checkpoint();
+        let b = self.map.buildings.remove(i);
+        self.selected_building = None;
+        self.need_buildings = true;
+        self.status = format!("{} deleted", b.name);
+        if let Some(said) = self.relay_detail() {
+            self.status.push_str(&said);
+        }
     }
 
     /// Q/E and Delete while designing: on what's selected inside or outside; with nothing

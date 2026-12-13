@@ -320,6 +320,13 @@ impl MapEditor {
                         self.swimmable = None;
                         let renamed = if s.renamed.is_empty() { String::new() } else { format!(" ({})", s.renamed.iter().map(|(a, b)| format!("{a} is {b} here")).collect::<Vec<_>>().join(", ")) };
                         self.status = format!("Put down {}: {}{renamed}", t.name, t.summary());
+                        // its buildings levelled the ground under them: the detail round them
+                        // laid again, in the same undo step
+                        if !s.buildings.is_empty() {
+                            if let Some(said) = self.relay_detail() {
+                                self.status.push_str(&said);
+                            }
+                        }
                         crate::platform::set_hook("stamped", &format!("{id}@{},{}", corner[0], corner[1]));
                     }
                     Err(e) => self.status = e,
