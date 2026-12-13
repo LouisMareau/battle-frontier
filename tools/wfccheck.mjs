@@ -7,8 +7,11 @@
 //    its own (the engine-world test walkability_agrees_with_unreached_floors);
 // 3. the golden cases (tests/fixtures/wfc_golden.json: floors, the block house's volumes, a
 //    yard's strokes) laid natively (tests/golden.rs) and in the built site (tools/goldencheck.mjs,
-//    WebAssembly): the same lines on both targets.
-// cargo test runs 1 to 3's native parts in CI too; the site part needs a build (trunk build
+//    WebAssembly): the same lines on both targets;
+// 4. constraints as data (tests/declared_constraints.rs): a kit whose records declare a count
+//    and a walk, read from disk, grown from blocks then laid again round an edit, its counts
+//    and walkways kept and the map outside the window untouched, or nothing laid (D2).
+// cargo test runs 1 to 4's native parts in CI too; the site part needs a build (trunk build
 // --release) and Chrome, so it's here only. native: skip the site. fixture=PATH: another golden
 // fixture for both (a planted one, to see them fail). Prints each part's time; exits 1 when a
 // part fails.
@@ -48,6 +51,7 @@ for (const line of fuzz.out.split('\n').filter((l) => /^(volume|curves|detail)_\
 run('walkability oracle against the solver\'s connectivity', 'cargo', ['test', '-p', 'engine-world', '--test', 'walk_oracle']);
 run('walkability against a walk of its own', 'cargo', ['test', '-p', 'engine-world', '--lib', 'walkability_agrees_with_unreached_floors']);
 run('golden cases laid natively as pinned', 'cargo', ['test', '-p', 'engine-world', '--test', 'golden'], golden);
+run('constraints declared in data kept through growth and D2', 'cargo', ['test', '-p', 'engine-world', '--test', 'declared_constraints']);
 if (native) {
   console.log('skip the golden cases in the built site (native)');
 } else {

@@ -174,6 +174,18 @@ floor set's laying and its recipe.
 - `cargo run -p engine-world --bin bake-maps` lays the set floors and holes' railings of
   buildings in maps saved before the editor kept them in the map file (`--temporary`:
   `temporary/` too), and writes only the maps that change.
+- The volume kit's meshes (the Blocks tool's pieces, `content/data/modules` with `"layer":
+  "volume"`): `blender --background --factory-startup --python-exit-code 1 --python
+  tools/blender/make_block_kit.py -- [PROJECT] [--only ID ...]` builds each from its
+  `occupancy` in its node's cube (the faces between its filled and empty blocks, on the cube's
+  middle planes, bevelled; nothing on the cube's walls, so a piece meets any neighbour) and
+  writes the `.glb` its `mesh` names. Named pieces add a look of their own (by id, in
+  `build`: the house's plaster, timber and window, the roof's tiles and ridge, the stairs'
+  grooves, a `roof_chimney`), cut into the faces; only the chimney rises, clear of the walls.
+  The same records give the same bytes, run after run. `laid.rs`'s
+  `the_kits_meshes_load_inside_their_blocks` checks every piece stays in its blocks.
+  `python tools/make_module_meshes.py` still makes a placeholder box mesh for a new module,
+  and keeps a mesh it didn't write unless `--force`.
 - A model made elsewhere: put it in `content/assets/models/` and set `"model":
   "models/<file>.glb"` in the prop's record; or drop the `.glb` on the editor's asset
   browser, which writes the record (its size measured, its first light read from the file).

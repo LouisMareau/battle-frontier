@@ -5,8 +5,10 @@
 //! the kit's global constraints, if it has any, see the rest through their summaries
 //! (`wfc::local::Whole::window`). A window that fails grows by `step` up to `r_max`; past that
 //! nothing is laid (decision D2): the bake stays as it was and the window's nodes are reported
-//! unsolved, never a module breaking the rules. With the starter kit (no global constraint)
-//! a window can't fail: the plain module of every code mates with whatever stands round it.
+//! unsolved, never a module breaking the rules. The kit's global constraints are those its
+//! records declare (`count`, `walk`: `Kit::declared_globals`) and any the rules add
+//! (`Rules::globals`). With the starter kit (no global constraint) a window can't fail: the
+//! plain module of every code mates with whatever stands round it.
 //!
 //! What's laid replaces the volume records inside the window only (`commit`), in their order,
 //! all at once: a record outside it is never touched, and one inside whose module stays is
@@ -46,7 +48,8 @@ pub struct Rules<'a> {
     pub kit: &'a Kit,
     /// applied in id order
     pub recipes: Vec<&'a Recipe>,
-    /// the kit's global constraints over a map's nodes (`Dual::of`; none for the starter kit)
+    /// global constraints over a map's nodes (`Dual::of`) on top of those the kit's records
+    /// declare (`Kit::declared_globals`); none for the starter kit
     pub globals: &'a dyn Fn(&Dual) -> Vec<Global>,
     pub growth: Growth,
 }
@@ -182,11 +185,13 @@ pub fn forced<'r>(map: &WorldMap, recipes: &[&'r Recipe], node: DualNode) -> Vec
 }
 
 /// A node's choices before the solve: the variants filling its blocks (`super::domain`), then
-/// each tag a recipe forces there, when some of them carry it (else that recipe is passed over).
+/// each tag a recipe forces there, when some of the variants filling them carry it (those a
+/// recipe keeps for where it forces their tag too; else that recipe is passed over).
 fn narrowed(kit: &Kit, map: &WorldMap, recipes: &[&Recipe], node: DualNode, c: u8) -> Vec<u64> {
     let mut mask = super::domain(kit, c);
     for tag in forced(map, recipes, node) {
-        let with: Vec<Variant> = bits::ones(&mask).filter(|&v| kit.variants()[v as usize].faces.iter().flatten().any(|t| t.name == tag)).collect();
+        let fill = (0..kit.variants().len() as Variant).filter(|&v| kit.variants()[v as usize].occupancy == c && (bits::contains(&mask, v) || kit.recipe_only(v)));
+        let with: Vec<Variant> = fill.filter(|&v| kit.variants()[v as usize].faces.iter().flatten().any(|t| t.name == tag)).collect();
         if !with.is_empty() {
             mask = bits::mask(kit.variants().len() as u32, &with);
         }
@@ -270,7 +275,10 @@ fn solve_nodes(map: &WorldMap, rules: &Rules, freed: &[DualNode], also: &[DualNo
     edit.sort();
     edit.dedup();
     let baked: Vec<Variant> = baked.iter().map(|b| b.unwrap_or(0)).collect();
-    let whole = Whole { graph: dual.graph.clone(), compat: kit.compat().clone(), weights: kit.weights().to_vec(), pins: vec![], globals: (rules.globals)(&dual) };
+    // the kit's own constraints (its records' `count` and `walk`), then the rules' extra ones
+    let mut globals = kit.declared_globals(&dual);
+    globals.extend((rules.globals)(&dual));
+    let whole = Whole { graph: dual.graph.clone(), compat: kit.compat().clone(), weights: kit.weights().to_vec(), pins: vec![], globals };
     let growth = &rules.growth;
     let mut r = growth.r;
     loop {

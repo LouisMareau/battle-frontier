@@ -95,7 +95,7 @@ fn what_is_wrong_with_a_detail_piece_is_said() {
             "slot on the stroke layer: only detail modules have one",
             "needs on the stroke layer: only detail modules have it",
             "max_run on the stroke layer: only detail modules have it",
-            "count on the stroke layer: only detail modules have it"
+            "count on the stroke layer: only detail and volume modules have it"
         ]
     );
     // a style is a stroke's or a detail piece's

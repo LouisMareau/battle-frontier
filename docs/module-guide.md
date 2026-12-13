@@ -7,7 +7,7 @@ You need a clone of the repository, the `content` tool (`cargo run -p engine-con
 ## The steps, whatever you add
 
 1. **Write the file(s)** in `content/data/modules/` (and, for a new stroke style, one entry in `content/data/settings/world.json`).
-2. **Make the model**: `python tools/make_module_meshes.py` writes a grey placeholder for every module that names a mesh (volume and stroke modules); a real model is a `.glb` in `content/assets/models/`.
+2. **Make the model.** A **volume** module: run Blender on `tools/blender/make_block_kit.py` (below); it builds the piece from its `occupancy`, the same bytes every run. A **stroke** module: `python tools/make_module_meshes.py` writes a grey placeholder for every module that names a mesh, and keeps a mesh it didn't write unless `--force`. Either way a real model is a `.glb` in `content/assets/models/`.
 3. **Run the checks**, and read every line they print: `cargo run -p engine-content --bin content -- format`, then `-- check`. `format` rewrites every file that isn't in the standard layout, so it may touch files that aren't yours: look at `git status` and commit only your own.
 4. **Run the tests and the solver check**: `cargo test --workspace`, then `node tools/wfccheck.mjs`. Some tests describe the committed kit and will fail on a new piece until you update them: see **Tests that pin the committed kit**. Then try it in the editor.
 
@@ -41,7 +41,7 @@ so your `stone_post` has the same faces, and the same mates: its east face `s:10
 
 Then:
 
-1. `python tools/make_module_meshes.py`: writes `content/assets/models/stone_post.glb` (a box per filled block). Without it the check says the mesh file is missing.
+1. Make the model with Blender installed: `blender --background --factory-startup --python-exit-code 1 --python tools/blender/make_block_kit.py -- . --only stone_post` (run from the repository root; `.` is the project). It writes `content/assets/models/stone_post.glb`: the faces between the filled block and its empty neighbours, bevelled, with nothing on the cube's walls so it meets any neighbour. Without a model the check says the mesh file is missing. **Don't use the grey placeholder for a volume module** (`make_module_meshes.py`): its box has a face on each wall of the cube, and `the_kits_meshes_load_inside_their_blocks` fails with `a face on its cube's wall`.
 2. `cargo run -p engine-content --bin content -- format` keeps the file in the standard layout (it leaves out default values).
 3. `cargo run -p engine-content --bin content -- check`. A tagged module needs a plain one with the same blocks, so the solver has something to fall back on; `pillar_corner` does that. If you used other blocks, add a plain module for them (`"plain": true`, no tags), or the check says `no plain module fills its blocks (low 0001, high 0000) in every way it's laid: add one with "plain": true, for the solver to fall back on`.
 4. Open the editor, **Blocks** tool, and put a block where a corner of a wall meets the ground. The piece appears wherever its shape and tags fit, never where they don't. If it never appears, see **When nothing shows up** below.
@@ -113,6 +113,30 @@ Then `python tools/make_module_meshes.py`. *It knows only the looks of `path`, `
 2. The check does not tell you a junction kind is missing from the kit. The editor does, when a stroke needs it: `The picket has no tee piece for 5, 3`. So draw a line, a corner, a branch (tee) and a crossing on a test map.
 3. Open the editor, **Strokes** tool: `picket` is in its style list. Draw a long line (more than 4 cells): posts appear at most every 4 cells. Draw it again with **Re-roll** to see other choices. Save, and the map keeps `strokes` and `modules` as in `docs/maps.md`.
 
+## Example 3: constraints and a recipe, in data
+
+A volume module can say how many of it a map or a building must hold, and where people walk. A recipe forces a tagged piece where blocks make a pattern. Both are data; neither changes the starter kit's maps, because the starter kit declares no `count` or `walk`.
+
+**A count.** In the module's file, `"count": { "min": 1, "max": 1, "scope": "map" }` says exactly one in the whole map; scope `building` says it for each building (blocks a cell or more apart are two buildings). Leave out `min` or `max` for no bound there, not both. The solver keeps it when it re-lays a window around an edit. If it can't, the window grows, and at its largest the editor says it can't be laid and keeps what was there.
+
+**A walk.** `"walk": ["north", "south"]` lists the faces of a module one walks through (turned and mirrored with it). Each building's walkable nodes must then stay in one piece: two of them are joined where both walk through the faces they share. Don't give a module a `walk` that no other can meet.
+
+**A recipe.** Copy `content/data/recipes/chimney.json` and its module `roof_chimney.json` (`docs/modules.md`, **Write a recipe**). The module carries the recipe's tag, so it is laid only where the recipe forces it, never freely. Make its mesh as in Example 1, and `content/data/maps/recipe_roofs.json` shows how a map with the pattern comes out.
+
+Run `-- format` and `-- check`. Expect one of these if something is wrong (copied from the tests):
+
+| The check says | What to do |
+| --- | --- |
+| `count scope "group": map, building` | a volume module counts over `map` or `building` |
+| `count: min 3 above max 2` | fix the bounds |
+| `count: no min and no max: it limits nothing` | give a bound or drop `count` |
+| `walk "top": no such face (north, east, south, west, up, down)` | use one of the six faces |
+| `walk on a module filling nothing: nobody walks there` | `walk` is for a module that fills blocks |
+| `modules: layer volume: no two walk modules meet through faces they both walk through: ...` | add a face to `walk`, or a module that meets it |
+| `pattern [0, 0, 0]: no volume module fills low 1111, high 0000 with the tag "chimney" on a face: it's never forced` | a recipe's tag has no module: add one |
+
+A test that loads a kit from data only, grows a volume and re-solves it is `crates/world/tests/declared_constraints.rs`, and `node tools/wfccheck.mjs` runs it as the step "constraints declared in data kept through growth and D2". *Watch out:* the shipped `chimney` recipe forces the middle of any flat roof exactly three tops long, so a count that needs those tops walkable can't be kept there.
+
 ## Tests that pin the committed kit
 
 Four tests describe the kit in `content/data/modules/` as it is today, so a new module or style makes them fail. That is expected: update them in the same pull request, and say so in its description. Run `cargo test --workspace` and read which fail.
@@ -120,7 +144,7 @@ Four tests describe the kit in `content/data/modules/` as it is today, so a new 
 | Test | What it pins | Fails when | How to update it |
 | --- | --- | --- | --- |
 | `the_sample_kit_passes_with_its_coverage` (`crates/content/src/module.rs`) | the stroke pieces and their variants, and the volume sample's counts (27 variants, "7 of 70" and "7 of 55") | you add a stroke module (it reads every stroke file in the folder) or change one of the nine sample volume modules | by hand, and there are two asserts. The first is the count of stroke pieces, `(9, 19)`: change it to what the failure shows (`(9, 26)` after the `picket` example). The second is a formula for the stroke variants, `3 * (4 + 2 + 4 + 4 + 1 + 1) + 2`: do not copy a number into it, add your style's variants to it (the `picket` example adds 18, so 50 becomes 68). |
-| `the_sample_kits_meshes_load_as_their_blocks` (`crates/world/src/laid.rs`) | the number of volume modules that name a mesh, and that each mesh is a box per filled block | you add a volume module with a `mesh` (the count is now one more) | by hand: raise the `63` in its last assert, and keep the comment beside it true. Its meshes must come from `make_module_meshes.py`. |
+| `the_kits_meshes_load_inside_their_blocks` (`crates/world/src/laid.rs`) | that every volume mesh stays in its node's cube, touches the cube's walls only where its blocks are, has no face on a wall and 1 to 1,500 triangles; and a floor of 63 volume modules with a mesh | the mesh is a placeholder box, or reaches outside its blocks | remake the mesh with `make_block_kit.py` (Example 1). The count is a floor (`>= 63`), so a new module never fails it; leave the `63` alone. |
 | `a_house_of_blocks_gets_walls_corners_roof_and_stairs` (`crates/world/src/volume.rs`) | the house in `content/data/maps/block_house.json`, laid again by the solver | a new volume module changes what the solver picks for the house | `cargo test -p engine-world --lib volume::tests::write_the_house -- --ignored` rewrites `block_house.json`. The new map shows in the pull request's diff: read it, and say why the pieces moved. |
 | `the_golden_cases_lay_as_pinned` (`crates/world/tests/golden.rs`) | the lines of the committed golden cases in `crates/world/tests/fixtures/wfc_golden.json`, native and in the site | a module or style used by a golden case changes the pieces it lays | run `WFC_GOLDEN_WRITE=<case> cargo test -p engine-world --test golden` with the name of each case the failure shows (comma-separated for several): it lays those cases again and rewrites their `expected` lines. A name that is no case fails the test, and nothing is written. Then run `cargo test --workspace` again (the write run itself may fail once; the rerun must pass). `WFC_GOLDEN_WRITE=1` only fills a case whose `expected` is empty (a new case) and never overwrites one. The changed lines show in the diff; then run `node tools/wfccheck.mjs` so the site lays the same lines. |
 
@@ -175,4 +199,4 @@ The editor says it in the bottom bar, and the Solve section of the Strokes panel
 
 Before a pull request that adds a module or a style, run `node tools/wfccheck.mjs` (`docs/maps.md`, **Solving, feedback and re-rolling**): its fuzz harness and golden cases hold the solver to its committed limits. A new module can change the golden lines and the house (above); the harness limits (`wfc_thresholds.json`) move only if a new kit makes solves take more steps, and then the new measure and its reason go in that file.
 
-<!-- checked: b9a3323+work | crates/content/src/module.rs, crates/content/src/model.rs, crates/content/src/lib.rs, crates/world/src/stroke_layer.rs, crates/world/src/solve_report.rs, content/data/modules/fence_run.json, content/data/modules/fence_tee.json, tools/make_module_meshes.py -->
+<!-- checked: f028de9+work | crates/content/src/module.rs, crates/content/src/model.rs, crates/content/src/lib.rs, crates/world/src/stroke_layer.rs, crates/world/src/solve_report.rs, crates/world/src/laid.rs, crates/world/src/kit.rs, content/data/modules/fence_run.json, content/data/modules/fence_tee.json, content/data/recipes/chimney.json, tools/make_module_meshes.py, tools/blender/make_block_kit.py -->

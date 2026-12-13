@@ -1,0 +1,14 @@
+{
+  "id": "roof_chimney",
+  "layer": "volume",
+  "mesh": "models/roof_chimney.glb",
+  "weight": 1,
+  "mirror": true,
+  "occupancy": {
+    "low": "1111",
+    "high": "0000"
+  },
+  "tags": {
+    "up": "chimney"
+  }
+}

@@ -1,0 +1,43 @@
+{
+  "id": "chimney",
+  "layer": "volume",
+  "turns": true,
+  "pattern": [
+    {
+      "at": [0, 0, 0],
+      "occupancy": {
+        "low": "1111",
+        "high": "0000"
+      },
+      "tag": "chimney"
+    },
+    {
+      "at": [-1, 0, 0],
+      "occupancy": {
+        "low": "1111",
+        "high": "0000"
+      }
+    },
+    {
+      "at": [1, 0, 0],
+      "occupancy": {
+        "low": "1111",
+        "high": "0000"
+      }
+    },
+    {
+      "at": [-2, 0, 0],
+      "occupancy": {
+        "low": "0101",
+        "high": "0000"
+      }
+    },
+    {
+      "at": [2, 0, 0],
+      "occupancy": {
+        "low": "1010",
+        "high": "0000"
+      }
+    }
+  ]
+}

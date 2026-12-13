@@ -134,6 +134,36 @@ impl Dual {
         Dual::new(map, nodes_of(map))
     }
 
+    /// The pieces of the graph (nodes joined through their faces), each sorted, in the order of
+    /// their first node: a map's buildings, for the kit's `building` scope. Blocks a cell or
+    /// more apart are two pieces; blocks touching only at an edge or a corner are one.
+    pub fn components(&self) -> Vec<Vec<Node>> {
+        let n = self.nodes.len();
+        let mut piece = vec![usize::MAX; n];
+        let mut out: Vec<Vec<Node>> = vec![];
+        for start in 0..n {
+            if piece[start] != usize::MAX {
+                continue;
+            }
+            let p = out.len();
+            piece[start] = p;
+            let mut stack = vec![start as Node];
+            let mut nodes = vec![];
+            while let Some(a) = stack.pop() {
+                nodes.push(a);
+                for e in self.graph.out(a) {
+                    if piece[e.to as usize] == usize::MAX {
+                        piece[e.to as usize] = p;
+                        stack.push(e.to);
+                    }
+                }
+            }
+            nodes.sort_unstable();
+            out.push(nodes);
+        }
+        out
+    }
+
     /// The solver's node for a dual node, if it's in the set.
     pub fn index(&self, node: DualNode) -> Option<Node> {
         self.nodes.binary_search(&node).ok().map(|i| i as Node)
@@ -170,15 +200,12 @@ impl Dual {
 }
 
 /// A node's starting domain: the kit's variants whose blocks are exactly `code`, as the
-/// solver's words (`bits`).
+/// solver's words (`bits`), but those a recipe keeps for where it forces their tag
+/// (`Kit::recipe_only`), unless only they fill `code`.
 pub fn domain(kit: &Kit, code: u8) -> Vec<u64> {
-    let mut mask = vec![0; bits::words(kit.variants().len() as u32)];
-    for (i, v) in kit.variants().iter().enumerate() {
-        if v.occupancy == code {
-            bits::insert(&mut mask, i as u32);
-        }
-    }
-    mask
+    let fill: Vec<u32> = (0..kit.variants().len() as u32).filter(|&v| kit.variants()[v as usize].occupancy == code).collect();
+    let free: Vec<u32> = fill.iter().copied().filter(|&v| !kit.recipe_only(v)).collect();
+    bits::mask(kit.variants().len() as u32, if free.is_empty() { &fill } else { &free })
 }
 
 /// The kit of the game's volume modules (`Kit::of`), for a map's whole solve.
@@ -207,6 +234,7 @@ pub fn solve_whole(map: &WorldMap, kit: &Kit, seed: u32) -> Result<Result<Vec<co
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::wfc::local::Global;
     use crate::wfc::{bits, Dice};
     use content::socket::{class_key, occupancy_strings, Shape};
     use content::{Module, ModuleLayer, Occupancy};
@@ -534,5 +562,139 @@ mod tests {
         assert!(!lacking.is_empty() && lacking.iter().all(|&(_, c)| class_key(c, true) == corner));
         let c = solve(dual.problem(&k).unwrap(), 3, Budgets::default()).unwrap().unwrap_err();
         assert_eq!(c.kind, ConflictKind::Initial);
+    }
+
+    /// Two walls of `len` blocks, two high, along rows 1 and 4: two buildings (no node holds a
+    /// block of both).
+    fn two_walls(len: i32) -> WorldMap {
+        let mut m = WorldMap::new("walls", "Walls", len as usize + 3, 7, "grass");
+        m.level.fill(0);
+        for x in 1..=len {
+            for s in 0..2 {
+                m.blocks.push(block(x, 1, s));
+                m.blocks.push(block(x, 4, s));
+            }
+        }
+        m.blocks.sort_by_key(content::Block::key);
+        m
+    }
+
+    fn counted(m: Module, min: Option<u32>, max: Option<u32>, scope: &str) -> Module {
+        Module { count: Some(content::DetailCount { min, max, scope: scope.into() }), ..m }
+    }
+
+    #[test]
+    fn a_maps_buildings_are_the_pieces_of_its_nodes() {
+        let dual = Dual::of(&two_walls(5)).unwrap();
+        let pieces = dual.components();
+        assert_eq!(pieces.len(), 2);
+        let mut all: Vec<Node> = pieces.concat();
+        all.sort_unstable();
+        assert_eq!(all, (0..dual.nodes.len() as Node).collect::<Vec<_>>(), "every node once");
+        for p in &pieces {
+            let row = |x: Node| dual.nodes[x as usize].at[1] < 3;
+            assert!(p.is_sorted() && p.iter().all(|&x| row(x) == row(p[0])), "one wall each");
+        }
+    }
+
+    /// The starter kit's records declare nothing: its windows solve as they always have.
+    #[test]
+    fn the_starter_kit_declares_no_global() {
+        let content = content::disk::load(&root());
+        let k = kit(&content).unwrap();
+        let m = WorldMap::from_record(content.maps.get("block_house").expect("the house's test map"));
+        assert!(k.declared_globals(&Dual::of(&m).unwrap()).is_empty());
+        assert!(k.variants().iter().all(|v| v.walk == 0));
+    }
+
+    /// A module's `count` is a `Count` per scope: the whole map, or each building, over the
+    /// module's variants; a missing bound is 0 or the scope's size.
+    #[test]
+    fn a_counted_module_is_a_count_over_each_scope() {
+        let dual = Dual::of(&two_walls(5)).unwrap();
+        let brick = || module("brick", 0b0011_0011, true, false, &[("west", "brick".into()), ("east", "brick".into())]);
+        let mut modules = plain_kit();
+        modules.push(counted(brick(), Some(2), None, "building"));
+        let k = Kit::new(&modules, ModuleLayer::Volume).unwrap();
+        let set: Vec<u32> = (0..k.variants().len() as u32).filter(|&v| k.variants()[v as usize].module == "brick").collect();
+        assert!(!set.is_empty());
+        let want: Vec<Global> = dual
+            .components()
+            .into_iter()
+            .map(|nodes| Global::Count { max: nodes.len() as u32, nodes, set: set.clone(), min: 2, offset: 0 })
+            .collect();
+        assert_eq!(k.declared_globals(&dual), want);
+        modules.pop();
+        modules.push(counted(brick(), None, Some(3), "map"));
+        let k = Kit::new(&modules, ModuleLayer::Volume).unwrap();
+        let all: Vec<Node> = (0..dual.nodes.len() as Node).collect();
+        assert_eq!(k.declared_globals(&dual), [Global::Count { nodes: all, set, min: 0, max: 3, offset: 0 }]);
+        // the other layers' kits declare none here (the detail layer's rules lay its counts)
+        let rail = Module { id: "rail".into(), layer: ModuleLayer::Stroke, style: "fence".into(), mesh: "m.glb".into(), ..Default::default() };
+        assert!(Kit::new(&[rail], ModuleLayer::Stroke).unwrap().declared_globals(&dual).is_empty());
+    }
+
+    /// Modules with `walk` are the walkable members of a `Connected` per building, each variant
+    /// open on the faces its way of `walk` names.
+    #[test]
+    fn walk_modules_are_connected_per_building() {
+        let dual = Dual::of(&two_walls(5)).unwrap();
+        let mut modules = plain_kit();
+        modules.push(Module { walk: vec!["east".into(), "west".into()], ..module("walkway", 0b0011_0011, true, false, &[]) });
+        let k = Kit::new(&modules, ModuleLayer::Volume).unwrap();
+        let member: Vec<u32> = (0..k.variants().len() as u32).filter(|&v| k.variants()[v as usize].module == "walkway").collect();
+        let globals = k.declared_globals(&dual);
+        assert_eq!(globals.len(), 2, "one per wall");
+        for (g, piece) in globals.iter().zip(dual.components()) {
+            let Global::Connected { scope, member: m, sockets, anchors } = g else { panic!("{g:?}") };
+            assert_eq!((scope, m, anchors.len()), (&piece, &member, 0));
+            for &v in &member {
+                let walk = k.variants()[v as usize].walk;
+                assert_ne!(walk, 0);
+                for d in Dir::ALL {
+                    assert_eq!(sockets.opens(v, d.index() as u8), walk >> d.index() & 1 == 1, "{:?} {d:?}", k.variants()[v as usize].key());
+                    assert_eq!(sockets.opposite(d.index() as u8), Some(d.opposite().index() as u8));
+                }
+            }
+        }
+    }
+
+    /// A count the records declare reaches the window's solve as one the rules add in code
+    /// does: the same window grows, the same pieces are laid; and asked for more than the map
+    /// holds, nothing is laid (D2).
+    #[test]
+    fn a_declared_count_lays_as_the_same_count_in_code() {
+        use window::{relay, touched, Area, Rules, GROWTH};
+        let mut m = two_walls(25);
+        let change = (13, 1, 2);
+        m.blocks.push(block(change.0, change.1, change.2));
+        m.blocks.sort_by_key(content::Block::key);
+        let brick = module("brick", 0b0011_0011, true, false, &[("west", "brick".into()), ("east", "brick".into())]);
+        let mut modules = plain_kit();
+        modules.push(brick.clone());
+        let plain = Kit::new(&modules, ModuleLayer::Volume).unwrap();
+        // baked with no brick: the window must hold every one the count asks for
+        m.modules = solve_whole(&m, &Kit::new(&plain_kit(), ModuleLayer::Volume).unwrap(), 1).unwrap().unwrap();
+        let brick_codes: Vec<u8> = plain.variants().iter().filter(|v| v.module == "brick").map(|v| v.occupancy).collect();
+        let dual = Dual::of(&m).unwrap();
+        let area = Area::round(&touched(&[change]), 2);
+        let room = dual.nodes.iter().zip(&dual.codes).filter(|&(n, &c)| area.contains(*n) && brick_codes.contains(&c)).count() as u32;
+        let none = |_: &Dual| vec![];
+        for min in [room + 1, dual.nodes.len() as u32 + 1] {
+            modules.pop();
+            modules.push(counted(brick.clone(), Some(min), None, "map"));
+            let declared = Kit::new(&modules, ModuleLayer::Volume).unwrap();
+            let set: Vec<u32> = (0..plain.variants().len() as u32).filter(|&v| plain.variants()[v as usize].module == "brick").collect();
+            let in_code = move |d: &Dual| vec![Global::Count { nodes: (0..d.nodes.len() as Node).collect(), set: set.clone(), min, max: d.nodes.len() as u32, offset: 0 }];
+            let (mut a, mut b) = (m.clone(), m.clone());
+            let by_data = relay(&mut a, &Rules { kit: &declared, recipes: vec![], globals: &none, growth: GROWTH }, &[change]).unwrap();
+            let by_code = relay(&mut b, &Rules { kit: &plain, recipes: vec![], globals: &in_code, growth: GROWTH }, &[change]).unwrap();
+            assert_eq!(by_data, by_code, "min {min}");
+            assert_eq!((&a.modules, &a.wfc), (&b.modules, &b.wfc));
+            match by_data {
+                Ok(laid) => assert!(min == room + 1 && laid.area.r > 2, "grew past r 2: {}", laid.area.r),
+                Err(u) => assert!(min > room + 1 && u.r == GROWTH.r_max && a.modules == m.modules, "the bake kept"),
+            }
+        }
     }
 }

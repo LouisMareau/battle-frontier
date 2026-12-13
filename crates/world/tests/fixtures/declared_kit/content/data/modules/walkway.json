@@ -1,0 +1,17 @@
+{
+  "id": "walkway",
+  "layer": "volume",
+  "mesh": "models/ground_flat.glb",
+  "weight": 1,
+  "mirror": true,
+  "occupancy": {
+    "low": "1111",
+    "high": "0000"
+  },
+  "count": {
+    "min": 3,
+    "max": 5,
+    "scope": "building"
+  },
+  "walk": ["north", "east", "south", "west"]
+}

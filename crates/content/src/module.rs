@@ -39,6 +39,11 @@ pub const DETAIL_SLOTS: [&str; 4] = ["edge", "vertex", "face", "cell"];
 /// The scopes a detail piece's `count` may hold over.
 pub const COUNT_SCOPES: [&str; 3] = ["group", "run", "building"];
 
+/// The scopes a volume module's `count` may hold over: `map`, every node of the map's blocks;
+/// `building`, each piece of them joined through the nodes' faces (blocks a cell or more
+/// apart are two buildings).
+pub const VOLUME_COUNT_SCOPES: [&str; 2] = ["map", "building"];
+
 /// The detail faces a piece standing in a slot of this kind has.
 pub fn detail_faces(slot: &str) -> &'static [&'static str] {
     match slot {
@@ -158,10 +163,18 @@ fn is_zero(v: &u32) -> bool {
     *v == 0
 }
 
+/// Face names in the order of `FACES` (names that aren't faces last, by name).
+fn in_face_order<S: Serializer>(names: &[String], s: S) -> Result<S::Ok, S::Error> {
+    let mut names: Vec<&String> = names.iter().collect();
+    names.sort_by_key(|n| (FACES.iter().position(|f| f == n).unwrap_or(FACES.len()), n.as_str()));
+    s.collect_seq(names)
+}
+
 /// How many slots of a scope a detail piece may take (`Module::count`): `min` to `max` (each
 /// optional), the scope one of `COUNT_SCOPES` (`group`: the slots solved together, one style
 /// of one source; `run`: each run of edges between two junctions; `building`: every group of
-/// one building).
+/// one building). A volume module's counts the nodes laid with it, over one of
+/// `VOLUME_COUNT_SCOPES`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DetailCount {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -253,9 +266,19 @@ pub struct Module {
     /// for no limit)
     #[serde(default, skip_serializing_if = "is_zero")]
     pub max_run: u32,
-    /// how many slots of a scope a detail piece may take (detail layer)
+    /// how many slots of a scope a detail piece may take (detail layer), or how many nodes of a
+    /// scope a volume module may be laid on (volume layer: the kit's `Count` constraint)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub count: Option<DetailCount>,
+    /// the faces a person walks through, as authored (volume layer; turned and mirrored with
+    /// the module): its variants are the walkable ones of the kit's `Connected` constraint,
+    /// which keeps each building's walkable nodes in one piece. Written in face order.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        serialize_with = "in_face_order"
+    )]
+    pub walk: Vec<String>,
 }
 
 impl Default for Module {
@@ -278,6 +301,7 @@ impl Default for Module {
             needs: vec![],
             max_run: 0,
             count: None,
+            walk: vec![],
         }
     }
 }
@@ -398,10 +422,14 @@ impl Module {
             }
         }
         out.extend(self.detail_problems());
+        out.extend(self.volume_problems());
         if self.plain
-            && !(self.tags.is_empty() && self.sockets.is_empty() && self.not_next_to.is_empty())
+            && !(self.tags.is_empty()
+                && self.sockets.is_empty()
+                && self.walk.is_empty()
+                && self.not_next_to.is_empty())
         {
-            out.push("plain, so it has no tags, sockets or not_next_to".to_string());
+            out.push("plain, so it has no tags, sockets, walk or not_next_to".to_string());
         }
         if self.mesh.is_empty()
             && !self
@@ -437,13 +465,17 @@ impl Module {
             for (field, set) in [
                 ("needs", !self.needs.is_empty()),
                 ("max_run", self.max_run > 0),
-                ("count", self.count.is_some()),
             ] {
                 if set {
                     out.push(format!(
                         "{field} on the {layer} layer: only detail modules have it"
                     ));
                 }
+            }
+            if self.count.is_some() && self.layer != ModuleLayer::Volume {
+                out.push(format!(
+                    "count on the {layer} layer: only detail and volume modules have it"
+                ));
             }
             return out;
         }
@@ -487,6 +519,84 @@ impl Module {
         }
         out
     }
+
+    /// What's wrong with the volume layer's constraint fields: `count` (over a map or each
+    /// building) and `walk`, which only a volume module has.
+    fn volume_problems(&self) -> Vec<String> {
+        let mut out = vec![];
+        if self.layer != ModuleLayer::Volume {
+            if !self.walk.is_empty() {
+                out.push(format!(
+                    "walk on the {} layer: only volume modules have it",
+                    self.layer.name()
+                ));
+            }
+            return out;
+        }
+        let empty = self
+            .occupancy
+            .as_ref()
+            .and_then(Occupancy::bits)
+            .is_some_and(|b| b.iter().all(|&x| !x));
+        if let Some(c) = &self.count {
+            if !VOLUME_COUNT_SCOPES.contains(&c.scope.as_str()) {
+                out.push(format!(
+                    "count scope \"{}\": {}",
+                    c.scope,
+                    VOLUME_COUNT_SCOPES.join(", ")
+                ));
+            }
+            match (c.min, c.max) {
+                (Some(min), Some(max)) if min > max => {
+                    out.push(format!("count: min {min} above max {max}"))
+                }
+                (None, None) => out.push("count: no min and no max: it limits nothing".to_string()),
+                _ => {}
+            }
+            if empty {
+                out.push("count on a module filling nothing: no node holds it".to_string());
+            }
+        }
+        let mut seen: Vec<&str> = vec![];
+        for w in &self.walk {
+            if !FACES.contains(&w.as_str()) {
+                out.push(format!(
+                    "walk \"{w}\": no such face ({})",
+                    FACES.join(", ")
+                ));
+            }
+            if seen.contains(&w.as_str()) {
+                out.push(format!("walk names \"{w}\" twice"));
+            }
+            seen.push(w);
+        }
+        if empty && !self.walk.is_empty() {
+            out.push("walk on a module filling nothing: nobody walks there".to_string());
+        }
+        out
+    }
+
+    /// The faces of `walk` as bits by `Dir` index (`1 << d`), as authored; none for a name
+    /// that isn't a face.
+    pub fn walk_mask(&self) -> Option<u8> {
+        self.walk
+            .iter()
+            .try_fold(0u8, |m, w| Dir::from_name(w).map(|d| m | 1 << d.index()))
+    }
+}
+
+/// A walk mask (`Module::walk_mask`) laid mirrored first if `flip`, then turned `turn`
+/// quarters clockwise, as the module's tags are (`Tuple::variant`).
+pub fn walk_variant(mask: u8, turn: u8, flip: bool) -> u8 {
+    let mut out = 0u8;
+    for d in Dir::ALL.into_iter().filter(|d| mask >> d.index() & 1 == 1) {
+        let mut d = if flip { d.mirrored() } else { d };
+        for _ in 0..turn % 4 {
+            d = d.turned();
+        }
+        out |= 1 << d.index();
+    }
+    out
 }
 
 /// The most variants one layer's kit may have (the solver's `MAX_VARIANTS`; a world test ties
@@ -525,6 +635,8 @@ pub struct ModuleVariant {
     pub faces: Vec<Option<Tag>>,
     /// the module's `not_next_to`
     pub not_next_to: Vec<String>,
+    /// the faces one walks through in this way, by `Dir` index (volume layer; 0 elsewhere)
+    pub walk: u8,
 }
 
 impl ModuleVariant {
@@ -620,20 +732,25 @@ pub fn module_variants(m: &Module) -> Vec<ModuleVariant> {
                 occupancy,
                 faces,
                 not_next_to: m.not_next_to.clone(),
+                walk: 0,
             })
             .collect();
     }
+    // where one walks through, as authored (volume layer)
+    let mut walk = 0;
     if m.layer == ModuleLayer::Volume {
-        let Some(base) = Tuple::of(m) else {
+        let (Some(base), Some(mask)) = (Tuple::of(m), m.walk_mask()) else {
             return vec![];
         };
+        walk = mask;
         let flips: &[bool] = if m.mirror { &[false, true] } else { &[false] };
-        let mut seen: Vec<Tuple> = vec![];
+        // two ways differing only by where one walks through stay two
+        let mut seen: Vec<(Tuple, u8)> = vec![];
         for &flip in flips {
             for turn in 0..4 {
-                let t = base.variant(turn, flip);
+                let t = (base.variant(turn, flip), walk_variant(walk, turn, flip));
                 if !seen.contains(&t) {
-                    kept.push((turn, flip, t.occupancy, t.tags.to_vec()));
+                    kept.push((turn, flip, t.0.occupancy, t.0.tags.to_vec()));
                     seen.push(t);
                 }
             }
@@ -671,6 +788,7 @@ pub fn module_variants(m: &Module) -> Vec<ModuleVariant> {
             occupancy,
             faces,
             not_next_to: m.not_next_to.clone(),
+            walk: walk_variant(walk, turn, flip),
         })
         .collect()
 }
@@ -790,6 +908,16 @@ pub fn kit_problems<'a>(
             v.turn,
             u8::from(v.flip),
             toward(layer, face)
+        ));
+    }
+    // walkable pieces that can never stand walk face to walk face: no two walkable nodes join
+    let walking = variants.iter().any(|v| v.walk != 0);
+    let joins = |a: &ModuleVariant, b: &ModuleVariant| {
+        (0..6).any(|d| a.walk >> d & 1 == 1 && b.walk >> layer.opposite(d) & 1 == 1 && a.mates(d, b))
+    };
+    if layer == ModuleLayer::Volume && walking && !variants.iter().any(|a| variants.iter().any(|b| joins(a, b))) {
+        out.push(format!(
+            "modules: layer {name}: no two walk modules meet through faces they both walk through: walkable nodes never join, so a building holds one at most"
         ));
     }
     if layer == ModuleLayer::Volume {
@@ -1336,7 +1464,7 @@ mod tests {
                 plain: true,
                 ..corner()
             }),
-            ["plain, so it has no tags, sockets or not_next_to"]
+            ["plain, so it has no tags, sockets, walk or not_next_to"]
         );
         assert_eq!(
             said(&Module {
@@ -1533,6 +1661,91 @@ mod tests {
         assert_eq!(
             c.modules.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(),
             want
+        );
+    }
+
+    fn walkway() -> Module {
+        serde_json::from_str(
+            r#"{ "id": "walkway", "layer": "volume", "mesh": "models/walkway.glb", "weight": 1, "mirror": true,
+                "occupancy": { "low": "1111", "high": "0000" }, "walk": ["south", "north"],
+                "count": { "min": 1, "scope": "building" } }"#,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_volume_module_reads_and_writes_count_and_walk() {
+        let m = walkway();
+        assert_eq!(m.count, Some(DetailCount { min: Some(1), max: None, scope: "building".into() }));
+        let text = to_text(&m);
+        assert!(text.contains("\"count\": {\n    \"min\": 1,\n    \"scope\": \"building\"\n  }"), "{text}");
+        assert!(text.contains("\"walk\": [\"north\", \"south\"]"), "written in face order: {text}");
+        let back: Module = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, Module { walk: vec!["north".into(), "south".into()], ..m.clone() });
+        assert_eq!(to_text(&back), text);
+        // without them, neither is written
+        let bare = to_text(&Module { count: None, walk: vec![], ..m });
+        assert!(!bare.contains("\"count\"") && !bare.contains("\"walk\""), "{bare}");
+        assert!(said(&walkway()).is_empty(), "{:?}", said(&walkway()));
+        assert!(said(&Module { count: Some(DetailCount { min: None, max: Some(2), scope: "map".into() }), ..walkway() }).is_empty());
+    }
+
+    #[test]
+    fn what_is_wrong_with_a_volume_count_or_walk_is_said() {
+        let count = |min, max, scope: &str| Some(DetailCount { min, max, scope: scope.into() });
+        let with = |c| Module { count: c, walk: vec![], ..walkway() };
+        assert_eq!(said(&with(count(Some(1), None, "group"))), ["count scope \"group\": map, building"]);
+        assert_eq!(said(&with(count(Some(3), Some(2), "map"))), ["count: min 3 above max 2"]);
+        assert_eq!(said(&with(count(None, None, "map"))), ["count: no min and no max: it limits nothing"]);
+        let air = Some(Occupancy { low: "0000".into(), high: "0000".into() });
+        assert_eq!(
+            said(&Module { occupancy: air.clone(), mesh: String::new(), ..walkway() }),
+            ["count on a module filling nothing: no node holds it", "walk on a module filling nothing: nobody walks there"]
+        );
+        let walk = |w: &[&str]| Module { walk: w.iter().map(|s| s.to_string()).collect(), count: None, ..walkway() };
+        assert_eq!(said(&walk(&["top"])), ["walk \"top\": no such face (north, east, south, west, up, down)"]);
+        assert_eq!(said(&walk(&["north", "up", "north"])), ["walk names \"north\" twice"]);
+        assert_eq!(said(&Module { plain: true, ..walk(&["north"]) }), ["plain, so it has no tags, sockets, walk or not_next_to"]);
+        // walk is the volume layer's; count the volume and detail layers'
+        assert_eq!(
+            said(&Module { walk: vec!["north".into()], count: count(Some(1), None, "map"), ..rail() }),
+            ["count on the stroke layer: only detail and volume modules have it", "walk on the stroke layer: only volume modules have it"]
+        );
+        // the content check says them under the module's file
+        let mut c = Content::default();
+        c.add(Space::Content, "modules/walkway.json", serde_json::to_value(walk(&["top"])).unwrap()).unwrap();
+        assert!(c.validate().contains(&"modules/walkway: walk \"top\": no such face (north, east, south, west, up, down)".to_string()), "{:?}", c.validate());
+    }
+
+    #[test]
+    fn walk_turns_and_mirrors_with_the_module() {
+        let n = 1 << Dir::North.index();
+        let e = 1 << Dir::East.index();
+        let up = 1 << Dir::Up.index();
+        assert_eq!(walk_variant(n | up, 1, false), e | up);
+        assert_eq!(walk_variant(e, 0, true), 1 << Dir::West.index());
+        assert_eq!(walk_variant(e, 1, true), 1 << Dir::North.index(), "mirrored first, then turned");
+        // a flat top turns into itself, but its walk doesn't: each way it's walked is kept
+        let one_way = Module { walk: vec!["north".into()], ..walkway() };
+        let ways: Vec<(u8, bool, u8)> = module_variants(&one_way).iter().map(|v| (v.turn, v.flip, v.walk)).collect();
+        assert_eq!(ways, [(0, false, n), (1, false, e), (2, false, 1 << Dir::South.index()), (3, false, 1 << Dir::West.index())]);
+        // through both ends, half of them are the same
+        assert_eq!(module_variants(&walkway()).iter().map(|v| v.walk).collect::<Vec<_>>(), [n | 1 << Dir::South.index(), e | 1 << Dir::West.index()]);
+        // without walk, a flat top is one variant, as before
+        assert_eq!(module_variants(&Module { walk: vec![], ..walkway() }).len(), 1);
+    }
+
+    #[test]
+    fn walk_modules_that_never_meet_are_said() {
+        let said_kit = |ms: &[Module]| kit_problems(ms, ModuleLayer::Volume).into_iter().filter(|p| p.contains("walk modules")).collect::<Vec<_>>();
+        let plain = Module { id: "flat".into(), plain: true, walk: vec![], count: None, ..walkway() };
+        let both = said_kit(&[walkway(), plain.clone()]);
+        assert!(both.is_empty(), "two walkways meet north to south: {both:?}");
+        // walked through only upward: two never stand up face to down face (a flat top's up is air)
+        let up = Module { walk: vec!["up".into()], ..walkway() };
+        assert_eq!(
+            said_kit(&[up, plain]),
+            ["modules: layer volume: no two walk modules meet through faces they both walk through: walkable nodes never join, so a building holds one at most"]
         );
     }
 }

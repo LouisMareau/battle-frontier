@@ -125,13 +125,16 @@ only for a module filling nothing or everything), `weight` (1 to 65535), and whe
 `mirror`, `plain`, `occupancy` (volume: `low` and `high`, four of `0`/`1` each, north-west,
 north-east, south-west, south-east), `tags` (volume, by face: `north`, `east`, `south`,
 `west`, `up`, `down`; a face left out mates any), `sockets` (the other layers: one on every
-face) and `not_next_to` (module ids). The check names any of these out of place; the
+face), `not_next_to` (module ids), and the kit's constraints on a volume module: `count`
+(`{ "min": 1, "scope": "building" }`, scope `map` or `building`) and `walk` (the faces one
+walks through: the walkable nodes of a building stay in one piece). The check names any of these out of place; the
 contract is `docs/research/wfc-modules-format.md`. It also checks each layer's modules as one
 kit: a variant (a module turned or mirrored) that nothing can stand beside, a module whose
 blocks no `plain` module fills, and more variants than the solver takes (4096); and it notes
 how many of the 70 ways to fill a node (55 counting mirrors) the plain modules cover. The
-sample kit is the nine modules here, laid out in `maps/module_kit.json`; their placeholder
-meshes (a box per filled block) come from `python tools/make_module_meshes.py`. How to write
+sample kit is the nine modules here, laid out in `maps/module_kit.json`; the volume
+kit's meshes come from `tools/blender/make_block_kit.py` (a placeholder box per filled block
+for a new module: `python tools/make_module_meshes.py`). How to write
 one, and how to add one to the kit: `docs/modules.md`. A step-by-step guide with a worked
 module, a worked stroke style and what the check and the editor say when it goes wrong:
 `docs/module-guide.md`.

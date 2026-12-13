@@ -51,7 +51,8 @@ So `"low": "0001"` fills only the south-east block of the low slab. `"high": "00
 | `slot` | what a `detail` module stands on: `edge`, `vertex`, `face` or `cell` (detail only, required there) |
 | `needs` | the tags a `detail` slot must carry for the piece to be laid there; written sorted (detail only) |
 | `max_run` | the most pieces of this module in a row along a run of slots (detail edge pieces only; left out when 0) |
-| `count` | `{ "min": 1, "max": 4, "scope": "group" }`: how many of this module a scope holds (detail only) |
+| `count` | `{ "min": 1, "max": 4, "scope": "group" }`: how many of this module a scope holds. On a `detail` module the scope is `group`, `run` or `building` (below); on a `volume` module it is `map` (every node of the map's blocks) or `building` (each piece of them: blocks a cell or more apart are two buildings, blocks touching at an edge or a corner one), and the kit turns it into a `Count` constraint of the solve. Leave out `min` or `max` for no bound there, not both |
+| `walk` | the faces of a `volume` module one walks through, as authored: `["north", "south"]`, turned and mirrored with the module. The kit keeps the walkable nodes of each building in one piece (a `Connected` constraint over every module with `walk`, no anchor). Written in face order; left out when empty (volume only) |
 | `not_next_to` | module ids it is never laid beside, in any turn; written in order |
 
 A field with its default value is left out when the file is saved. Run `cargo run -p engine-content --bin content -- format` and the files keep the standard layout.
@@ -123,7 +124,17 @@ Each message is printed with `modules/<id>: ` in front for a module, or as the `
 | `tags east: "cap@1": @k points a profile on up and down only` | move `@k` to `up` or `down`, or drop it |
 | `sockets: none on end (every face of a detail edge piece has one)` | put a socket on each face of its slot kind |
 | `no style: a stroke module says the stroke style it's laid for` | add `style` |
-| `plain, so it has no tags, sockets or not_next_to` | a plain module is untagged: drop `plain`, or the tags |
+| `plain, so it has no tags, sockets, walk or not_next_to` | a plain module is untagged: drop `plain`, or the tags |
+| `count scope "group": map, building` | a volume module counts over the map or each building |
+| `count: min 3 above max 2` | swap or fix the bounds |
+| `count: no min and no max: it limits nothing` | give a `min` or a `max`, or drop `count` |
+| `count on a module filling nothing: no node holds it` | count a module that fills blocks |
+| `count on the stroke layer: only detail and volume modules have it` | drop `count` from a stroke module |
+| `walk "top": no such face (north, east, south, west, up, down)` | use one of the six faces |
+| `walk names "north" twice` | name each face once |
+| `walk on the stroke layer: only volume modules have it` | drop `walk` (stroke and detail modules) |
+| `walk on a module filling nothing: nobody walks there` | put `walk` on a module that fills blocks |
+| `modules: layer volume: no two walk modules meet through faces they both walk through: walkable nodes never join, so a building holds one at most` | no walk module can stand beside another with both walking through the faces they share: add a face to `walk`, or a module that meets it |
 | `no mesh: only a module filling nothing or everything draws none` | name its `.glb`; the check also says when the file is missing |
 | `not_next_to "arch", no such module` | fix the id, or remove it |
 | `modules: layer volume: wall_run (turn 0, mirror 0) has no mate to the east` | that variant has nothing it can stand beside there: add a module with a face that fits (check the tag, or the shape), or fix the tag |
@@ -136,7 +147,7 @@ A **dead variant** (the `has no mate` line) is checked for the whole kit togethe
 
 ## The sample kit
 
-The sample kit is nine of the modules in `content/data/modules/` (the starter house kit below adds the rest), all `volume`, with placeholder models of one box per filled block. Together they make 27 variants, and no variant is dead.
+The sample kit is nine of the modules in `content/data/modules/` (the starter house kit below adds the rest), all `volume`, with real models made by `tools/blender/make_block_kit.py` (the faces between filled and empty blocks, bevelled, nothing on the cube's walls). Together they make 27 variants, and no variant is dead.
 
 | id | low / high | tags | plain | weight |
 | --- | --- | --- | --- | --- |
@@ -159,7 +170,7 @@ Say you want a plain module: a piece with no tags that any neighbour of the righ
 1. Copy a plain file in `content/data/modules/` (`pillar_run.json`) to `<new_id>.json`. Set `id` to the same name, in lowercase.
 2. Set `occupancy` for the blocks it fills. Keep `"plain": true`, `"mirror": true` and leave `tags` out. Pick a `weight` (1 is normal).
 3. Set `mesh` to `models/<new_id>.glb`.
-4. Make the model. For a placeholder, run `python tools/make_module_meshes.py`: it writes a grey box for every filled block of every module that names a mesh. A real model is a `.glb` in `content/assets/models/`, modelled in the node's cube (one cell wide, one level high, its middle the origin; x east, y up, z south).
+4. Make the model. For a placeholder, run `python tools/make_module_meshes.py`: it writes a grey box for every filled block of every module that names a mesh, and keeps a mesh it didn't write unless you pass `--force`. For the kit's own look, run `blender --background --factory-startup --python-exit-code 1 --python tools/blender/make_block_kit.py -- . --only <new_id>` (`tools/blender/README.md`); the same record gives the same bytes. A real model is a `.glb` in `content/assets/models/`, modelled in the node's cube (one cell wide, one level high, its middle the origin; x east, y up, z south).
 5. Run `cargo run -p engine-content --bin content -- format`, then `-- check`.
 6. Read the check. If it says `has no mate` for your module, the shape of one of its faces has no partner in the kit: add the module that fits it (the ground under a pillar, for instance). If it says nothing but the coverage note, the kit is closed, and the count has gone up by one.
 
@@ -167,13 +178,13 @@ If your module has tags, it also needs a plain module with the same blocks in th
 
 ## The starter house kit
 
-The game's kit, in `content/data/modules/` beside the sample modules, is meant for blocks that make a house. It has a plain module for each of the 55 ways a node's eight blocks can be filled (`block_<low>_<high>`, for example `block_0011_0000`), so any blocks can be laid. On top are 8 decorated pieces with tags: `house_wall`, `house_window`, `house_corner`, `house_inner_corner`, `roof_slope`, `roof_end`, `roof_ridge` and `stairs` (the last four weigh 3 so they show up). It has no global constraints. Their models are placeholder boxes from `tools/make_module_meshes.py`, grey for plain and brick for decorated, not real models yet. The check's coverage note reads `55 of 70 turn classes (15 lack one), 55 of 55 with mirrors (0 lack one)`: the 15 are mirror images, which mirrored plain modules cover.
+The game's kit, in `content/data/modules/` beside the sample modules, is meant for blocks that make a house. It has a plain module for each of the 55 ways a node's eight blocks can be filled (`block_<low>_<high>`, for example `block_0011_0000`), so any blocks can be laid. On top are 8 decorated pieces with tags: `house_wall`, `house_window`, `house_corner`, `house_inner_corner`, `roof_slope`, `roof_end`, `roof_ridge` and `stairs` (the last four weigh 3 so they show up). One more piece, `roof_chimney` (low `1111`, high `0000`, tag `chimney` on its up face), is laid only where the `chimney` recipe forces it (below). The kit declares no `count` or `walk`, so it has no global constraints. All its models are real: `tools/blender/make_block_kit.py` builds each from its record (stone for plain pieces, plaster, timber and a glass window for the house, tiles for the roof), and a test (`the_kits_meshes_load_inside_their_blocks`) checks that each stays in its blocks and leaves its cube's walls bare. The check's coverage note reads `55 of 70 turn classes (15 lack one), 55 of 55 with mirrors (0 lack one)`: the 15 are mirror images, which mirrored plain modules cover.
 
 ### Author a kit
 
 1. **Start with coverage.** Give every class of blocks your buildings use a plain module (`"plain": true`, `"mirror": true`, no tags). The check's coverage note says what is missing. With all 55, any blocks can be laid.
 2. **Decorate.** Copy a plain module's blocks into a new file, give it `tags` on the faces that should only meet the same word (`"west": "house", "east": "house"`), a `weight`, and a mesh. A tagged face mates only a face with the same word or a face with none, so the plain module keeps the kit closed.
-3. **Make the model** (a placeholder by `make_module_meshes.py`, or a `.glb` in the node's cube), then `content -- format` and `content -- check`.
+3. **Make the model** (a placeholder by `make_module_meshes.py`, the kit's look by `make_block_kit.py`, or a `.glb` in the node's cube), then `content -- format` and `content -- check`.
 4. **Read the check** (the table above). `has no mate` means a decorated face has no partner: add one or fix the tag.
 5. **Try it** in the editor: Blocks tool, build something, and see which pieces come out.
 6. A **stairs** piece needs `"stairs": true` with low `1111` and high a turn of `0011`.
@@ -198,9 +209,10 @@ A recipe says: where the blocks make this pattern, the marked nodes must take a 
 - `at` is a node offset from the pattern's origin: east, south, up, at most 4 each way. `occupancy` is the blocks that node must hold. `tag` (a plain name, no sign, no `@k`) forces a node to take a piece with that tag on a face; a node with no tag only has to match. `turns: true` also looks for the pattern turned.
 - A recipe narrows choices before the solve and never breaks a rule: where it would leave a node with no piece, it is passed over there.
 - The check says: `its id must be lowercase letters, digits and _`, `an empty pattern: it matches nothing`, `no node of its pattern has a tag: it forces nothing`, `pattern [x, z, y]: twice`, `more than 4 nodes from its origin`, `a tag on a node holding no block`, and, against the kit, `no volume module fills low 1111, high 0000 with the tag "chimney" on a face: it's never forced`. Only volume recipes are applied so far.
-- The game ships no recipe yet.
+- The game ships one recipe, `chimney`, in `content/data/recipes/chimney.json`. It is the example above with `turns: true` and two more nodes: a flat roof exactly three nodes long (the middle one tagged `chimney`) with its two ends beside it (low `0101` at -2, low `1010` at +2). Without the ends it would put a chimney on every three tops of a long roof. The module `roof_chimney` carries the tag; `content/data/maps/recipe_roofs.json` shows it, with one chimney on the middle of its roof.
+- **A module carrying a recipe's tag is laid only where a recipe forces it.** Otherwise `roof_chimney` would be picked on every flat top. The solver leaves such a module out of every node's choices, unless it is the only piece that fills those blocks, and takes it back where a recipe forces its tag. A kit built from modules alone, with no recipes, holds nothing back. So a recipe's tag belongs on a module you want only there; a module you want everywhere must not use a tag any recipe forces.
 
-<!-- checked: dbc756f | crates/content/src/recipe.rs, crates/world/src/volume/window.rs, content/data/modules/ -->
+<!-- checked: f028de9+work | crates/content/src/recipe.rs, crates/world/src/volume/window.rs, crates/world/src/kit.rs, crates/world/src/volume.rs, content/data/recipes/chimney.json, content/data/modules/roof_chimney.json -->
 
 ## Detail layer: small pieces on slots
 

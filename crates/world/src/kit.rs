@@ -5,9 +5,12 @@
 //! A map bakes a variant's key (module id, turn, flip), never its index here: `key` and
 //! `index_of` go between the two. Contract: `docs/research/wfc-modules-format.md`.
 
-use content::{layer_variants, Content, Module, ModuleLayer, ModuleVariant};
+use content::socket::Dir;
+use content::{layer_variants, Content, DetailCount, Module, ModuleLayer, ModuleVariant};
 
-use crate::wfc::{BuildError, Compat, Graph, Problem, Variant, MAX_VARIANTS, MAX_WEIGHT};
+use crate::volume::Dual;
+use crate::wfc::local::Global;
+use crate::wfc::{BuildError, Compat, Graph, Node, Problem, Sockets, Variant, MAX_VARIANTS, MAX_WEIGHT};
 
 /// One layer's kit, built.
 #[derive(Clone, Debug)]
@@ -16,12 +19,21 @@ pub struct Kit {
     variants: Vec<ModuleVariant>,
     compat: Compat,
     weights: Vec<u32>,
+    /// the volume modules' `count`s, each with the module's variants, by module id
+    counts: Vec<(Vec<Variant>, DetailCount)>,
+    /// by variant: does it carry on a face a tag one of the game's recipes forces (`Kit::of`)?
+    /// Such a variant is laid only where a recipe forces its tag (`volume::domain`)
+    recipe_only: Vec<bool>,
 }
 
 impl Kit {
-    /// The kit of a layer from the game's modules.
+    /// The kit of a layer from the game's modules, its variants that carry a tag one of the
+    /// game's recipes of that layer forces kept for where a recipe forces it (`recipe_only`).
     pub fn of(content: &Content, layer: ModuleLayer) -> Result<Kit, BuildError> {
-        Kit::new(content.modules.iter(), layer)
+        let mut kit = Kit::new(content.modules.iter(), layer)?;
+        let tags: Vec<&str> = content.recipes.iter().filter(|r| r.layer == layer).flat_map(|r| r.pattern.iter()).map(|n| n.tag.as_str()).filter(|t| !t.is_empty()).collect();
+        kit.recipe_only = kit.variants.iter().map(|v| v.faces.iter().flatten().any(|t| tags.contains(&t.name.as_str()))).collect();
+        Ok(kit)
     }
 
     /// The kit of a layer from these modules (in any order), or the solver's refusal: no
@@ -62,12 +74,78 @@ impl Kit {
         }
         let compat = table.build()?;
         let weights = variants.iter().map(|v| v.weight).collect();
+        // a volume module's `count`, over its variants (the detail layer's are its own rules')
+        let mut counted: Vec<&Module> = modules
+            .iter()
+            .copied()
+            .filter(|m| layer == ModuleLayer::Volume && m.layer == layer && m.count.is_some())
+            .collect();
+        counted.sort_by(|a, b| a.id.cmp(&b.id));
+        counted.dedup_by(|a, b| a.id == b.id);
+        let counts = counted
+            .into_iter()
+            .map(|m| {
+                let set = (0..n).filter(|&v| variants[v as usize].module == m.id).collect();
+                (set, m.count.clone().expect("counted"))
+            })
+            .collect();
         Ok(Kit {
             layer,
             variants,
             compat,
             weights,
+            counts,
+            recipe_only: vec![false; n as usize],
         })
+    }
+
+    /// The global constraints the kit's records declare over a map's nodes (volume layer;
+    /// none on the others): for each module with a `count`, a `Global::Count` over the scope's
+    /// nodes (`map`: all of them; `building`: each piece, `Dual::components`) and its variants,
+    /// a missing `min` 0 and a missing `max` the scope's size; and when some module has `walk`,
+    /// a `Global::Connected` per building over the variants walked through (`member`), each open
+    /// on the faces its way of `walk` names, with no anchor: the walkable nodes of a building in
+    /// one piece. Count before Connected, modules by id. None for the starter kit.
+    pub fn declared_globals(&self, dual: &Dual) -> Vec<Global> {
+        if self.layer != ModuleLayer::Volume {
+            return vec![];
+        }
+        let member: Vec<Variant> = (0..self.variants.len() as Variant).filter(|&v| self.variants[v as usize].walk != 0).collect();
+        if self.counts.is_empty() && member.is_empty() {
+            return vec![];
+        }
+        let all: Vec<Node> = (0..dual.nodes.len() as Node).collect();
+        let buildings = dual.components();
+        let mut out = vec![];
+        for (set, c) in &self.counts {
+            let scopes: Vec<&Vec<Node>> = match c.scope.as_str() {
+                "map" => vec![&all],
+                "building" => buildings.iter().collect(),
+                // the content check refuses any other
+                _ => vec![],
+            };
+            for nodes in scopes {
+                out.push(Global::Count {
+                    nodes: nodes.clone(),
+                    set: set.clone(),
+                    min: c.min.unwrap_or(0),
+                    max: c.max.unwrap_or(nodes.len() as u32),
+                    offset: 0,
+                });
+            }
+        }
+        if !member.is_empty() {
+            let mut sockets = Sockets::new(Dir::ALL.iter().map(|d| d.opposite().index() as u8).collect());
+            for &v in &member {
+                let walk = self.variants[v as usize].walk;
+                let open: Vec<u8> = (0..Dir::ALL.len() as u8).filter(|d| walk >> d & 1 == 1).collect();
+                sockets.open(v, &open);
+            }
+            for scope in buildings {
+                out.push(Global::Connected { scope, member: member.clone(), sockets: sockets.clone(), anchors: vec![] });
+            }
+        }
+        out
     }
 
     /// The kit with a broken table that lets every variant stand beyond every face of every
@@ -100,6 +178,12 @@ impl Kit {
 
     pub fn weights(&self) -> &[u32] {
         &self.weights
+    }
+
+    /// Does variant `v` carry a tag one of the game's recipes forces, so it's laid only where a
+    /// recipe forces it? (Never in a kit built from modules alone, `Kit::new`.)
+    pub fn recipe_only(&self, v: Variant) -> bool {
+        self.recipe_only.get(v as usize).copied().unwrap_or(false)
     }
 
     /// A problem over `graph`, whose directions are the layer's faces (volume: north, east,

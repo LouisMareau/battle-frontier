@@ -5,12 +5,14 @@ ones a warmer brick, so a test map shows which is which. A stroke module is draw
 ground (the cell's middle at the ground the origin): a middle piece and an arm to each side it
 has a socket on, by its style (a flat dirt path, a stone wall, a wooden fence with two rails and
 a post where it has `post`). Writes the .glb its `mesh` names under content/assets/; a module
-with no mesh (nothing or everything filled) is skipped.
+with no mesh (nothing or everything filled) is skipped, and so is a mesh this script didn't
+write (the volume kit's real ones, from tools/blender/make_block_kit.py) unless `--force`.
 
-    python tools/make_module_meshes.py
+    python tools/make_module_meshes.py [--force]
 """
 import json
 import struct
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -138,7 +140,17 @@ def glb(pos, nor, idx, color):
     return struct.pack("<III", 0x46546C67, 2, 12 + len(body)) + body
 
 
+def ours(path):
+    """Was the .glb written by this script (or is there none yet)?"""
+    if not path.exists():
+        return True
+    data = path.read_bytes()
+    length = struct.unpack("<I", data[12:16])[0]
+    return json.loads(data[20:20 + length]).get("asset", {}).get("generator") == "tools/make_module_meshes.py"
+
+
 def main():
+    force = "--force" in sys.argv[1:]
     height = level_height()
     for path in sorted((DATA / "modules").glob("*.json")):
         m = json.loads(path.read_text(encoding="utf-8"))
@@ -151,6 +163,9 @@ def main():
             pos, nor, idx = boxes(m["occupancy"], height)
             color = PLAIN if m.get("plain") else TAGGED
         out = ASSETS / m["mesh"]
+        if not force and not ours(out):
+            print(f"{out.relative_to(ROOT).as_posix()}: kept (not a placeholder; --force writes over it)")
+            continue
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_bytes(glb(pos, nor, idx, color))
         print(f"{out.relative_to(ROOT).as_posix()}: {len(idx) // 36} boxes")

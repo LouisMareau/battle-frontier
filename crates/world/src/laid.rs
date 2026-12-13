@@ -398,27 +398,54 @@ mod tests {
         );
     }
 
-    /// The kit's placeholder meshes (`tools/make_module_meshes.py`) load, and each is a box
-    /// per filled block inside its node's cube, as `boxes` would draw it.
+    /// The kit's meshes (`tools/blender/make_block_kit.py`) load, each inside its node's cube:
+    /// on the cube's walls only where its blocks are (so it meets any neighbour, whose piece
+    /// carries the same blocks on), inside its blocks everywhere else but clear of the walls (a
+    /// chimney rising from a roof), and no face on a wall (the block's inner faces merged, not a
+    /// box per block), within a triangle budget.
     #[test]
-    fn the_sample_kits_meshes_load_as_their_blocks() {
+    fn the_kits_meshes_load_inside_their_blocks() {
         let root = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
         let content = content::disk::load(root);
+        let half = content.world().level_height() as f32 / 2.0;
+        let size = Vec3::new(0.5, half, 0.5);
+        let eps = 1e-4;
         let mut seen = 0;
         for m in content.modules.iter().filter(|m| !m.mesh.is_empty() && m.layer == ModuleLayer::Volume) {
             let bytes = std::fs::read(root.join("content/assets").join(&m.mesh)).unwrap();
             let model = crate::gltf_in::load_model(&bytes, &model_key(&m.id)).unwrap();
             let code = occupancy_code(m).unwrap();
-            let want = boxes(code, Vec3::ZERO, 1.0);
-            let mut got = positions(&model.scene);
-            let mut drawn: Vec<[f32; 3]> = want.vertices.iter().map(|v| v.pos).collect();
-            got.sort_by(|a, b| a.partial_cmp(b).unwrap());
-            drawn.sort_by(|a, b| a.partial_cmp(b).unwrap());
-            assert_eq!(got, drawn, "{}: its boxes", m.id);
+            // in a filled block: bit `slab * 4 + place`, places nw, ne, sw, se
+            let in_blocks = |p: Vec3| {
+                (0..8).filter(|b| code >> b & 1 == 1).any(|b| {
+                    let lo = Vec3::new(if b % 2 == 0 { -0.5 } else { 0.0 }, if b < 4 { -half } else { 0.0 }, if b % 4 < 2 { -0.5 } else { 0.0 });
+                    p.cmpge(lo - eps).all() && p.cmple(lo + size + eps).all()
+                })
+            };
+            let on_wall = |p: Vec3| (p.abs() - size).abs().min_element() < eps;
+            let mut tris = 0;
+            for mesh in std::iter::once(&model.scene.plain).chain(model.scene.textured.values()) {
+                for v in &mesh.vertices {
+                    let p = Vec3::from(v.pos);
+                    assert!(p.abs().cmple(size + eps).all(), "{}: {p} out of its cube", m.id);
+                    if on_wall(p) {
+                        assert!(in_blocks(p), "{}: {p} on a wall, off its blocks", m.id);
+                    } else {
+                        assert!(in_blocks(p) || (p.abs() - size).abs().min_element() > 0.1, "{}: {p} off its blocks, near a wall", m.id);
+                    }
+                }
+                for t in mesh.indices.chunks(3) {
+                    let ps: Vec<Vec3> = t.iter().map(|&i| Vec3::from(mesh.vertices[i as usize].pos)).collect();
+                    let flat_on_wall = (0..3).any(|a| ps.iter().all(|p| (p[a].abs() - size[a]).abs() < eps) && ps.iter().all(|p| (p[a] - ps[0][a]).abs() < eps));
+                    assert!(!flat_on_wall, "{}: a face on its cube's wall {ps:?}", m.id);
+                    tris += 1;
+                }
+            }
+            assert!(tris > 0 && tris <= 1500, "{}: {tris} triangles", m.id);
             seen += 1;
         }
         // the sample kit's 7 and the starter house kit's 56 (48 plain, 8 house pieces)
-        assert_eq!(seen, 63, "the kit's meshes");
+        assert!(seen >= 63, "the kit's meshes: {seen}");
     }
 
     /// Drawing what's laid lays nothing: no solver, no kit, here or where a map is read.
