@@ -110,6 +110,7 @@ fn main() {
             let mut problems = content.validate();
             problems.extend(disk::missing_files(&root, &content));
             problems.extend(disk::check_chunks(&root, &content));
+            problems.extend(disk::check_stale_modules(&root, &content));
             if let Some(note) = content::kit_coverage(content.modules.iter(), content::ModuleLayer::Volume) {
                 println!("note: {note}");
             }

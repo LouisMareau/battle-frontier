@@ -23,6 +23,7 @@ pub mod laid;
 pub mod lights;
 pub mod meadow;
 pub mod mesh;
+pub mod module_rename;
 pub mod railings;
 pub mod ramps;
 pub mod solve_report;

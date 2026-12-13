@@ -446,7 +446,8 @@ impl Module {
             if n == &self.id {
                 out.push("not_next_to names itself".to_string());
             } else if !known(n) {
-                out.push(format!("not_next_to \"{n}\", no such module"));
+                // the maps laying it: `disk::check_stale_modules`
+                out.push(format!("not_next_to \"{n}\", no such module (renamed: write its new id here; deleted: take it out)"));
             }
             if seen.contains(&n.as_str()) {
                 out.push(format!("not_next_to names \"{n}\" twice"));
@@ -836,22 +837,32 @@ pub fn toward(layer: ModuleLayer, face: usize) -> &'static str {
 /// The variants nothing can stand beside, by arc consistency over the whole kit: a variant with
 /// no living mate beyond some face dies, and so on until nothing more dies (a stroke module's
 /// closed side needs no mate: nothing is laid beyond it). Each as (its index in `variants`, the
-/// first face it had no mate on), in the variants' order.
+/// first face it had no mate on), in the variants' order. Who may stand beyond each face is
+/// kept as one bit per variant, `n * faces * n / 8` bytes: 12 MiB at `MODULE_MAX_VARIANTS` on
+/// six faces (a list of indices per face took up to 800 MB there).
 pub fn dead_variants(variants: &[ModuleVariant]) -> Vec<(usize, usize)> {
     let n = variants.len();
-    let faces = variants.first().map_or(0, |v| v.faces.len());
-    // who may stand beyond each face of each variant
-    let mates: Vec<Vec<Vec<usize>>> = (0..n)
-        .map(|a| {
-            (0..faces)
-                .map(|f| {
-                    (0..n)
-                        .filter(|&b| variants[a].mates(f, &variants[b]))
-                        .collect()
-                })
-                .collect()
-        })
-        .collect();
+    if n == 0 {
+        return vec![];
+    }
+    let faces = variants[0].faces.len();
+    let words = n.div_ceil(64);
+    // who may stand beyond each face of each variant: the row of (a, f) has b's bit set
+    let mut mates = vec![0u64; n * faces * words];
+    for (row, (a, f)) in mates
+        .chunks_exact_mut(words)
+        .zip((0..n).flat_map(|a| (0..faces).map(move |f| (a, f))))
+    {
+        for (b, other) in variants.iter().enumerate() {
+            if variants[a].mates(f, other) {
+                row[b / 64] |= 1 << (b % 64);
+            }
+        }
+    }
+    let mut living = vec![u64::MAX; words];
+    if !n.is_multiple_of(64) {
+        living[words - 1] = (1 << (n % 64)) - 1;
+    }
     let mut dead: Vec<Option<usize>> = vec![None; n];
     loop {
         let mut changed = false;
@@ -860,8 +871,13 @@ pub fn dead_variants(variants: &[ModuleVariant]) -> Vec<(usize, usize)> {
                 continue;
             }
             let closed = |f: usize| variants[a].layer == ModuleLayer::Stroke && variants[a].faces[f].is_none();
-            if let Some(f) = (0..faces).find(|&f| !closed(f) && mates[a][f].iter().all(|&b| dead[b].is_some())) {
+            let alone = |f: usize| {
+                let row = &mates[(a * faces + f) * words..][..words];
+                row.iter().zip(&living).all(|(m, l)| m & l == 0)
+            };
+            if let Some(f) = (0..faces).find(|&f| !closed(f) && alone(f)) {
                 dead[a] = Some(f);
+                living[a / 64] &= !(1 << (a % 64));
                 changed = true;
             }
         }
@@ -1485,7 +1501,7 @@ mod tests {
         assert_eq!(
             said(&m),
             [
-                r#"not_next_to "arch", no such module"#,
+                r#"not_next_to "arch", no such module (renamed: write its new id here; deleted: take it out)"#,
                 "not_next_to names itself",
                 r#"not_next_to names "wall_run" twice"#
             ]
@@ -1568,7 +1584,7 @@ mod tests {
             p,
             [
                 "modules/wall_outer_corner: weight 0: 1 to 65535 (MAX_WEIGHT)",
-                r#"modules/wall_outer_corner: not_next_to "wall_run", no such module"#,
+                r#"modules/wall_outer_corner: not_next_to "wall_run", no such module (renamed: write its new id here; deleted: take it out)"#,
                 // the kit taken whole: no plain module to fall back on
                 r#"modules/wall_outer_corner: no plain module fills its blocks (low 0001, high 0000) in every way it's laid: add one with "plain": true, for the solver to fall back on"#
             ]
@@ -2028,6 +2044,97 @@ mod kit_tests {
         let said = kit_problems(&kit, ModuleLayer::Stroke);
         assert_eq!(said.len(), 12);
         assert_eq!(said[0], "modules: layer stroke: a (turn 0, mirror 0) has no mate to the east");
+    }
+
+    /// `dead_variants` as it was, with a list of mates per face: the bits must say the same.
+    fn dead_variants_by_lists(variants: &[ModuleVariant]) -> Vec<(usize, usize)> {
+        let n = variants.len();
+        let faces = variants.first().map_or(0, |v| v.faces.len());
+        let mates: Vec<Vec<Vec<usize>>> = (0..n)
+            .map(|a| {
+                (0..faces)
+                    .map(|f| (0..n).filter(|&b| variants[a].mates(f, &variants[b])).collect())
+                    .collect()
+            })
+            .collect();
+        let mut dead: Vec<Option<usize>> = vec![None; n];
+        loop {
+            let mut changed = false;
+            for a in 0..n {
+                if dead[a].is_some() {
+                    continue;
+                }
+                let closed = |f: usize| variants[a].layer == ModuleLayer::Stroke && variants[a].faces[f].is_none();
+                if let Some(f) = (0..faces).find(|&f| !closed(f) && mates[a][f].iter().all(|&b| dead[b].is_some())) {
+                    dead[a] = Some(f);
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        dead.into_iter()
+            .enumerate()
+            .filter_map(|(i, d)| d.map(|f| (i, f)))
+            .collect()
+    }
+
+    /// The bits give what the lists gave, on the sample kit (both layers) and on each broken
+    /// kit above: the same variants, the same first face, the same order. A chain dying across
+    /// a word of bits (variants 62 to 73) takes three passes; no variants is no kit.
+    #[test]
+    fn dead_variants_match_the_lists_they_replace() {
+        let open = without(&sample(), &["pillar_corner", "pillar_run"]);
+        let kits = [
+            sample(),
+            open.clone(),
+            tagged(&open, "wall_run", &[("east", "brick"), ("west", "stone")], false),
+            tagged(&open, "wall_run", &[("east", "brick"), ("west", "stone")], true),
+            tagged(&open, "wall_run", &[("east", "edge+"), ("west", "edge+")], false),
+            tagged(&open, "wall_run", &[("east", "edge+"), ("west", "edge+")], true),
+            tagged(
+                &tagged(&without(&sample(), &["wall_outer_corner", "wall_run"]), "ground_run", &[("up", "cap@0")], false),
+                "pillar_run",
+                &[("down", "cap@1")],
+                false,
+            ),
+        ];
+        let mut some_die = 0;
+        for (k, kit) in kits.iter().enumerate() {
+            for layer in [ModuleLayer::Volume, ModuleLayer::Stroke] {
+                let vs = layer_variants(kit, layer);
+                let dead = dead_variants(&vs);
+                assert_eq!(dead, dead_variants_by_lists(&vs), "kit {k}, layer {}", layer.name());
+                some_die += usize::from(!dead.is_empty());
+            }
+        }
+        assert_eq!(some_die, 3, "kits (a), (b) and (d) each lose variants");
+        // 62 plain runs (one variant each), then the chain x, y, z of four turns each, as in
+        // `dead_variants_die_in_a_chain`: z dies first, y on the next pass, x on the third
+        let stroke = |id: String, prev: &str, next: &str| Module {
+            id,
+            layer: ModuleLayer::Stroke,
+            style: "fence".into(),
+            mesh: "models/m.glb".into(),
+            sockets: Faces(
+                [("north", "w"), ("east", next), ("south", "w"), ("west", prev)]
+                    .into_iter()
+                    .map(|(k, v)| (k.into(), v.into()))
+                    .collect(),
+            ),
+            ..Default::default()
+        };
+        let mut kit: Vec<Module> = (0..62).map(|i| stroke(format!("a{i:02}"), "w", "w")).collect();
+        kit.push(stroke("x".into(), "w", "x-"));
+        kit.push(stroke("y".into(), "x+", "y-"));
+        kit.push(stroke("z".into(), "y+", "z-"));
+        let vs = layer_variants(&kit, ModuleLayer::Stroke);
+        assert_eq!(vs.len(), 74);
+        let dead = dead_variants(&vs);
+        assert_eq!(dead, dead_variants_by_lists(&vs));
+        assert_eq!(dead.iter().map(|&(i, _)| i).collect::<Vec<_>>(), (62..74).collect::<Vec<_>>());
+        assert_eq!(dead_variants(&[]), vec![]);
     }
 }
 

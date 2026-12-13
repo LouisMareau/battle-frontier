@@ -481,7 +481,7 @@ fn bad_lists_and_a_stale_module_are_said() {
     stale.modules[1].module = "wall_gone".into();
     assert_eq!(
         said(&c, &stale),
-        [r#"maps/hillside: modules: volume node [2, 1] slab 1: no such module "wall_gone""#]
+        [r#"maps/hillside: modules: volume node [2, 1] slab 1: no such module "wall_gone" (renamed: `bake-maps --rename wall_gone=<new id>` names it anew on every map; deleted: `bake-maps --rename wall_gone=` lays its nodes again)"#]
     );
 
     let with = |f: &dyn Fn(&mut Map)| {
@@ -702,9 +702,138 @@ fn bad_lists_in_chunk_files_are_said() {
             "maps/wide: chunk 0_0.json: the block at 8, 0 is outside its square of 8 cells: it's dropped",
             "maps/wide: chunk 0_0.json: modules: volume node [8, 0] isn't one of its square's nodes: it's dropped",
             "maps/wide: chunk 0_0.json: the blocks aren't in order (row by row, then up): a save puts them in order",
-            r#"maps/wide: modules: volume node [1, 1] slab 0: no such module "wall_gone""#,
+            r#"maps/wide: modules: volume node [1, 1] slab 0: no such module "wall_gone" (renamed: `bake-maps --rename wall_gone=<new id>` names it anew on every map; deleted: `bake-maps --rename wall_gone=` lays its nodes again)"#,
         ]
     );
+}
+
+/// The hint the content check gives after "no such module".
+fn hint(id: &str) -> String {
+    format!("renamed: `bake-maps --rename {id}=<new id>` names it anew on every map; deleted: `bake-maps --rename {id}=` lays its nodes again")
+}
+
+/// The chunked map "wide" (16 x 4 cells, one square of 8 laid) with its modules in a chunk
+/// file under `root`, and the content with it.
+fn wide_on_disk(root: &Path, c: &mut Content, modules: Vec<ModulePut>) {
+    let dir = root.join("content/data/maps/wide");
+    std::fs::create_dir_all(&dir).unwrap();
+    let m = Map {
+        id: "wide".into(),
+        name: "Wide".into(),
+        width: 16,
+        height: 4,
+        chunk: 8,
+        terrains: vec!["grass".into()],
+        wfc: wfc(&["volume"]),
+        format: WFC_FORMAT,
+        ..Default::default()
+    };
+    let chunk = Chunk {
+        map: "wide".into(),
+        chunk: [0, 0],
+        terrain: vec![vec![0; 8]; 4],
+        levels: vec![vec![0; 8]; 4],
+        modules,
+        ..Default::default()
+    };
+    std::fs::write(dir.join("0_0.json"), to_text(&chunk)).unwrap();
+    c.maps.put(m, Space::Content);
+}
+
+/// A module id two maps lay (one in rows, one in chunk files) that no module has: one line
+/// names both maps and their nodes, maps by id, ids in order, and what to do; a map laying only
+/// the kit's modules isn't named, and each node's own line says what to do.
+#[test]
+fn a_stale_id_two_maps_lay_is_said_once_with_every_map() {
+    let root = std::env::temp_dir().join(format!("bf-stale-two-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let (m, _) = hillside();
+    let mut cells = m.cells(&[]);
+    give_lists(&mut cells);
+    let good = Map {
+        wfc: wfc(&["volume", "stroke"]),
+        ..m.clone()
+    }
+    .with_rows(&cells);
+    let mut c = project();
+    // "wide" first: the lines still go by map id
+    wide_on_disk(
+        &root,
+        &mut c,
+        vec![laid("arch_gone", 1, 1, 0, 0), laid("wall_gone", 2, 1, 0, 0), laid("wall_gone", 3, 1, 0, 0)],
+    );
+    let mut stale = good.clone();
+    stale.modules[1].module = "wall_gone".into();
+    c.maps.put(stale, Space::Content);
+    c.maps.put(Map { id: "clean".into(), ..good.clone() }, Space::Content);
+    let lines = disk::check_stale_modules(&root, &c);
+    let chunks = disk::check_chunks(&root, &c);
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!(
+        lines,
+        [
+            format!("modules/arch_gone: no such module, and 1 map lays it: wide (volume node [1, 1] slab 0) ({})", hint("arch_gone")),
+            format!(
+                "modules/wall_gone: no such module, and 2 maps lay it: hillside (volume node [2, 1] slab 1), wide (volume node [2, 1] slab 0, volume node [3, 1] slab 0) ({})",
+                hint("wall_gone")
+            ),
+        ]
+    );
+    // each node's own line, from the rows and from the chunk files
+    let rows: Vec<String> = c.validate().into_iter().filter(|p| p.contains("no such module")).collect();
+    assert_eq!(rows, [format!(r#"maps/hillside: modules: volume node [2, 1] slab 1: no such module "wall_gone" ({})"#, hint("wall_gone"))]);
+    assert_eq!(
+        chunks,
+        [
+            format!(r#"maps/wide: modules: volume node [1, 1] slab 0: no such module "arch_gone" ({})"#, hint("arch_gone")),
+            format!(r#"maps/wide: modules: volume node [2, 1] slab 0: no such module "wall_gone" ({})"#, hint("wall_gone")),
+            format!(r#"maps/wide: modules: volume node [3, 1] slab 0: no such module "wall_gone" ({})"#, hint("wall_gone")),
+        ]
+    );
+}
+
+/// A module deleted from the kit while maps lay it and another module's `not_next_to` names
+/// it: each node and the list say what to do, and one line names every map, node and module
+/// naming it. With the module back, nothing is said.
+#[test]
+fn a_module_deleted_from_the_kit_names_every_map_laying_it() {
+    let root = std::env::temp_dir().join(format!("bf-stale-deleted-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let (m, _) = hillside();
+    let mut cells = m.cells(&[]);
+    give_lists(&mut cells);
+    let good = Map {
+        wfc: wfc(&["volume", "stroke"]),
+        ..m.clone()
+    }
+    .with_rows(&cells);
+    let mut kit = project();
+    let mut corner = kit.modules.get("wall_outer_corner").unwrap().clone();
+    corner.not_next_to = vec!["wall_run".into()];
+    kit.modules.put(corner, Space::Content);
+    kit.maps.put(good, Space::Content);
+    wide_on_disk(&root, &mut kit, vec![laid("wall_run", 1, 1, 0, 0), laid("wall_outer_corner", 2, 1, 0, 0)]);
+    assert_eq!(disk::check_stale_modules(&root, &kit), Vec::<String>::new(), "the kit has it");
+
+    let mut c = kit.clone();
+    c.modules.remove("wall_run");
+    let lines = disk::check_stale_modules(&root, &c);
+    let chunks = disk::check_chunks(&root, &c);
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!(
+        lines,
+        [format!(
+            "modules/wall_run: no such module, and 2 maps lay it: hillside (volume node [3, 1] slab 1), wide (volume node [1, 1] slab 0); the not_next_to of wall_outer_corner names it ({})",
+            hint("wall_run")
+        )]
+    );
+    let p = c.validate();
+    assert!(p.contains(&format!(r#"maps/hillside: modules: volume node [3, 1] slab 1: no such module "wall_run" ({})"#, hint("wall_run"))), "{p:#?}");
+    assert!(
+        p.contains(&r#"modules/wall_outer_corner: not_next_to "wall_run", no such module (renamed: write its new id here; deleted: take it out)"#.to_string()),
+        "{p:#?}"
+    );
+    assert_eq!(chunks, [format!(r#"maps/wide: modules: volume node [1, 1] slab 0: no such module "wall_run" ({})"#, hint("wall_run"))]);
 }
 
 /// Every map the game ships reads and writes back to its very bytes (rows, or header and chunk

@@ -16,6 +16,7 @@ pub mod rename;
 pub mod building;
 pub mod model;
 pub mod module;
+pub mod module_use;
 pub mod ramp;
 pub mod recipe;
 pub mod script;
@@ -1162,10 +1163,11 @@ impl Content {
         for p in &cells.modules {
             let name = format!("modules: {} node [{}, {}] slab {}", p.layer.name(), p.at[0], p.at[1], p.slab);
             // a railing's piece is a detail record of its prop (`railings_to_modules`)
-            let railing = p.layer == ModuleLayer::Detail && self.props.get(&p.module).is_some_and(|r| r.railing.is_some());
+            let railing = module_use::railing_record(self, p);
             match self.modules.get(&p.module) {
                 None if railing => {}
-                None => out.push(format!("{at}: {name}: no such module \"{}\"", p.module)),
+                // every map laying it: `disk::check_stale_modules`
+                None => out.push(format!("{at}: {name}: no such module \"{}\" ({})", p.module, module_use::stale_module_hint(&p.module))),
                 Some(module) => {
                     if module.layer != p.layer {
                         out.push(format!("{at}: {name}: \"{}\" is a {} module", p.module, module.layer.name()));
@@ -1976,6 +1978,14 @@ pub mod disk {
             }
         }
         out
+    }
+
+    /// The module ids the maps lay that no module has, one line each naming every map and
+    /// node laying it (rows and chunk files, in one pass) and what to do
+    /// (`module_use::stale_module_lines`).
+    pub fn check_stale_modules(root: &Path, content: &Content) -> Vec<String> {
+        let chunks_of = |e: &Entry<Map>| read_chunks(root, e.space, &e.value).unwrap_or_default();
+        module_use::stale_module_lines(&module_use::stale_modules(content, &chunks_of))
     }
 
     /// Where the worlds' regions touch and the levels differ on the two sides: notes, not

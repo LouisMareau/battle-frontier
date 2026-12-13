@@ -404,6 +404,12 @@ pub fn lay(map: &WorldMap, content: &Content) -> Result<Laid, Report> {
 /// again. On a report nothing changed and the previous bake stays. Its steps are the window
 /// re-solve's, every width tried (0 when no node is laid again).
 pub fn relay(map: &WorldMap, content: &Content, style: &str, edit: &[Cell]) -> Result<Laid, Report> {
+    relay_with(map, content, style, edit, &Growth::default())
+}
+
+/// `relay` with the window grown as `growth` says (from `r` 0, only the edit's cells are laid
+/// again, everything round them pinned).
+pub fn relay_with(map: &WorldMap, content: &Content, style: &str, edit: &[Cell], growth: &Growth) -> Result<Laid, Report> {
     let mine = |p: &ModulePut| p.layer == ModuleLayer::Stroke && content.modules.get(&p.module).is_some_and(|m| m.style == style);
     let others: Vec<ModulePut> = map.modules.iter().filter(|p| p.layer == ModuleLayer::Stroke && !mine(p)).cloned().collect();
     let Some(mut l) = layer(map, content, style)? else {
@@ -421,7 +427,7 @@ pub fn relay(map: &WorldMap, content: &Content, style: &str, edit: &[Cell]) -> R
     let mut steps = 0;
     if !edits.is_empty() {
         let dilate = |e: &[Node], r: u32| hops(&l.whole.graph, e, r);
-        match resolve(&l.whole, &baked, &edits, seed(map, &l, &edits), &Growth::default(), &dilate) {
+        match resolve(&l.whole, &baked, &edits, seed(map, &l, &edits), growth, &dilate) {
             Err(why) => return Err(Report::Build { style: style.into(), why }),
             Ok(Err(u)) => return Err(unsolved(&l, &u.inside, &u.why, u.r, u.spent)),
             Ok(Ok(patch)) => {

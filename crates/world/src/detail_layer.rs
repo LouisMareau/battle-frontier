@@ -151,6 +151,12 @@ pub struct Relaid {
 /// `RADIUS` hops round it, the rest as it was, the records written all at once. Records whose
 /// slot went are taken out. With no detail piece in the content and no record, nothing.
 pub fn relay(map: &mut WorldMap, content: &Content, before: &[Slot]) -> Result<Relaid, BuildError> {
+    relay_with(map, content, before, &Growth { r: RADIUS, ..Growth::default() })
+}
+
+/// `relay` with each group's window grown as `growth` says (from `r` 0, only the dirty slots
+/// are laid again, everything round them pinned).
+pub fn relay_with(map: &mut WorldMap, content: &Content, before: &[Slot], growth: &Growth) -> Result<Relaid, BuildError> {
     let rules = Rules::of(content);
     let had = map.modules.iter().any(|p| p.layer == ModuleLayer::Detail);
     if rules.is_empty() && !had {
@@ -184,8 +190,7 @@ pub fn relay(map: &mut WorldMap, content: &Content, before: &[Slot]) -> Result<R
             continue;
         }
         let dilate = |from: &[u32], r: u32| hops(&g.whole.graph, from, r).into_iter().filter(|&x| !by_hand[x as usize]).collect();
-        let growth = Growth { r: RADIUS, ..Growth::default() };
-        match resolve(&g.whole, &baked, &dirty, LayerSeed { layer: group_seed(key, seed), version: content::WFC_VERSION }, &growth, &dilate)? {
+        match resolve(&g.whole, &baked, &dirty, LayerSeed { layer: group_seed(key, seed), version: content::WFC_VERSION }, growth, &dilate)? {
             Ok(patch) => {
                 out.groups += 1;
                 out.steps += patch.spent;

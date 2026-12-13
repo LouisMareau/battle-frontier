@@ -136,7 +136,8 @@ Each message is printed with `modules/<id>: ` in front for a module, or as the `
 | `walk on a module filling nothing: nobody walks there` | put `walk` on a module that fills blocks |
 | `modules: layer volume: no two walk modules meet through faces they both walk through: walkable nodes never join, so a building holds one at most` | no walk module can stand beside another with both walking through the faces they share: add a face to `walk`, or a module that meets it |
 | `no mesh: only a module filling nothing or everything draws none` | name its `.glb`; the check also says when the file is missing |
-| `not_next_to "arch", no such module` | fix the id, or remove it |
+| `not_next_to "arch", no such module (renamed: write its new id here; deleted: take it out)` | write the new id, or take it out of the list |
+| `modules/wall_run: no such module, and 2 maps lay it: hillside (volume node [3, 1] slab 1), wide (volume node [1, 1] slab 0) (renamed: ...; deleted: ...)` | a module id some map still lays is gone from the kit: see **Renaming or deleting a module id** below |
 | `modules: layer volume: wall_run (turn 0, mirror 0) has no mate to the east` | that variant has nothing it can stand beside there: add a module with a face that fits (check the tag, or the shape), or fix the tag |
 | `modules/wall_run: no plain module fills its blocks (low 0011, high 0000) in every way it's laid: add one with "plain": true, for the solver to fall back on` | add a plain module with the same blocks, like `pillar_run` beside `wall_run` |
 | `modules: layer volume has 4100 variants, past MAX_VARIANTS (4096): the solver refuses it (BuildError::Variants(4100)); use fewer modules, or drop "mirror" where a turn gives the same` | the solver holds 4096 variants per layer: remove modules, or `mirror` where the mirror adds nothing |
@@ -144,6 +145,25 @@ Each message is printed with `modules/<id>: ` in front for a module, or as the `
 Not an error, only a note: `modules: volume: plain modules cover 7 of 70 turn classes (63 lack one), 7 of 55 with mirrors (48 lack one)`. A small kit lacks most of the ways to fill a node; the note tells you how many.
 
 A **dead variant** (the `has no mate` line) is checked for the whole kit together: if a variant has no mate in some direction, it is taken out, and then the check goes again, because that may leave another with none. A wall that stands on nothing is the usual case: a module filling only its low slab needs a module under it whose high slab has the same blocks. That is why the sample kit has ground and pillar modules beside its two walls.
+
+**How much memory the check takes.** For each variant and each face, the check keeps a row of bits saying which other variants may stand beyond that face, plus one row of bits for the variants still alive. At the most a layer may hold, 4096 variants (`MAX_VARIANTS`), six faces make 4096 x 6 x 4096 bits, 12 MiB. Measured at that ceiling (a debug build), the volume check peaks at about 13 MB and takes about 0.7 s, and a stroke kit, with four faces, at about 9 MB. A test holds the peak under **32 MiB** (`crates/content/tests/module_kit_memory.rs`). An older version kept a list of numbers for each pair and could take up to 800 MB at the ceiling; the answers are the same.
+
+## Renaming or deleting a module id
+
+A map keeps the id of each module it laid (see `docs/maps.md`, **Format 4: modules laid**). If you rename a module's file or delete it, those maps still name the old id. The game then draws plain grey boxes where the module stood, and the content check says which maps. The steps:
+
+1. **Change the kit.** Rename the file and its `id`, or delete the file. Run `cargo run -p engine-content --bin content -- check`.
+2. **Read what the check says.** Each affected node gets a line ending in a hint: `maps/hillside: modules: volume node [2, 1] slab 1: no such module "wall_gone" (renamed: `bake-maps --rename wall_gone=<new id>` names it anew on every map; deleted: `bake-maps --rename wall_gone=` lays its nodes again)`. After those lines comes one line for each missing id, naming every map that lays it and its nodes (the first 8 of a map, then `and N more`), maps in order of their id. It says too when another module's `not_next_to` still names the id. Maps in a chunk file are included.
+3. **Put the maps right** with `bake-maps`, from the project folder:
+   - **Renamed:** `cargo run -p engine-world --bin bake-maps -- --rename wall_gone=wall_new`. Every record of `wall_gone` is named `wall_new`, with the same place and turn. The new id must be a module of the same layer as the records, or the map is left as it was.
+   - **Deleted:** `cargo run -p engine-world --bin bake-maps -- --rename wall_gone=` (nothing after the `=`). The records of `wall_gone` are taken out and the nodes laid again by the solver of their layer (volume, stroke or detail), so nothing is left as plain boxes. Only the nodes that used the id are laid again, with everything round them kept as it is. Neighbours change only when no piece fits beside them as they are; the tool then says `N places round them changed too`. A piece you put by hand loses its `by_hand` mark, since it was laid again. If a spot can't be laid, the map is left as it was and the tool says so.
+   - `--rename` can be given more than once, and with `--temporary` it also reads the maps in `temporary/`. Railing pieces are never changed.
+4. **Edit the `not_next_to` lists** that still name the id: the tool says which modules, and doesn't change them.
+5. **Run the check again.** It should say nothing about the id. Commit the changed map files.
+
+`bake-maps --rename` reads every map once, then reads and writes only the maps that lay the id, and only when their text changes. A map that doesn't lay it is untouched, and running the same command again changes nothing. It refuses when the old id is still a module ("still a module: rename or delete its file first"), and it says `no map lays it` when no map does. There is no editor button for it yet.
+
+**What the plain-box fallback means.** It is only what the game draws for an id it can't find: grey boxes for the map's blocks round the node (nothing at all on a stroke or detail layer). The map still plays, but it looks wrong and the data is not mended. It is a way to keep going, not a state to leave a map in: run the step above.
 
 ## The sample kit
 
@@ -281,4 +301,4 @@ The detail layer has its own seed, `wfc.detail.seed` in the map, and it never us
 
 *The page's steps follow the check's own messages and the sample kit's files. I have not added a new module while writing it: the first one to do so should say here whether a step was missing.*
 
-<!-- checked: 2987a72 | crates/content/src/module.rs, crates/content/src/socket.rs, content/data/modules/wall_outer_corner.json, content/data/modules/wall_run.json, tools/make_module_meshes.py -->
+<!-- checked: f028de9+work | crates/content/src/module.rs, crates/content/src/module_use.rs, crates/content/src/socket.rs, crates/content/tests/module_kit_memory.rs, crates/world/src/module_rename.rs, crates/world/src/stroke_layer.rs, crates/world/src/detail_layer.rs, crates/world/src/bin/bake-maps.rs, crates/world/src/laid.rs, content/data/modules/wall_outer_corner.json, content/data/modules/wall_run.json, tools/make_module_meshes.py -->
