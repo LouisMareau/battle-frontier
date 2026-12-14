@@ -363,6 +363,12 @@ pub struct MapEditor {
     blocked: Option<Vec<bool>>,
     /// which cells can be swum in (cleared with `blocked`)
     swimmable: Option<Vec<bool>>,
+    /// what a swimmer at the surface bobs by: the water as its shader reads it (cleared with
+    /// `swimmable`)
+    sea_field: Option<walk::SeaCache>,
+    /// the sea's waves as the renderer draws them (the app's `waves` hook, set each frame): a
+    /// swimmer bobs only where they move the surface (4)
+    pub waves: u8,
     /// the moving things' mesh must be sent again
     extra_changed: bool,
     files: crate::platform::Files,
@@ -966,6 +972,8 @@ impl MapEditor {
             wall_fade: None,
             blocked: None,
             swimmable: None,
+            sea_field: None,
+            waves: 4,
             extra_changed: false,
             files,
             zone_sel: None,
@@ -1342,6 +1350,7 @@ impl MapEditor {
         self.mark_unfit();
         self.blocked = None;
         self.swimmable = None;
+        self.sea_field = None;
         self.fade = None;
         self.wall_fade = None;
         // what the map before gave off (the new one's squares came with it: `stream` sees

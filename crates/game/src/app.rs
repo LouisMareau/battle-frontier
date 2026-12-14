@@ -42,6 +42,11 @@ pub struct Options {
     pub ambience: u8,
     /// the keys and the controller's buttons each button answers to
     pub controls: crate::input::Bindings,
+    /// the sea's waves: 4 as 3 moving the water's surface, 3 as 2 with the water's grain, 2
+    /// summed with the sky, the sun's streak and their foam, 1 summed alone, 0 painted as they
+    /// were (a test's `waves:0` to `waves:3`,
+    /// never kept)
+    pub waves: u8,
 }
 
 /// The options kept between runs (the Options window's; `platform::store_text`, "options"),
@@ -97,6 +102,7 @@ impl Default for Options {
             effects: 100,
             ambience: 100,
             controls: crate::input::Bindings::default(),
+            waves: 4,
         }
     }
 }
@@ -1039,6 +1045,11 @@ impl GameApp {
                 // a test's time of day ("day", "night", "18:30"); anything else: the real one
                 "time" => self.options.time = platform::parse_clock(arg),
                 "text" => self.options.text = match arg { "fast" => 0, "slow" => 2, _ => 1 },
+                // the sea's waves: moving the water's surface (4), with the water's grain (3),
+                // summed, mirroring the sky and
+                // foaming where they squeeze the water (2), summed alone (1) or painted as they
+                // were (0)
+                "waves" => self.options.waves = arg.parse::<u8>().unwrap_or(4).min(4),
                 "scale" => self.options.graphics.scale = arg.parse::<u8>().unwrap_or(100).clamp(25, 100),
                 "shadows" => {
                     if let Some(i) = Graphics::SHADOWS.iter().position(|(n, _)| n.eq_ignore_ascii_case(arg)) {
@@ -1460,7 +1471,13 @@ impl eframe::App for GameApp {
                 if r.quality() != q {
                     r.set_quality(&rs.device, q);
                 }
+                r.waves = self.options.waves;
                 self.draws = r.stats();
+            }
+            // (a swimmer bobs only with the waves drawn moving)
+            let waves = self.options.waves;
+            if let Some(ed) = self.editor_mut() {
+                ed.waves = waves;
             }
             // the HUD's frosted glass: the renderer's blurred copy of the picture, as a texture
             // egui can draw (registered again when it's made again)

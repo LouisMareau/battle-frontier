@@ -150,7 +150,48 @@ impl Walker {
     }
 }
 
+/// The open map's water as the shader reads it for the sea's moving surface (`vs_water`): its
+/// cells' texture (the ring round it its own edge's: the waves have no room there anyway),
+/// the shore's field over it and each cell's water surface. What a swimmer at the surface bobs
+/// by (`MapEditor::bob`), worked out once while the water stays as it is.
+pub(super) struct SeaCache {
+    cells: Vec<u8>,
+    field: Vec<[f32; 4]>,
+    surfaces: Vec<Option<Level>>,
+}
+
+impl SeaCache {
+    pub(super) fn of(map: &world::WorldMap, content: &content::Content) -> SeaCache {
+        let cells = world::mesh::cells_texture(map, content, &world::mesh::Alone);
+        let kinds: Vec<u8> = content.terrains.iter().map(world::mesh::water_code).chain(std::iter::once(0)).collect();
+        let field = render::shore::shore_texels(&cells, map.width + 2, map.height + 2, &kinds);
+        SeaCache { cells, field, surfaces: map.water_surfaces(content) }
+    }
+}
+
 impl MapEditor {
+    /// How far the sea's waves lift (or drop) a swimmer at the surface at `pos`, `now`: as
+    /// far as they move the water's surface drawn there (`render::shore::SeaField::surface_wave`,
+    /// the shader's `vertex_wave`; its room as the vertices round it carry it). 0 off the sea,
+    /// by every shore, before the water's worked out, and while the waves don't move the
+    /// surface (`waves` under 4: drawn flat).
+    pub(super) fn bob(&self, pos: Vec3, now: f64) -> f32 {
+        let Some(sea) = self.sea_field.as_ref().filter(|_| self.waves >= 4) else { return 0.0 };
+        let lh = self.level_height;
+        let room = |x2: i32, z2: i32| f32::from(world::mesh::room_byte(world::mesh::wave_room(&self.map, &self.content, &sea.surfaces, lh, x2, z2))) / 255.0 * world::mesh::WATER_RISE;
+        // between the half-cell points round it, as the water's vertices are
+        let (gx, gz) = (pos.x * 2.0, pos.z * 2.0);
+        let (x2, z2) = (gx.floor() as i32, gz.floor() as i32);
+        let (fx, fz) = (gx - gx.floor(), gz - gz.floor());
+        let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
+        let room = lerp(lerp(room(x2, z2), room(x2 + 1, z2), fx), lerp(room(x2, z2 + 1), room(x2 + 1, z2 + 1), fx), fz);
+        let field = render::shore::SeaField { cells: &sea.cells, field: &sea.field, width: self.map.width + 2, height: self.map.height + 2 };
+        let grid = self.around.origin.unwrap_or([0, 0]).map(|g| g as f32);
+        let surface = self.water_surface(pos.x.floor() as i32, pos.z.floor() as i32) as f32 * lh;
+        let wind = crate::stage::wind_look(&self.wind_settings()).sea();
+        field.surface_wave([pos.x, pos.z], grid, surface, lh, room, wind, (now / 1000.0) as f32, pos.distance(self.cam.eye()))
+    }
+
     /// Where one stands on a cell: its centre, on its ground (a ramp's slope there).
     pub(super) fn cell_pos(&self, c: (i32, i32)) -> Vec3 {
         self.cell_pos_on(c, self.top(c))
@@ -174,13 +215,14 @@ impl MapEditor {
         self.walker.as_ref().is_some_and(|w| self.map.level_at(w.cell.0, w.cell.1) != Some(w.floor))
     }
 
-    /// Where the walker is on a cell at a depth: in water at that depth (0: the surface, above
-    /// the floor), on land on its ground.
+    /// Where the walker is on a cell at a depth: in water at that depth under its surface (0:
+    /// on the surface, the sea's at level 0, a raised lake's higher), on land on its ground.
     fn walker_pos(&self, c: (i32, i32), depth: Level) -> Vec3 {
         if !self.map.water_at(&self.content, c.0, c.1) {
             return self.cell_pos(c);
         }
-        Vec3::new(c.0 as f32 + 0.5, depth as f32 * self.level_height, c.1 as f32 + 0.5)
+        let surface = self.map.surface_at(&self.content, c.0, c.1).unwrap_or(world::water::SEA);
+        Vec3::new(c.0 as f32 + 0.5, (surface as f32 + depth as f32) * self.level_height, c.1 as f32 + 0.5)
     }
 
     /// How deep the walker swims: 0 at the surface or on land (no walker: 0), below 0 under
@@ -237,6 +279,7 @@ impl MapEditor {
         self.walker = Some(Walker { cell, from: pos, to: pos, t0: 0.0, dur: STEP_MS, hop: 0.0, upstairs: None, facing, inside, route: VecDeque::new(), free_moving: false, depth: 0, floor: self.top(cell), cut: 0.0, cut_t: 0.0, cut_room: (0.0, 0.0), eased: false });
         self.blocked = Some(self.map.blocked(&self.content));
         self.swimmable = None;
+        self.sea_field = None;
         self.story.started = false;
         // standing on cells counts as entering them
         self.story.last_cell = None;
@@ -428,6 +471,11 @@ impl MapEditor {
         if self.blocked.is_none() {
             self.blocked = Some(self.map.blocked(&self.content));
             self.swimmable = None;
+            self.sea_field = None;
+        }
+        // swimming at the surface: the water as its shader reads it, for the bob
+        if self.sea_field.is_none() && self.depth() == 0 && self.swimming() {
+            self.sea_field = Some(SeaCache::of(&self.map, &self.content));
         }
         // a floor its cell no longer has (into the map next door, the ground changed under
         // it): back on the top
@@ -702,6 +750,9 @@ impl MapEditor {
         crate::platform::set_hook("freemove", if moved_freely { "moving" } else if self.content.props.get(CHARACTER).is_some_and(|p| p.free_move) { "free" } else { "" });
         // (as it's drawn: up in the air through a jump; the camera stays level)
         crate::platform::set_hook("walkery", &format!("{:.2}", self.walker.as_ref().map_or(pos.y, |w| w.pos(now).y)));
+        // how far the sea's waves lift it swimming at the surface (drawn, not where it is)
+        let bob = self.walker.as_ref().filter(|w| w.depth == 0 && self.swimming()).map_or(0.0, |w| self.bob(w.pos(now), now));
+        crate::platform::set_hook("walkerbob", &format!("{bob:.3}"));
         crate::platform::set_hook("floor", &upstairs.and_then(|(b, f)| self.map.buildings.get(b).map(|x| format!("{}:{f}", x.id))).unwrap_or_default());
     }
 
@@ -904,6 +955,10 @@ impl MapEditor {
         let t = ((now - w.t0) / w.dur).clamp(0.0, 1.0) as f32;
         // up in the air through a jump; a little bob while walking (by the time, moving freely)
         let mut pos = w.pos(now);
+        // swimming at the surface: up and down with the sea's waves drawn there
+        if w.depth == 0 && self.swimming() {
+            pos.y += self.bob(pos, now);
+        }
         if w.free_moving {
             pos.y += (((now / STEP_MS) as f32) * std::f32::consts::PI).sin().abs() * 0.05;
         } else if t < 1.0 && w.hop == 0.0 && !w.eased {
@@ -1021,6 +1076,108 @@ mod tests {
         assert_eq!(go(&mut ed, egui::Key::ArrowLeft), ((3, 1), 0, 0.0));
         assert_eq!(go(&mut ed, egui::Key::ArrowLeft), ((2, 1), 0, 0.0), "ashore");
         assert!(!ed.swimming() && ed.depth_label().is_none(), "on land: nothing beside the map's name");
+    }
+
+    /// On a lake raised on a plateau of grass at 3 (x 3 to 5; its sides' floors at 3, its
+    /// middle at x 4 dug to 1): the diver floats on its surface, three levels up (not at 0, in
+    /// the ground under it), dives to its floor and comes back up to it and ashore.
+    #[test]
+    fn a_diver_floats_on_a_raised_lake_s_surface() {
+        let mut ed = seaside();
+        let mut map = world::WorldMap::new("lake", "Lake", 8, 3, "grass");
+        map.level.fill(3);
+        let sea = map.terrain_index("sea");
+        for z in 0..3 {
+            for (x, floor) in [(3, 3), (4, 1), (5, 3)] {
+                let i = map.index(x, z).unwrap();
+                (map.terrain[i], map.level[i]) = (sea, floor);
+            }
+        }
+        ed.map = map;
+        ed.blocked = None;
+        ed.walk_to(2, 1);
+        ed.can_dive = true;
+        let ctx = egui::Context::default();
+        let h = ed.level_height;
+        let (r, l) = (egui::Key::E, egui::Key::Q);
+        let mut now = 1000.0;
+        let mut go = |ed: &mut MapEditor, key| {
+            now += 1000.0;
+            press(ed, &ctx, key, now)
+        };
+        assert_eq!(go(&mut ed, egui::Key::ArrowRight), ((3, 1), 0, 3.0 * h), "onto its surface, three levels up");
+        assert_eq!(go(&mut ed, egui::Key::ArrowRight), ((4, 1), 0, 3.0 * h));
+        assert_eq!(ed.depth_label().as_deref(), Some("At the surface"));
+        assert_eq!(go(&mut ed, r), ((4, 1), -1, 2.0 * h), "a level under it");
+        assert_eq!(go(&mut ed, r), ((4, 1), -2, h), "down to its floor");
+        assert_eq!(go(&mut ed, r).1, -2, "its floor at 1");
+        assert_eq!(go(&mut ed, l), ((4, 1), -1, 2.0 * h));
+        assert_eq!(go(&mut ed, l), ((4, 1), 0, 3.0 * h), "back at its surface");
+        assert_eq!(go(&mut ed, egui::Key::ArrowLeft), ((3, 1), 0, 3.0 * h));
+        assert_eq!(go(&mut ed, egui::Key::ArrowLeft), ((2, 1), 0, 3.0 * h), "ashore on the plateau");
+    }
+
+    /// Swimming at the surface of the sea, out where its waves move the water drawn, the
+    /// walker bobs with them: up and down WATER_AMP over a wave's period (2.63 s), as the shader
+    /// moves the surface there (`render::shore::SeaField::surface_wave`); still by the shore
+    /// (no room there), under water, and on land.
+    #[test]
+    fn a_swimmer_bobs_with_the_sea_s_waves() {
+        let mut ed = seaside();
+        let mut map = world::WorldMap::new("bay", "Bay", 24, 12, "grass");
+        let sea = map.terrain_index("sea");
+        for z in 0..12 {
+            for x in 4..24 {
+                let i = map.index(x, z).unwrap();
+                (map.terrain[i], map.level[i]) = (sea, -3);
+            }
+        }
+        ed.map = map;
+        ed.blocked = None;
+        ed.can_dive = true;
+        ed.walk_to(12, 6);
+        // (the camera close: the waves drawn fade from WAVE_NEAR cells from the eye)
+        ed.cam.distance = 12.0;
+        let ctx = egui::Context::default();
+        let mut down = vec![];
+        frame(&mut ed, &ctx, &[], &mut down, 1000.0);
+        assert!(ed.sea_field.is_some(), "the water worked out once swimming at the surface");
+        let at = ed.walker.as_ref().unwrap().pos(1000.0);
+        assert_eq!(at.y, 0.0, "it swims at the sea's surface");
+        let (mut low, mut high) = (f32::MAX, f32::MIN);
+        for k in 0..160 {
+            let y = ed.bob(at, 1000.0 + k as f64 * 1000.0 / 60.0);
+            (low, high) = (low.min(y), high.max(y));
+        }
+        // (WATER_AMP in the calm swell: less with the wind out to sea, more with it to the land)
+        let amp = render::shore::WATER_AMP;
+        assert!(high > amp * 0.5 && low < -amp * 0.5 && high < amp * 2.0 && low > -amp * 2.0 && (high + low).abs() < 0.01, "up and down with the waves: {low} to {high}");
+        // at the water's line the surface doesn't move: nor does a swimmer there
+        assert_eq!(ed.bob(Vec3::new(4.0, 0.0, 6.5), 1500.0), 0.0, "still at the shore");
+        // the surface drawn flat (`waves:0` to `waves:3`): no bob either
+        let crest = (0..160).map(|k| 1000.0 + k as f64 * 1000.0 / 60.0).max_by(|a, b| ed.bob(at, *a).total_cmp(&ed.bob(at, *b))).unwrap();
+        assert!(ed.bob(at, crest) > 0.0);
+        for waves in 0..4 {
+            ed.waves = waves;
+            assert_eq!(ed.bob(at, crest), 0.0, "waves:{waves}: flat, still");
+        }
+        ed.waves = 4;
+        // under water (a level down) and back: no bob there, as drawn
+        let mut now = 2000.0;
+        let mut go = |ed: &mut MapEditor, key| {
+            now += 1000.0;
+            press(ed, &ctx, key, now)
+        };
+        assert_eq!(go(&mut ed, egui::Key::E).1, -1);
+        let w = ed.walker.as_ref().unwrap();
+        assert!(!(w.depth == 0 && ed.swimming()), "a diver isn't at the surface");
+        // on land: nothing to bob on
+        let mut dry = ed.map.clone();
+        dry.level.fill(0);
+        dry.terrain.fill(0);
+        ed.map = dry;
+        ed.sea_field = Some(SeaCache::of(&ed.map, &ed.content));
+        assert_eq!(ed.bob(at, 1500.0), 0.0, "no sea, no bob");
     }
 
     /// A stand-in character that moves freely: with the arrow held it goes on, off the grid,

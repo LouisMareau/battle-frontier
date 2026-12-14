@@ -318,6 +318,7 @@ impl MapEditor {
                         self.need_buildings = true;
                         self.blocked = None;
                         self.swimmable = None;
+                        self.sea_field = None;
                         let renamed = if s.renamed.is_empty() { String::new() } else { format!(" ({})", s.renamed.iter().map(|(a, b)| format!("{a} is {b} here")).collect::<Vec<_>>().join(", ")) };
                         self.status = format!("Put down {}: {}{renamed}", t.name, t.summary());
                         // its buildings levelled the ground under them: the detail round them

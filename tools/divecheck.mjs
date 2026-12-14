@@ -1,11 +1,11 @@
 // Diving in the built site's map editor, walking a made-up map served in the bundle (a shore
 // of grass on level 0 west of x 6, the sea east of it: its floor at -1 on x 6, -2 on x 7 and 8,
-// -3 from x 9, and the Abyss on x 12): without a diver the water stops the walker; with one
+// -3 from x 9, and the Abyss on x 12; the Sea, oceanic): without a diver the water stops the walker; with one
 // (the check's `diver:on`, the party's ally in the story) it swims out at the surface, dives a
 // level at a time with R (E) to the floor, sinking softly with the camera following and the
 // depth beside the map's name, is refused below the floor, can't step ashore under water, is
 // walled by a shallower floor, never enters the Abyss, rises a level at a time with L (Q) to
-// the surface (and no higher), and comes ashore. Screenshots to screenshots/dive-*.png. Exits
+// the surface (and no higher), bobs there with the sea's waves drawn, and comes ashore. Screenshots to screenshots/dive-*.png. Exits
 // 1 when something fails.
 //     node tools/divecheck.mjs
 import { mkdirSync } from 'node:fs';
@@ -41,7 +41,7 @@ for (let z = 0; z < H; z++) {
   terrain.push(t);
   levels.push(l);
 }
-const map = { id: 'dive_test', name: 'Dive test', width: W, height: H, legend: { g: 'grass', w: 'water' }, terrain, levels };
+const map = { id: 'dive_test', name: 'Dive test', width: W, height: H, legend: { g: 'grass', w: 'ocean' }, terrain, levels };
 let levelHeight = 1;
 const rewrite = (path, body) => {
   if (path !== 'content/bundle.json') return body;
@@ -163,10 +163,20 @@ try {
   check('  no higher', s.depth === 0 && s.dive === 'surface', JSON.stringify(s));
   s = await key('ArrowRight');
   check('the Abyss, from the surface too', s.walker === '11,4', JSON.stringify(s));
+  // out there at the surface it bobs with the sea's waves drawn (`walkerbob`: how far they
+  // lift it as drawn; its level stays the surface's): up and down over 3 s, a wave's period
+  const bobs = [];
+  for (let k = 0; k < 30; k++) {
+    bobs.push(Number(await data('walkerbob')));
+    await sleep(100);
+  }
+  const [low, high] = [Math.min(...bobs), Math.max(...bobs)];
+  check('  bobbing with the sea\'s waves at the surface', high - low > 0.1 && high <= 0.5 && low >= -0.5 && near(s.y, 0), `${low.toFixed(3)} to ${high.toFixed(3)}, at ${s.y}`);
 
   // 7. ashore along the surface
   for (let k = 0; k < 6; k++) s = await key('ArrowLeft');
   check('ashore', s.walker === '5,4' && s.depth === 0 && s.label === '', JSON.stringify(s));
+  check('  no bobbing ashore', Number(await data('walkerbob')) === 0, await data('walkerbob'));
   await shot('4-ashore');
   if (browser.errors.length) check('no page errors', false, browser.errors.join(' | '));
 } catch (e) {

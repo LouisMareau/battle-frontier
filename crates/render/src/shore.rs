@@ -165,9 +165,10 @@ pub const STROKES: f32 = 1.25;
 
 /// How long (seconds) the swash takes to come up a beach and go back, inland water's (and with
 /// it the inland shore's foam lines) and the sea's, and how far (cells) the water draws back
-/// below its line between waves: the shader's `SWASH_INLAND`, `SWASH_SEA` and `BACKWASH`.
+/// below its line between waves: the shader's `SWASH_INLAND`, `SWASH_SEA` and `BACKWASH`. The
+/// sea's is two of its waves' periods (1 / 0.38 s): a swash each second wave.
 pub const SWASH_INLAND: f32 = 5.0;
-pub const SWASH_SEA: f32 = 5.0;
+pub const SWASH_SEA: f32 = 5.263158;
 pub const BACKWASH: f32 = 0.4;
 
 fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
@@ -175,11 +176,301 @@ fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// The sea's waves' wavenumber (cycles a cell): `SEA_K_OPEN` out at sea, growing smoothly to
+/// `SEA_K_SHORE` at the shore from `SEA_SHOAL` cells out: the shader's `SEA_K_OPEN`,
+/// `SEA_K_SHORE` and `SEA_SHOAL`.
+pub const SEA_K_OPEN: f32 = 0.45;
+pub const SEA_K_SHORE: f32 = 1.25;
+pub const SEA_SHOAL: f32 = 9.0;
+
+/// The sea's wavenumber `depth` cells out from its edge (shorter waves as they shoal).
+pub fn sea_k(depth: f32) -> f32 {
+    SEA_K_OPEN + (SEA_K_SHORE - SEA_K_OPEN) * smoothstep(SEA_SHOAL, 0.0, depth)
+}
+
+/// The sea's phase (cycles) `d` from its edge (cells, negative out on it): `sea_k` summed over
+/// the way in, its integral in closed form (the smoothstep's is t^3 (1 - t/2)), so the crests
+/// keep the spacing the wavenumber gives them; past the edge, the shore's. Out at sea
+/// (`SEA_SHOAL` out and further) the open sea's as it always was, `d * SEA_K_OPEN`: nearer,
+/// the cycles the shoaling adds (the shader's `sea_phase`).
+pub fn sea_phase(d: f32) -> f32 {
+    let depth = (-d).max(0.0);
+    let t = (depth / SEA_SHOAL).min(1.0);
+    let more = SEA_SHOAL * (t - t * t * t * (1.0 - 0.5 * t) - 0.5);
+    d.max(0.0) * SEA_K_SHORE - SEA_K_OPEN * depth - (SEA_K_SHORE - SEA_K_OPEN) * more
+}
+
+/// How steep the sea's shore wave is (its height times its wavenumber, radians; the old
+/// painted slope was 0.22 of the swell), each of the wind's two swells, and how far a wave's
+/// horizontal displacement goes along its way for its height: the shader's `SHORE_STEEP`,
+/// `SWELL_STEEP` and `CHOP`.
+pub const SHORE_STEEP: f32 = 0.14;
+pub const SWELL_STEEP: f32 = 0.03;
+pub const CHOP: f32 = 1.0;
+/// The wind's two swells: cycles a cell, turned from the wind's way (radians), cycles a
+/// second: the shader's `SWELL_A` and `SWELL_B`.
+pub const SWELL_A: [f32; 3] = [0.55, 0.0, 0.42];
+pub const SWELL_B: [f32; 3] = [0.8, 0.6, 0.51];
+
+/// The sea's waves summed at a point (the shader's `Waves`): the height (cells), its
+/// gradient, the horizontal displacement's derivatives (the surface's map is the identity less
+/// `[[dxx, dxz], [dxz, dzz]]`: it folds where that's singular, the foam's signal), the
+/// height's second derivatives (the caustics'), and the waves' heights added up (`amp`). Each
+/// wave is `A sin(k.p + phase)`, its displacement `CHOP k/|k| A cos(k.p + phase)`
+/// (Tessendorf's Gerstner sum, eq. 26 to 30 and 44 to 49, with the height on the sine).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Waves {
+    pub h: f32,
+    pub grad: [f32; 2],
+    pub dxx: f32,
+    pub dxz: f32,
+    pub dzz: f32,
+    pub hxx: f32,
+    pub hxz: f32,
+    pub hzz: f32,
+    pub amp: f32,
+    /// the shore's wave's own height (the first added), what the paint's crests are keyed to
+    pub main: f32,
+}
+
+/// One wave more in the sum: its wavevector `k` (radians a cell), height `a`, phase here `th`
+/// (the shader's `wave_add`).
+pub fn wave_add(w: &mut Waves, k: [f32; 2], a: f32, th: f32) {
+    let (s, c) = th.sin_cos();
+    let kl = (k[0] * k[0] + k[1] * k[1]).sqrt().max(0.0001);
+    let u = [k[0] / kl, k[1] / kl];
+    let q = CHOP * kl * a * s;
+    w.h += a * s;
+    w.grad = [w.grad[0] + k[0] * (a * c), w.grad[1] + k[1] * (a * c)];
+    w.dxx += q * u[0] * u[0];
+    w.dxz += q * u[0] * u[1];
+    w.dzz += q * u[1] * u[1];
+    w.hxx -= a * s * k[0] * k[0];
+    w.hxz -= a * s * k[0] * k[1];
+    w.hzz -= a * s * k[1] * k[1];
+    w.amp += a;
+}
+
+/// A swell's wavevector (radians a cell): `sw` turned from the wind's way `way` (the shader's
+/// `swell_k`).
+pub fn swell_k(way: [f32; 2], sw: [f32; 3]) -> [f32; 2] {
+    let (s, c) = sw[1].sin_cos();
+    let f = std::f32::consts::TAU * sw[0];
+    [(way[0] * c - way[1] * s) * f, (way[0] * s + way[1] * c) * f]
+}
+
+/// The sea's waves at `pg`, `depth` cells out, at `time` (the shader's `waves`): the shore's
+/// wave on the sea's phase `ph` (turns), its wavevector along the way to the land `land` (a
+/// unit), and the wind's two swells along the wind's way `way` (a unit; `strength` 0 to 1),
+/// fading out in the last cells to the shore, all as big as `size` (the swell there, a
+/// gust's) says.
+#[allow(clippy::too_many_arguments)]
+pub fn sea_waves(pg: [f32; 2], ph: f32, depth: f32, land: [f32; 2], way: [f32; 2], strength: f32, size: f32, time: f32) -> Waves {
+    let tau = std::f32::consts::TAU;
+    let mut w = Waves::default();
+    let k0 = [land[0] * tau * sea_k(depth), land[1] * tau * sea_k(depth)];
+    wave_add(&mut w, k0, SHORE_STEEP * size / (k0[0] * k0[0] + k0[1] * k0[1]).sqrt(), ph * tau);
+    w.main = w.amp;
+    let steep = SWELL_STEEP * size * (0.4 + 0.6 * strength) * smoothstep(1.0, 4.0, depth);
+    for sw in [SWELL_A, SWELL_B] {
+        let k = swell_k(way, sw);
+        let kl = (k[0] * k[0] + k[1] * k[1]).sqrt();
+        wave_add(&mut w, k, steep / kl, k[0] * pg[0] + k[1] * pg[1] - tau * sw[2] * time);
+    }
+    w
+}
+
+/// How much the waves' map (the identity less the displacement's derivatives) squeezes the
+/// water where it squeezes it most: its smaller eigenvalue, 1 flat, 0 where a displaced
+/// surface would fold over (the shader's `folding`).
+pub fn folding(w: &Waves) -> f32 {
+    let half = 0.5 * (w.dxx - w.dzz);
+    1.0 - 0.5 * (w.dxx + w.dzz) - (half * half + w.dxz * w.dxz).sqrt()
+}
+
+/// The open sea's foam where the waves squeeze the water: none at `FOLD_FOAM[0]` of
+/// `folding` and over, all at `FOLD_FOAM[1]` and under; its trail the same `FOAM_TAPS - 1`
+/// more times `FOAM_TAP` seconds back, each `FOAM_FADE` less a second older: the shader's
+/// constants of the same names.
+pub const FOLD_FOAM: [f32; 2] = [0.82, 0.78];
+pub const FOAM_TAPS: i32 = 4;
+pub const FOAM_TAP: f32 = 0.3;
+pub const FOAM_FADE: f32 = 0.4;
+
+/// The foam (0 to 1, before its noise and cut) where the waves squeeze the water to
+/// `squeeze`, `back` seconds ago (the shader's `fold_foam`).
+pub fn fold_foam(squeeze: f32, back: f32) -> f32 {
+    smoothstep(FOLD_FOAM[0], FOLD_FOAM[1], squeeze) * (1.0 - back * FOAM_FADE)
+}
+
+/// The open sea's foam at `pg` and its trail (the shader's loop in `water`, before its noise):
+/// `fold_foam` now and `FOAM_TAPS - 1` taps back, the most of them; the arguments as
+/// `sea_waves`' (`ph` the phase now: it runs 0.38 turns a second).
+#[allow(clippy::too_many_arguments)]
+pub fn fold_trail(pg: [f32; 2], ph: f32, depth: f32, land: [f32; 2], way: [f32; 2], strength: f32, size: f32, time: f32) -> f32 {
+    (0..FOAM_TAPS)
+        .map(|k| {
+            let back = k as f32 * FOAM_TAP;
+            fold_foam(folding(&sea_waves(pg, ph + back * 0.38, depth, land, way, strength, size, time - back)), back)
+        })
+        .fold(0.0, f32::max)
+}
+
+fn fract(x: f32) -> f32 {
+    x - x.floor()
+}
+
+/// The shader's `hash2`: 0 to 1 for a point.
+fn hash2(p: [f32; 2]) -> f32 {
+    let q = [fract(p[0] * 0.1031), fract(p[1] * 0.1030)];
+    let d = q[0] * (q[1] + 33.33) + q[1] * (q[0] + 33.33);
+    let r = [q[0] + d, q[1] + d];
+    fract((r[0] + r[1]) * r[0])
+}
+
+/// The water's grain: two octaves of Perlin noise, `GRAIN_CELL` cycles a cell and twice that
+/// at half as much; as much of it as `GRAIN_SHORE` by the shore, up to `GRAIN_SEA` from
+/// `GRAIN_NEAR[1]` cells out (from `GRAIN_NEAR[0]`), tilting the water's normal `GRAIN_TILT`
+/// in a full wind (`GRAIN_CALM` of that in the calm) and shading its colour `GRAIN_TONE` for
+/// each of its own, drifting `GRAIN_DRIFT` cells a second the wind's way: the shader's
+/// constants of the same names.
+pub const GRAIN_CELL: f32 = 0.7;
+pub const GRAIN_CALM: f32 = 0.5;
+pub const GRAIN_SHORE: f32 = 0.1;
+pub const GRAIN_SEA: f32 = 1.0;
+pub const GRAIN_NEAR: [f32; 2] = [2.0, 10.0];
+pub const GRAIN_TILT: f32 = 0.06;
+pub const GRAIN_TONE: f32 = 0.08;
+pub const GRAIN_DRIFT: f32 = 0.15;
+
+fn grain_way(i: [f32; 2]) -> [f32; 2] {
+    [hash2(i) * 2.0 - 1.0, hash2([i[0] + 19.19, i[1] + 7.31]) * 2.0 - 1.0]
+}
+
+/// Perlin's gradient noise at `p`: its value and its slope (the shader's `perlin`).
+pub fn perlin(p: [f32; 2]) -> [f32; 3] {
+    let i = [p[0].floor(), p[1].floor()];
+    let f = [p[0] - i[0], p[1] - i[1]];
+    let u = f.map(|f| f * f * f * (f * (f * 6.0 - 15.0) + 10.0));
+    let du = f.map(|f| 30.0 * f * f * (f * (f - 2.0) + 1.0));
+    let ga = grain_way(i);
+    let gb = grain_way([i[0] + 1.0, i[1]]);
+    let gc = grain_way([i[0], i[1] + 1.0]);
+    let gd = grain_way([i[0] + 1.0, i[1] + 1.0]);
+    let dot = |g: [f32; 2], x: f32, y: f32| g[0] * x + g[1] * y;
+    let va = dot(ga, f[0], f[1]);
+    let vb = dot(gb, f[0] - 1.0, f[1]);
+    let vc = dot(gc, f[0], f[1] - 1.0);
+    let vd = dot(gd, f[0] - 1.0, f[1] - 1.0);
+    let k = va - vb - vc + vd;
+    let v = va + u[0] * (vb - va) + u[1] * (vc - va) + u[0] * u[1] * k;
+    let d = |c: usize, by: f32| ga[c] + u[0] * (gb[c] - ga[c]) + u[1] * (gc[c] - ga[c]) + u[0] * u[1] * (ga[c] - gb[c] - gc[c] + gd[c]) + du[c] * by;
+    [v, d(0, vb - va + u[1] * k), d(1, vc - va + u[0] * k)]
+}
+
+/// The water's grain at `pg`, drifted `drift` cells: its value and its slope a cell (the
+/// shader's `water_grain`).
+pub fn water_grain(pg: [f32; 2], drift: [f32; 2]) -> [f32; 3] {
+    let p = [(pg[0] - drift[0]) * GRAIN_CELL, (pg[1] - drift[1]) * GRAIN_CELL];
+    let a = perlin(p);
+    let b = perlin([p[0] * 2.0 + 5.3, p[1] * 2.0 + 1.7]);
+    [a[0] + 0.5 * b[0], (a[1] + b[1]) * GRAIN_CELL, (a[2] + b[2]) * GRAIN_CELL]
+}
+
+/// The shore's meander: the water's edge `MEANDER` either way off its field's line, some
+/// 1 / `MEANDER_CELL` cells long, over its short wobble (within 0.44 together: the four
+/// nearest cells always hold land and water); the swash's cusps along a beach, its reach
+/// `CUSP` more or less, some 1 / `CUSP_CELL` cells apart: the shader's constants of the same
+/// names (its `shore_wobble` and `cusps`).
+pub const MEANDER: f32 = 0.2;
+pub const MEANDER_CELL: f32 = 0.3;
+pub const CUSP: f32 = 0.25;
+pub const CUSP_CELL: f32 = 0.25;
+/// Out on the water: the shallows' painted bands `SHOAL_WANDER` cells wider or narrower
+/// along the shore (none at its edge), some 1 / `SHOAL_CELL` cells long, and the sea's foam
+/// along its edge `EDGE_FOAM` wider or narrower, some 1 / `EDGE_FOAM_CELL` cells long: the
+/// shader's constants of the same names.
+pub const SHOAL_WANDER: f32 = 1.0;
+pub const SHOAL_CELL: f32 = 0.1;
+pub const EDGE_FOAM: f32 = 0.5;
+pub const EDGE_FOAM_CELL: f32 = 0.2;
+
+/// How much grain the water has `depth` cells out from its shore (the shader's `grain_amount`).
+pub fn grain_amount(depth: f32) -> f32 {
+    GRAIN_SHORE + (GRAIN_SEA - GRAIN_SHORE) * smoothstep(GRAIN_NEAR[0], GRAIN_NEAR[1], depth)
+}
+
+/// The sky the water mirrors, painted as a Fresnel puts it: `SKY_F0` of it looking straight
+/// down, up to `SKY_F0 + SKY_WASH` from `SKY_GRAZE` (1 - the cosine of the view from the
+/// normal) on, in soft bands; the sun's streak where the water faces half-way between the sun
+/// and the view within `STREAK_CALM` (1 - the cosine) in the calm, `STREAK_WINDY` in a full
+/// wind, in three flat steps to `STREAK_LIGHT` of the sun at its middle: the shader's
+/// constants of the same names.
+pub const SKY_F0: f32 = 0.02;
+pub const SKY_WASH: f32 = 0.3;
+pub const SKY_GRAZE: f32 = 0.75;
+pub const STREAK_CALM: f32 = 0.002;
+pub const STREAK_WINDY: f32 = 0.012;
+pub const STREAK_LIGHT: f32 = 1.2;
+
+/// `t` (0 to 1) in three soft washes, `BANDED` of the bands, the rest the smooth run (the
+/// shader's `washes`).
+pub fn washes(t: f32) -> f32 {
+    let bands = (smoothstep(0.24, 0.36, t) + smoothstep(0.56, 0.68, t) + smoothstep(0.88, 1.0, t)) / 3.0;
+    t + (bands - t) * BANDED
+}
+
+/// How much of the sky the water mirrors, the cosine of the view from its normal `c` (the
+/// shader's `sky_fresnel`).
+pub fn sky_fresnel(c: f32) -> f32 {
+    SKY_F0 + SKY_WASH * washes(smoothstep(0.0, SKY_GRAZE, 1.0 - c))
+}
+
+/// The sun's streak (0 to 1, in its steps) where the water faces `facing` (the cosine between
+/// its normal and half-way to the sun), the wind `wind` strong (the shader's `sun_streak`).
+pub fn sun_streak(facing: f32, wind: f32) -> f32 {
+    let x = (1.0 - facing) / (STREAK_CALM + (STREAK_WINDY - STREAK_CALM) * wind);
+    (smoothstep(1.0, 0.92, x) + smoothstep(0.55, 0.5, x) + smoothstep(0.22, 0.19, x)) / 3.0
+}
+
+/// Every `SWASH_SETS`-th swash is a set's, going `SET_REACH` times as far up the beach; the
+/// sand it wet stays damp, `DAMP` darker than dry at first, drying over `DRY_TIME` seconds;
+/// behind a front going back down a band `GLASS_BAND` cells wide stays glassy, `GLASSY` of
+/// the sand's light: the shader's constants of the same names.
+pub const SWASH_SETS: f32 = 3.0;
+pub const SET_REACH: f32 = 1.4;
+pub const DAMP: f32 = 0.4;
+pub const DRY_TIME: f32 = 12.0;
+pub const GLASS_BAND: f32 = 0.3;
+pub const GLASSY: f32 = 0.62;
+
+/// 1 while the swash is a set's (`turns`: how many swashes have come, the shader's
+/// `swash_turns`), else 0 (the shader's `swash_set`).
+pub fn swash_set(turns: f32) -> f32 {
+    let n = turns.floor();
+    if n - SWASH_SETS * (n / SWASH_SETS).floor() < 0.5 {
+        1.0
+    } else {
+        0.0
+    }
+}
+
+/// How damp the sand the last set's swash wet still is (`turns` as `swash_set`'s, a swash
+/// `period` seconds): `DAMP` from its furthest, 0.3 of its way, drying slowly, then faster,
+/// gone by `DRY_TIME` seconds (the shader's `set_damp`).
+pub fn set_damp(turns: f32, period: f32) -> f32 {
+    let last = SWASH_SETS * (turns / SWASH_SETS).floor() + 0.3;
+    let age = (turns - last + if turns < last { SWASH_SETS } else { 0.0 }) * period;
+    let t = (age / DRY_TIME).clamp(0.0, 1.0);
+    DAMP * (1.0 - t * t)
+}
+
 /// The depth the water's colour is darkened by (`depth_shade` of it), `depth` levels over its
 /// floor: its band's top, `BANDED` of it, the bands moved by `wobble` (the shader's
-/// `shore_wobble`, within 0.24 either way) times 1.5 (the shader's `painted_depth`).
+/// `shore_wobble`, held within 0.24 either way: its short waver, not the shore's meander)
+/// times 1.5 (the shader's `painted_depth`).
 pub fn painted_depth(depth: f32, wobble: f32) -> f32 {
-    let x = depth + wobble * 1.5;
+    let x = depth + wobble.clamp(-0.24, 0.24) * 1.5;
     let h = BAND_SOFT * 0.5;
     let mut banded = 0.0;
     let mut below = 0.0;
@@ -431,6 +722,297 @@ fn along(f: &[f64]) -> Vec<f64> {
         *o = (q as f64 - p as f64).powi(2) + f[p];
     }
     out
+}
+
+/// The sea's waves on the shore: `SEA_H` cells high (crest to trough) in the calm swell (0.75;
+/// as much more as the swell is), `SEA_L` cells long (a 2.63 s wave at real gravity, 1.56 T^2),
+/// breaking where they're `BREAK_INDEX` of the water's depth high, that depth no more than
+/// `SURF_SLOPE` of the way out: the shader's constants of the same names.
+pub const SEA_H: f32 = 0.3;
+pub const SEA_L: f32 = 10.8;
+pub const BREAK_INDEX: f32 = 0.78;
+pub const SURF_SLOPE: f32 = 0.13;
+
+/// How high the sea's waves are (cells) in a swell `size` (the shader's `sea_height`).
+pub fn sea_height(size: f32) -> f32 {
+    SEA_H * size / 0.75
+}
+
+/// How far up a beach the sea's swash runs (cells) in a swell `size` (the shader's
+/// `sea_reach`): with the square root of the waves' height times their length.
+pub fn sea_reach(size: f32) -> f32 {
+    (0.55 * (sea_height(size) * SEA_L).sqrt()).clamp(0.45, 1.3)
+}
+
+/// How much the sea's waves break `dist` cells out over a floor `floor` cells down in a swell
+/// `size` (the shader's `breaking_at`).
+pub fn breaking(dist: f32, floor: f32, size: f32) -> f32 {
+    let h = floor.min(SURF_SLOPE * dist).max(0.001);
+    smoothstep(1.0, 3.0, sea_height(size) / (BREAK_INDEX * h))
+}
+
+/// How many swashes have come on the sea's shore where its shore wave's phase at the water's
+/// line is `phase` (turns): one each second wave, each starting as a crest (phase 0.25: the
+/// wave's sine at 1) reaches the line (the shader's `swash_turns_of` for the sea).
+pub fn sea_swash_turns(phase: f32) -> f32 {
+    (0.25 - phase) / 2.0
+}
+
+/// How the sea's shore wave moves the water's surface up and down (the shader's `WATER_AMP`,
+/// ..., `vs_water` with `waves:4`): WATER_AMP cells in the calm swell (half SEA_H), shoaling as
+/// Green's law has it up to WAVE_DEEP's fourth root over the floor's depth, never more than
+/// WATER_RISE either way (cells; the boxes its squares are culled by are that much taller);
+/// its crests no closer together than WAVE_HEAVE cells out (`heave_line`); from WAVE_NEAR to
+/// WAVE_FAR cells from the eye less and less.
+pub const WATER_AMP: f32 = 0.15;
+pub const WATER_RISE: f32 = 0.5;
+pub const WAVE_DEEP: f32 = 4.0;
+pub const WAVE_HEAVE: f32 = 6.0;
+pub const WAVE_NEAR: f32 = 28.0;
+/// How much of the moved surface's slope the light sees over the painted normal (the same
+/// shore wave's slope, painted at SHORE_STEEP, is in it already): the shader's `WAVE_LIGHT`.
+/// Together no steeper than the old painted 0.22 over the open sea in the calm swell.
+pub const WAVE_LIGHT: f32 = 0.12;
+pub const WAVE_FAR: f32 = 44.0;
+
+/// Where the sea's shore wave's phase moving the surface is taken, `d` from the shore (cells,
+/// negative out on the water): no nearer than WAVE_HEAVE cells out, so its crests are never
+/// closer together than its half-cell grid draws them; nearer, the water heaves in place.
+pub fn heave_line(d: f32) -> f32 {
+    d.min(-WAVE_HEAVE)
+}
+
+/// How far the sea's shore wave moves a vertex of the water's surface (the shader's
+/// `vertex_wave`, its fields given): `floor` its floor's depth (cells), in a swell `size`, its
+/// phase `phase` (turns: `shore_phase` at `heave_line`), `room` the most it may
+/// (`world::mesh::wave_room`), `eye` cells from the eye.
+pub fn vertex_wave(floor: f32, size: f32, phase: f32, room: f32, eye: f32) -> f32 {
+    let near = 1.0 - smoothstep(WAVE_NEAR, WAVE_FAR, eye);
+    if room <= 0.0 || near <= 0.0 {
+        return 0.0;
+    }
+    let a = (WATER_AMP * size / 0.75 * (WAVE_DEEP / floor.max(0.01)).clamp(1.0, 2.0).powf(0.25)).min(0.5 * BREAK_INDEX * floor);
+    a.min(room) * near * (phase * std::f32::consts::TAU).sin()
+}
+
+/// The shader's smooth value noise (`noise`): 0 to 1, `hash2` at the lattice's corners.
+pub fn noise(p: [f32; 2]) -> f32 {
+    let i = [p[0].floor(), p[1].floor()];
+    let f = [p[0] - i[0], p[1] - i[1]];
+    let u = f.map(|f| f * f * (3.0 - 2.0 * f));
+    let a = hash2(i);
+    let b = hash2([i[0] + 1.0, i[1]]);
+    let c = hash2([i[0], i[1] + 1.0]);
+    let d = hash2([i[0] + 1.0, i[1] + 1.0]);
+    let mix = |x: f32, y: f32, t: f32| x + (y - x) * t;
+    mix(mix(a, b, u[0]), mix(c, d, u[0]), u[1])
+}
+
+/// The shader's three octaves of `noise` (`fbm`): 0 to 1.
+pub fn fbm(p: [f32; 2]) -> f32 {
+    let at = |k: f32, o: f32| noise([p[0] * k + o, p[1] * k + o]);
+    (at(1.0, 0.0) * 0.5 + at(2.03, 17.1) * 0.25 + at(4.1, 31.7) * 0.125) / 0.875
+}
+
+/// `noise` and its slope: [value, along x, along y] (the shader's `noise_d`).
+pub fn noise_d(p: [f32; 2]) -> [f32; 3] {
+    let i = [p[0].floor(), p[1].floor()];
+    let f = [p[0] - i[0], p[1] - i[1]];
+    let u = f.map(|f| f * f * (3.0 - 2.0 * f));
+    let du = f.map(|f| 6.0 * f * (1.0 - f));
+    let a = hash2(i);
+    let b = hash2([i[0] + 1.0, i[1]]);
+    let c = hash2([i[0], i[1] + 1.0]);
+    let d = hash2([i[0] + 1.0, i[1] + 1.0]);
+    let k = a - b - c + d;
+    [noise(p), du[0] * (b - a + k * u[1]), du[1] * (c - a + k * u[0])]
+}
+
+/// `fbm` and its slope: [value, along x, along y] (the shader's `fbm_d`).
+pub fn fbm_d(p: [f32; 2]) -> [f32; 3] {
+    let mut s = [0.0f32; 2];
+    for (k, o, w) in [(1.0, 0.0, 0.5), (2.03, 17.1, 0.25), (4.1, 31.7, 0.125)] {
+        let n = noise_d([p[0] * k + o, p[1] * k + o]);
+        s = [s[0] + n[1] * w * k, s[1] + n[2] * w * k];
+    }
+    [fbm(p), s[0] / 0.875, s[1] / 0.875]
+}
+
+/// The water's normal `n` (pointing up) on a surface tilted `lift` more (its slope along x, z;
+/// the shader's `lifted`).
+pub fn lifted(n: [f32; 3], lift: [f32; 2]) -> [f32; 3] {
+    let v = [n[0] / n[1] - lift[0], 1.0, n[2] / n[1] - lift[1]];
+    let l = (v[0] * v[0] + 1.0 + v[2] * v[2]).sqrt();
+    v.map(|c| c / l)
+}
+
+/// How far off the field's own line the water's edge runs at `pg`, its meander in (the shader's
+/// `shore_wobble` from `waves:3` on).
+pub fn shore_wobble(pg: [f32; 2]) -> f32 {
+    let w = (noise([pg[0] * 1.7, pg[1] * 1.7]) - 0.5) * 0.36 + (noise([pg[0] * 4.3 + 9.1, pg[1] * 4.3 + 9.1]) - 0.5) * 0.12;
+    w + (noise([pg[0] * MEANDER_CELL + 3.7, pg[1] * MEANDER_CELL + 3.7]) * 2.0 - 1.0) * MEANDER
+}
+
+/// The sea's shore wave's phase (turns) at `pg`, `d` from its edge, `time` seconds on (the
+/// shader's `shore_phase`): what its crests, its swash and the moving surface run on.
+pub fn shore_phase(pg: [f32; 2], d: f32, time: f32) -> f32 {
+    sea_phase(d) - time * 0.38 + fbm([pg[0] * 0.22, pg[1] * 0.22]) * 0.8
+}
+
+/// The sea's swell where the land is `land` (a unit) in the wind `wind` (its way, a unit, and
+/// strength; the shader's `swell`): rougher when it blows to the land.
+pub fn swell(land: [f32; 2], wind: [f32; 3]) -> f32 {
+    0.75 * (1.0 + 0.65 * wind[2] * (wind[0] * land[0] + wind[1] * land[1]))
+}
+
+/// A world map's cells as the shader reads them for its water: the cells' texture (`cells`,
+/// four bytes a texel as `world::mesh::cells_texture` has them) and the shore's field over it
+/// (`shore_texels` of it), `width` by `height` texels, the ring of cells round the map first.
+pub struct SeaField<'a> {
+    pub cells: &'a [u8],
+    pub field: &'a [[f32; 4]],
+    pub width: usize,
+    pub height: usize,
+}
+
+impl SeaField<'_> {
+    /// The texel of the map's cell `c` (the ring's for the cells just off the map, clamped
+    /// past it, as the shader's `cell_at` reads it).
+    fn texel(&self, c: [i32; 2]) -> usize {
+        let x = (c[0] + 1).clamp(0, self.width as i32 - 1) as usize;
+        let z = (c[1] + 1).clamp(0, self.height as i32 - 1) as usize;
+        z * self.width + x
+    }
+
+    /// The four nearest cells' centres round `p` (the map's own space) and how far along
+    /// between them `p` is.
+    fn four(p: [f32; 2]) -> ([[i32; 2]; 4], [f32; 2]) {
+        let q = [p[0] - 0.5, p[1] - 0.5];
+        let b = [q[0].floor() as i32, q[1].floor() as i32];
+        ([b, [b[0] + 1, b[1]], [b[0], b[1] + 1], [b[0] + 1, b[1] + 1]], [q[0] - q[0].floor(), q[1] - q[1].floor()])
+    }
+
+    /// How far the shore is from `p` (cells, negative out on the water) and which way the land
+    /// is (a unit, or none where there's no telling): the shader's `shore_at`.
+    pub fn shore_at(&self, p: [f32; 2]) -> (f32, [f32; 2]) {
+        let (at, f) = Self::four(p);
+        if self.field.len() != self.width * self.height || self.field.is_empty() {
+            return (SHORE_FAR, [0.0; 2]);
+        }
+        let v = at.map(|c| self.field[self.texel(c)]);
+        let mix = |a: f32, b: f32, t: f32| a + (b - a) * t;
+        let k = |i: usize| mix(mix(v[0][i], v[1][i], f[0]), mix(v[2][i], v[3][i], f[0]), f[1]);
+        let way = [k(1), k(2)];
+        let len = (way[0] * way[0] + way[1] * way[1]).sqrt();
+        (k(0), if len > 0.05 { [way[0] / len, way[1] / len] } else { [0.0; 2] })
+    }
+
+    /// How deep (levels) the floor is under `p` on a surface at level `surface`, smoothed across
+    /// the four nearest cells, the Abyss DEEP_FULL: the shader's `depth_under`.
+    pub fn depth_under(&self, p: [f32; 2], surface: f32) -> f32 {
+        let (at, f) = Self::four(p);
+        if self.cells.len() != self.width * self.height * 4 || self.cells.is_empty() {
+            return 0.0;
+        }
+        let d = at.map(|c| match self.cells[self.texel(c) * 4 + 1] {
+            ABYSS => DEEP_FULL,
+            l => (surface - signed(l) as f32).max(0.0),
+        });
+        let mix = |a: f32, b: f32, t: f32| a + (b - a) * t;
+        mix(mix(d[0], d[1], f[0]), mix(d[2], d[3], f[0]), f[1])
+    }
+
+    /// How far the sea's waves move the water's surface up or down at `p` (the map's own
+    /// space; `grid` where the map lies on the world's grid), its surface `surface_y` high
+    /// (world units, `level_height` a level), with `room` to move (`world::mesh::wave_room`, as
+    /// its vertices carry it), in the wind `wind` (as `swell`'s), `time` seconds on, `eye` cells
+    /// from the eye: the shader's `vertex_wave` as `vs_water` clamps it (`waves:4`), so what
+    /// swims there bobs with the water drawn.
+    #[allow(clippy::too_many_arguments)]
+    pub fn surface_wave(&self, p: [f32; 2], grid: [f32; 2], surface_y: f32, level_height: f32, room: f32, wind: [f32; 3], time: f32, eye: f32) -> f32 {
+        if room <= 0.0 {
+            return 0.0;
+        }
+        let pg = [p[0] + grid[0], p[1] + grid[1]];
+        let (d, land) = self.shore_at(p);
+        let d = heave_line(d + shore_wobble(pg));
+        let land = if land[0] * land[0] + land[1] * land[1] > 0.5 { land } else { [wind[0], wind[1]] };
+        let floor = self.depth_under(p, surface_y / level_height) * level_height;
+        vertex_wave(floor, swell(land, wind), shore_phase(pg, d, time), room, eye).clamp(-WATER_RISE, WATER_RISE)
+    }
+
+    /// The slope (along x, z) the sea's waves give the water's surface where they move it, the
+    /// arguments as `surface_wave`'s (the shader's `vertex_wave`'s yz, its `lift`): the wave's
+    /// height times its phase's slope, that phase running `sea_k` turns a cell to the land
+    /// with its meander and its noise (the wobble's two finer noises left out, finer than the
+    /// half-cell grid draws), none where it heaves in place by the shore; its height taken as
+    /// the same all round.
+    #[allow(clippy::too_many_arguments)]
+    pub fn surface_slope(&self, p: [f32; 2], grid: [f32; 2], surface_y: f32, level_height: f32, room: f32, wind: [f32; 3], time: f32, eye: f32) -> [f32; 2] {
+        if room <= 0.0 {
+            return [0.0; 2];
+        }
+        let pg = [p[0] + grid[0], p[1] + grid[1]];
+        let (d, to_land) = self.shore_at(p);
+        let out = d + shore_wobble(pg);
+        let d = heave_line(out);
+        let land = if to_land[0] * to_land[0] + to_land[1] * to_land[1] > 0.5 { to_land } else { [wind[0], wind[1]] };
+        let floor = self.depth_under(p, surface_y / level_height) * level_height;
+        // the wave's height: its sine's at a quarter turn
+        let amp = vertex_wave(floor, swell(land, wind), 0.25, room, eye);
+        let swirl = fbm_d([pg[0] * 0.22, pg[1] * 0.22]);
+        let meander = noise_d([pg[0] * MEANDER_CELL + 3.7, pg[1] * MEANDER_CELL + 3.7]);
+        let k = if out < -WAVE_HEAVE { sea_k(-d) } else { 0.0 };
+        let run = [0, 1].map(|i| (to_land[i] + meander[i + 1] * 2.0 * MEANDER * MEANDER_CELL) * k + swirl[i + 1] * 0.8 * 0.22);
+        let ph = shore_phase(pg, d, time) * std::f32::consts::TAU;
+        run.map(|r| r * amp * ph.cos() * std::f32::consts::TAU)
+    }
+}
+
+/// The light through the sea's waves on a floor (the shader's `WATER_ETA`, ...): 1 over the
+/// water's index of refraction (1.333), its lines `CAUSTIC_W` wide, `CAUSTIC_LINES` of the light
+/// the lines and glow (the bent web the rest), `CAUSTIC_ROUGH` less of it in the strongest wind.
+pub const WATER_ETA: f32 = 0.75019;
+pub const CAUSTIC_W: f32 = 0.2;
+pub const CAUSTIC_LINES: f32 = 0.6;
+pub const CAUSTIC_ROUGH: f32 = 0.5;
+
+/// How far the sun's light through the water leans along the floor a cell down for the
+/// surface's slope, a 2 x 2 (xx, xz, zx, zz), `sun` towards it: Snell's law at a flat surface,
+/// its change with the normal (the shader's `caustic_lean`). With the sun straight up a quarter
+/// of the slope each way (1 - `WATER_ETA`); lower, more along its way.
+pub fn caustic_lean(sun: [f32; 3]) -> [f32; 4] {
+    let e = WATER_ETA;
+    let c = sun[1].max(0.05);
+    let ct = (1.0 - e * e * (1.0 - c * c)).sqrt();
+    let a = (e * c - ct) / -ct;
+    let q = e * (e - e * e * c / ct) / (ct * ct);
+    [a + q * sun[0] * sun[0], q * sun[0] * sun[2], q * sun[2] * sun[0], a + q * sun[2] * sun[2]]
+}
+
+/// The determinant of the map `x + dc m grad h(x)` of the surface onto a floor `dc` cells down
+/// (`m`: `caustic_lean`) for the waves `w`: from their Hessian (the shader's `caustic_det`). The
+/// light there is its inverse: lines where it's nothing.
+pub fn caustic_det(w: &Waves, m: [f32; 4], dc: f32) -> f32 {
+    let jxx = 1.0 + dc * (m[0] * w.hxx + m[1] * w.hxz);
+    let jxz = dc * (m[0] * w.hxz + m[1] * w.hzz);
+    let jzx = dc * (m[2] * w.hxx + m[3] * w.hxz);
+    let jzz = 1.0 + dc * (m[2] * w.hxz + m[3] * w.hzz);
+    jxx * jzz - jxz * jzx
+}
+
+/// The light the map's determinant `det` gathers on a floor `dc` cells down, 0 to 1.6: a line
+/// where it's nothing, a glow where the light narrows (the shader's `caustic_light`).
+pub fn caustic_light(det: f32, dc: f32) -> f32 {
+    let lines = 1.0 - smoothstep(0.0, CAUSTIC_W * (1.0 + 0.15 * dc), det.abs());
+    lines + 0.6 * smoothstep(1.0, 0.5, det)
+}
+
+/// How strong the caustics are on a floor `depth` levels down (`caustic_fade`), in sunlight
+/// `sun` (its shadow's share), by day `day` (`daylight`), in a wind `wind` strong (0 to 1): the
+/// shader's `caustics_at`'s `k`.
+pub fn caustic_strength(depth: f32, sun: f32, day: f32, wind: f32) -> f32 {
+    CAUSTIC_LIGHT * caustic_fade(depth) * sun * day * (1.0 - CAUSTIC_ROUGH * wind)
 }
 
 #[cfg(test)]
@@ -743,7 +1325,7 @@ mod tests {
     /// surface (a cell at its surface meets the shore's dry tops with no line).
     #[test]
     fn the_water_darkens_in_soft_bands() {
-        for w in [-0.24, 0.0, 0.24] {
+        for w in [-0.44, -0.24, 0.0, 0.24, 0.44] {
             assert_eq!(painted_depth(0.0, w), 0.0, "at the surface, wobble {w}");
             let d: Vec<f32> = (0..=900).map(|k| painted_depth(k as f32 * 0.01, w)).collect();
             assert!(d.windows(2).all(|p| p[1] >= p[0]), "never back up, wobble {w}");
@@ -891,37 +1473,199 @@ mod tests {
         assert_eq!(texels[5 * w + 30][3], 3.0, "a floor far from the change is under the new sea");
     }
 
-    // the shader's noise, as it has it (`hash2`, `noise`, `fbm`, `shore_wobble`)
-    fn fract(x: f32) -> f32 {
-        x - x.floor()
+    fn cusps(pg: [f32; 2]) -> f32 {
+        1.0 + (noise([pg[0] * CUSP_CELL + 2.9, pg[1] * CUSP_CELL + 2.9]) * 2.0 - 1.0) * CUSP
     }
 
-    fn hash2(p: [f32; 2]) -> f32 {
-        let q = [fract(p[0] * 0.1031), fract(p[1] * 0.1030)];
-        let d = q[0] * (q[1] + 33.33) + q[1] * (q[0] + 33.33);
-        let r = [q[0] + d, q[1] + d];
-        fract((r[0] + r[1]) * r[0])
+    /// The shader's `cusped_reach`: `base` times the cusps, a set's SET_REACH - 1 of `base`
+    /// further.
+    fn cusped_reach(base: f32, pg: [f32; 2], set: f32) -> f32 {
+        base * cusps(pg) + base * (SET_REACH - 1.0) * set
     }
 
-    fn noise(p: [f32; 2]) -> f32 {
-        let i = [p[0].floor(), p[1].floor()];
-        let f = [p[0] - i[0], p[1] - i[1]];
-        let u = f.map(|f| f * f * (3.0 - 2.0 * f));
-        let a = hash2(i);
-        let b = hash2([i[0] + 1.0, i[1]]);
-        let c = hash2([i[0], i[1] + 1.0]);
-        let d = hash2([i[0] + 1.0, i[1] + 1.0]);
-        let mix = |x: f32, y: f32, t: f32| x + (y - x) * t;
-        mix(mix(a, b, u[0]), mix(c, d, u[0]), u[1])
+    /// The sea's shore wave moves the surface up and down with its crests where its phase puts
+    /// them, never more than its room nor WATER_RISE, never more than BREAK_INDEX of its floor's
+    /// depth, nor far from the eye; all of WATER_AMP over a deep floor in the calm swell. Its
+    /// crests never closer together than its half-cell grid draws with some 3 points a wave:
+    /// held at WAVE_HEAVE cells out nearer the shore.
+    #[test]
+    fn the_sea_s_wave_moves_the_surface_within_its_room() {
+        let calm = 0.75;
+        assert!((vertex_wave(8.0, calm, 0.25, WATER_RISE, 5.0) - WATER_AMP).abs() < 1e-6, "a crest over deep water");
+        assert!((vertex_wave(8.0, calm, 0.75, WATER_RISE, 5.0) + WATER_AMP).abs() < 1e-6, "a trough");
+        assert!(vertex_wave(8.0, calm, 0.0, WATER_RISE, 5.0).abs() < 1e-6, "rest between them");
+        assert_eq!(vertex_wave(8.0, calm, 0.25, 0.0, 5.0), 0.0, "no room");
+        assert_eq!(vertex_wave(8.0, calm, 0.25, WATER_RISE, WAVE_FAR), 0.0, "far from the eye");
+        assert!(vertex_wave(8.0, calm, 0.25, WATER_RISE, (WAVE_NEAR + WAVE_FAR) / 2.0) < WATER_AMP * 0.6, "fading");
+        let mut grows = 0.0f32;
+        for floor in [0.05, 0.2, 0.5, 1.0, 2.0, 4.0, 8.0] {
+            for size in [0.5, 0.75, 1.24] {
+                for room in [0.05, 0.2, WATER_RISE] {
+                    let a = vertex_wave(floor, size, 0.25, room, 5.0);
+                    assert!(a <= room + 1e-6 && a <= WATER_RISE, "{floor} {size} {room}: {a}");
+                    assert!(a <= 0.5 * BREAK_INDEX * floor + 1e-6, "breaking past its depth: {a}");
+                    grows = grows.max(a);
+                }
+            }
+        }
+        assert!(grows > WATER_AMP && grows < WATER_AMP * 2.0, "shoaling and the swell: at most {grows}");
+        // where its phase is taken: never nearer than WAVE_HEAVE out, its crests there some 3
+        // half-cells apart at least
+        for k in 0..400 {
+            let d = -(k as f32) * 0.05;
+            let line = heave_line(d);
+            assert!(line <= -WAVE_HEAVE && (d > -WAVE_HEAVE || line == d));
+            assert!(sea_k(-line) <= 0.7, "{d}: {} cycles a cell", sea_k(-line));
+        }
     }
 
-    fn fbm(p: [f32; 2]) -> f32 {
-        let at = |k: f32, o: f32| noise([p[0] * k + o, p[1] * k + o]);
-        (at(1.0, 0.0) * 0.5 + at(2.03, 17.1) * 0.25 + at(4.1, 31.7) * 0.125) / 0.875
+    /// What swims on the sea bobs with its drawn surface (`SeaField::surface_wave`, the
+    /// shader's `vertex_wave` from its fields): on a straight coast, 3 levels deep out at sea, it
+    /// rises and falls WATER_AMP each way in the calm swell over a wave's period (2.63 s),
+    /// smoothly from frame to frame; nothing where the water has no room, nor far from the eye;
+    /// the field and the floor read as the shader reads them (the ring of cells round the map
+    /// first).
+    #[test]
+    fn a_swimmer_bobs_with_the_sea_s_drawn_surface() {
+        // a beach at level 0 (x under 4), the sea's floor 3 levels down past it; 20 x 12 cells
+        let (w, h) = (20usize, 12usize);
+        let (tw, th) = (w + 2, h + 2);
+        let mut cells = vec![0u8; tw * th * 4];
+        for z in 0..th {
+            for x in 0..tw {
+                let at = (z * tw + x) * 4;
+                cells[at + 1] = if x >= 5 { (-3i8) as u8 } else { 0 };
+                cells[at + 3] = 255;
+            }
+        }
+        let field = shore_texels(&cells, tw, th, &[0]);
+        let sea = SeaField { cells: &cells, field: &field, width: tw, height: th };
+        let (d, land) = sea.shore_at([14.5, 6.5]);
+        assert!((d + 10.5).abs() < 0.01 && (land[0] + 1.0).abs() < 1e-3 && land[1].abs() < 1e-3, "10.5 cells out, the land west: {d} {land:?}");
+        assert!((sea.depth_under([14.5, 6.5], 0.0) - 3.0).abs() < 1e-6, "3 levels deep");
+        assert_eq!(sea.depth_under([1.5, 6.5], 0.0), 0.0, "none on the beach");
+        let lh = 2.0;
+        let calm = [1.0, 0.0, 0.0];
+        let bob = |t: f32| sea.surface_wave([14.5, 6.5], [0.0, 0.0], 0.0, lh, WATER_RISE, calm, t, 5.0);
+        let (mut low, mut high, mut was) = (f32::MAX, f32::MIN, bob(0.0));
+        for k in 1..=180 {
+            let y = bob(k as f32 / 60.0);
+            assert!(y.abs() <= WATER_AMP + 1e-5, "within its height: {y}");
+            assert!((y - was).abs() < 0.02, "smooth from frame to frame: {was} to {y}");
+            (low, high, was) = (low.min(y), high.max(y), y);
+        }
+        assert!(high > WATER_AMP * 0.97 && low < -WATER_AMP * 0.97, "up and down WATER_AMP: {low} to {high}");
+        // the same as the shader's parts put together there
+        let ph = shore_phase([14.5, 6.5], heave_line(d + shore_wobble([14.5, 6.5])), 1.3);
+        assert_eq!(bob(1.3), vertex_wave(3.0 * lh, swell(land, calm), ph, WATER_RISE, 5.0));
+        // no room, far from the eye: still; the map's place on the world's grid moves its phase
+        assert_eq!(sea.surface_wave([14.5, 6.5], [0.0, 0.0], 0.0, lh, 0.0, calm, 1.3, 5.0), 0.0);
+        assert_eq!(sea.surface_wave([14.5, 6.5], [0.0, 0.0], 0.0, lh, WATER_RISE, calm, 1.3, WAVE_FAR), 0.0);
+        assert_ne!(sea.surface_wave([14.5, 6.5], [40.0, 7.0], 0.0, lh, WATER_RISE, calm, 1.3, 5.0), bob(1.3));
     }
 
-    fn shore_wobble(pg: [f32; 2]) -> f32 {
-        (noise([pg[0] * 1.7, pg[1] * 1.7]) - 0.5) * 0.36 + (noise([pg[0] * 4.3 + 9.1, pg[1] * 4.3 + 9.1]) - 0.5) * 0.12
+    /// The moved surface's slope (`SeaField::surface_slope`, the shader's `lift`) is the slope
+    /// of its height: against a finite difference of the wave (the wobble's two finer noises
+    /// left out) out at sea; none where it heaves in place; the noises' slopes their finite
+    /// differences. The water's normal tilted by it (`lifted`) is the tilted surface's, and
+    /// the sun's streak there steps up and down as the wave runs by.
+    #[test]
+    fn the_moved_surface_s_light_takes_its_slope() {
+        for p in [[0.3f32, 0.7], [12.25, -3.5], [101.9, 47.1]] {
+            let e = 1e-3;
+            let fd = |f: &dyn Fn([f32; 2]) -> f32| [(f([p[0] + e, p[1]]) - f([p[0] - e, p[1]])) / (2.0 * e), (f([p[0], p[1] + e]) - f([p[0], p[1] - e])) / (2.0 * e)];
+            let (n, f) = (noise_d(p), fbm_d(p));
+            let (dn, df) = (fd(&noise), fd(&fbm));
+            assert!((n[0] - noise(p)).abs() < 1e-6 && (f[0] - fbm(p)).abs() < 1e-6, "the same values");
+            assert!((n[1] - dn[0]).abs() < 0.01 && (n[2] - dn[1]).abs() < 0.01, "noise's slope {n:?} {dn:?}");
+            assert!((f[1] - df[0]).abs() < 0.01 && (f[2] - df[1]).abs() < 0.01, "fbm's slope {f:?} {df:?}");
+        }
+        // the straight coast of `a_swimmer_bobs_with_the_sea_s_drawn_surface`
+        let (w, h) = (40usize, 12usize);
+        let (tw, th) = (w + 2, h + 2);
+        let mut cells = vec![0u8; tw * th * 4];
+        for z in 0..th {
+            for x in 0..tw {
+                cells[(z * tw + x) * 4 + 1] = if x >= 5 { (-3i8) as u8 } else { 0 };
+            }
+        }
+        let field = shore_texels(&cells, tw, th, &[0]);
+        let sea = SeaField { cells: &cells, field: &field, width: tw, height: th };
+        let (lh, calm, eye) = (2.0, [0.0, 1.0, 0.3], 5.0);
+        let amp = vertex_wave(3.0 * lh, swell([-1.0, 0.0], calm), 0.25, WATER_RISE, eye);
+        let tau = std::f32::consts::TAU;
+        for (p, t) in [([14.3f32, 6.2], 0.4f32), ([22.7, 4.9], 1.7), ([30.1, 7.6], 2.9)] {
+            // the wave as `surface_wave` has it, the wobble's finer noises held at p's
+            let meander = |q: [f32; 2]| (noise([q[0] * MEANDER_CELL + 3.7, q[1] * MEANDER_CELL + 3.7]) * 2.0 - 1.0) * MEANDER;
+            let fine = shore_wobble(p) - meander(p);
+            let smooth = |q: [f32; 2]| amp * (shore_phase(q, heave_line(sea.shore_at(q).0 + meander(q) + fine), t) * tau).sin();
+            let e = 2e-3;
+            let fd = [(smooth([p[0] + e, p[1]]) - smooth([p[0] - e, p[1]])) / (2.0 * e), (smooth([p[0], p[1] + e]) - smooth([p[0], p[1] - e])) / (2.0 * e)];
+            assert!((smooth(p) - sea.surface_wave(p, [0.0, 0.0], 0.0, lh, WATER_RISE, calm, t, eye)).abs() < 1e-5, "the same wave");
+            let s = sea.surface_slope(p, [0.0, 0.0], 0.0, lh, WATER_RISE, calm, t, eye);
+            assert!((s[0] - fd[0]).abs() < 0.01 && (s[1] - fd[1]).abs() < 0.01, "{p:?} at {t}: {s:?} against {fd:?}");
+            assert!(s[0].abs() > 0.0, "a slope out at sea");
+        }
+        // by the shore it heaves in place: only its noise tilts it a little
+        let s = sea.surface_slope([6.5, 6.5], [0.0, 0.0], 0.0, lh, WATER_RISE, calm, 1.0, eye);
+        assert!(s[0].abs() < 0.3 * amp * tau && s[1].abs() < 0.3 * amp * tau, "{s:?}");
+        assert_eq!(sea.surface_slope([14.5, 6.5], [0.0, 0.0], 0.0, lh, 0.0, calm, 1.0, eye), [0.0, 0.0], "no room, no slope");
+        // the normal tilted: the tilted surface's
+        let n = lifted([0.0, 1.0, 0.0], [0.3, -0.1]);
+        let want = [-0.3f32, 1.0, 0.1];
+        let l = (want[0] * want[0] + want[1] * want[1] + want[2] * want[2]).sqrt();
+        assert!(n.iter().zip(want).all(|(a, b)| (a - b / l).abs() < 1e-6), "{n:?}");
+        // (a normal's x over its y is minus its slope: the two slopes add)
+        let on = lifted([0.1, 0.99, 0.0].map(|c: f32| c / (0.01f32 + 0.9801).sqrt()), [0.2, 0.0]);
+        assert!((on[0] / on[1] - (0.1 / 0.99 - 0.2)).abs() < 1e-5, "slopes add: {on:?}");
+        // the streak at a point of the sea steps up and down as the moved surface runs by (the
+        // light seeing WAVE_LIGHT of its slope), a sun
+        // low in the west (the land's way) mirrored to an eye out over the sea
+        let sun = [-0.9f32, 0.43, 0.0];
+        let view = [0.9f32, 0.43, 0.0];
+        let half = {
+            let v = [sun[0] + view[0], sun[1] + view[1], sun[2] + view[2]];
+            let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+            v.map(|c| c / l)
+        };
+        let lit: Vec<f32> = (0..60)
+            .map(|k| {
+                let s = sea.surface_slope([22.5, 6.5], [0.0, 0.0], 0.0, lh, WATER_RISE, calm, k as f32 * 0.05, eye);
+                let n = lifted([0.0, 1.0, 0.0], [s[0] * WAVE_LIGHT, s[1] * WAVE_LIGHT]);
+                sun_streak(n[0] * half[0] + n[1] * half[1] + n[2] * half[2], calm[2])
+            })
+            .collect();
+        assert!(lit.iter().any(|&l| l > 0.9) && lit.iter().any(|&l| l < 0.7), "the streak steps up and down with the wave: {lit:?}");
+        // the light sees WAVE_LIGHT of its slope: with the painted shore wave's, no steeper
+        // than the old painted 0.22 over the open sea in the calm swell
+        assert!(WATER_AMP * SEA_K_OPEN * tau * WAVE_LIGHT + SHORE_STEEP <= 0.22);
+    }
+
+    /// Along a straight coast the water's edge meanders: never past 0.44 cell off its line
+    /// (the four nearest cells always hold land and water), but some 0.3 cell between its
+    /// furthest in and out within every ten cells, its slower swings cells long; and the
+    /// swash runs up the beach further in some stretches than others, by its cusps.
+    #[test]
+    fn a_straight_coast_draws_no_straight_line() {
+        let mut most: f32 = 0.0;
+        for start in [0.0f32, 37.0, 412.0, -95.0] {
+            let along: Vec<f32> = (0..400).map(|k| shore_wobble([start + k as f32 * 0.025, 13.0])).collect();
+            most = along.iter().fold(most, |m, w| m.max(w.abs()));
+            assert!(most <= 0.44, "within the four nearest cells: {most}");
+            let spread = along.iter().cloned().fold(f32::MIN, f32::max) - along.iter().cloned().fold(f32::MAX, f32::min);
+            assert!(spread >= 0.3, "the edge swings {spread} cell over ten from {start}");
+            let reach: Vec<f32> = (0..400).map(|k| cusps([start + k as f32 * 0.025, 13.0])).collect();
+            assert!(reach.iter().all(|c| (1.0 - CUSP..=1.0 + CUSP).contains(c)));
+            let swing = reach.iter().cloned().fold(f32::MIN, f32::max) - reach.iter().cloned().fold(f32::MAX, f32::min);
+            assert!(swing >= 0.1, "the swash's reach varies along the beach: {swing}");
+            // a set goes as much further everywhere, on a cusp's horn too: the damp strip it
+            // leaves keeps its width
+            for k in 0..400 {
+                let pg = [start + k as f32 * 0.025, 13.0];
+                let more = cusped_reach(0.99, pg, 1.0) - cusped_reach(0.99, pg, 0.0);
+                assert!((more - 0.99 * (SET_REACH - 1.0)).abs() < 1e-5, "{more}");
+            }
+        }
     }
 
     /// The shader's `shore_at` (its distance and its way to the land) over `texels` (no ring of
@@ -1052,6 +1796,463 @@ mod tests {
             let jump = fronts.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
             assert!(jump < 0.01, "smooth all the way round: {jump}");
         }
+    }
+
+    /// The sea's crests keep their spacing as it shoals: its phase's slope (the local
+    /// wavenumber, a central difference) is the wavenumber everywhere, within 0.2 to 1.5
+    /// cycles a cell from the shore to 16 cells out (the distance times the wavenumber had it
+    /// fall to nothing some 6 cells out and turn back 6 to 8: the crests stretched there), and
+    /// grows to the shore; the phase is continuous over the edge and past the shoal.
+    #[test]
+    fn the_seas_crests_keep_their_spacing_as_it_shoals() {
+        let h = 1e-3;
+        let local = |depth: f32| (sea_phase(-depth + h) - sea_phase(-depth - h)) / (2.0 * h);
+        let mut last = f32::MAX;
+        for k in 0..=160 {
+            let depth = k as f32 * 0.1;
+            let wn = local(depth);
+            assert!((0.2..=1.5).contains(&wn), "{wn} cycles a cell {depth} cells out");
+            assert!((wn - sea_k(depth)).abs() < 0.01, "the slope is the wavenumber {depth} cells out: {wn} vs {}", sea_k(depth));
+            assert!(wn <= last + 0.01, "no longer waves nearer the shore: {wn} {depth} cells out after {last}");
+            last = wn;
+        }
+        // the old phase (distance times wavenumber): its slope fell under 0.2 out there
+        let old = |depth: f32| -depth * sea_k(depth);
+        let old_local = |depth: f32| (old(depth - h) - old(depth + h)) / (2.0 * h);
+        assert!(old_local(6.0) < 0.2 && local(6.0) > 0.5, "6 cells out: {} before, {} now", old_local(6.0), local(6.0));
+        // the crests 5 to 8 cells out no further apart than 8 to 11 out
+        let cycles = |a: f32, b: f32| sea_phase(-a) - sea_phase(-b);
+        assert!(cycles(5.0, 8.0) >= cycles(8.0, 11.0), "{} vs {}", cycles(5.0, 8.0), cycles(8.0, 11.0));
+        // out at sea the open sea's phase as it always was (the distance times its wavenumber)
+        for depth in [SEA_SHOAL, 12.0, 30.0, 64.0] {
+            assert!((sea_phase(-depth) + depth * SEA_K_OPEN).abs() < 1e-4, "{depth} cells out: {}", sea_phase(-depth));
+        }
+        // continuous: at the shoal's end, and the shore's past the edge
+        assert!((sea_phase(-SEA_SHOAL + 1e-3) - sea_phase(-SEA_SHOAL - 1e-3)).abs() < 1e-3);
+        assert!((sea_phase(0.5) - sea_phase(0.0) - 0.5 * SEA_K_SHORE).abs() < 1e-5);
+    }
+
+    /// A sum of waves at `p` (`wave_add` with each wave's phase at the origin), and its
+    /// horizontal displacement there (`CHOP k/|k| A cos`), for the finite differences.
+    fn summed(set: &[([f32; 2], f32, f32)], p: [f32; 2]) -> Waves {
+        let mut w = Waves::default();
+        for &(k, a, phase) in set {
+            wave_add(&mut w, k, a, k[0] * p[0] + k[1] * p[1] + phase);
+        }
+        w
+    }
+
+    fn displaced(set: &[([f32; 2], f32, f32)], p: [f32; 2]) -> [f32; 2] {
+        let mut d = [0.0f32; 2];
+        for &(k, a, phase) in set {
+            let kl = (k[0] * k[0] + k[1] * k[1]).sqrt();
+            let c = (k[0] * p[0] + k[1] * p[1] + phase).cos();
+            d = [d[0] + CHOP * k[0] / kl * a * c, d[1] + CHOP * k[1] / kl * a * c];
+        }
+        d
+    }
+
+    /// Every output of the waves' sum is what it says: the gradient the height's finite
+    /// difference, the Hessian the gradient's, the displacement's derivatives (the identity
+    /// less them its map) the displacement's, at points round three wave sets.
+    #[test]
+    fn the_waves_outputs_are_their_sums_derivatives() {
+        let sets: [Vec<([f32; 2], f32, f32)>; 3] = [
+            vec![([2.8, 0.0], 0.05, 0.3)],
+            vec![([3.1, -1.2], 0.04, 1.1), ([0.9, 1.1], 0.02, -0.4), ([-1.4, 0.8], 0.015, 2.0)],
+            vec![([7.8, 0.4], 0.018, 0.0), ([1.38, 0.0], 0.02, 0.7)],
+        ];
+        let e = 1e-3;
+        for set in &sets {
+            for p in [[0.3, 0.7], [5.2, -3.1], [-11.0, 4.4], [2.0, 2.0]] {
+                let w = summed(set, p);
+                let at = |dx: f32, dz: f32| summed(set, [p[0] + dx, p[1] + dz]);
+                let close = |a: f32, b: f32, what: &str| assert!((a - b).abs() < 2e-3 * (1.0 + b.abs()), "{what}: {a} vs {b} at {p:?}");
+                close(w.grad[0], (at(e, 0.0).h - at(-e, 0.0).h) / (2.0 * e), "dh/dx");
+                close(w.grad[1], (at(0.0, e).h - at(0.0, -e).h) / (2.0 * e), "dh/dz");
+                close(w.hxx, (at(e, 0.0).grad[0] - at(-e, 0.0).grad[0]) / (2.0 * e), "hxx");
+                close(w.hxz, (at(0.0, e).grad[0] - at(0.0, -e).grad[0]) / (2.0 * e), "hxz");
+                close(w.hxz, (at(e, 0.0).grad[1] - at(-e, 0.0).grad[1]) / (2.0 * e), "hzx");
+                close(w.hzz, (at(0.0, e).grad[1] - at(0.0, -e).grad[1]) / (2.0 * e), "hzz");
+                let d = |dx: f32, dz: f32| displaced(set, [p[0] + dx, p[1] + dz]);
+                close(-w.dxx, (d(e, 0.0)[0] - d(-e, 0.0)[0]) / (2.0 * e), "dDx/dx");
+                close(-w.dxz, (d(0.0, e)[0] - d(0.0, -e)[0]) / (2.0 * e), "dDx/dz");
+                close(-w.dxz, (d(e, 0.0)[1] - d(-e, 0.0)[1]) / (2.0 * e), "dDz/dx");
+                close(-w.dzz, (d(0.0, e)[1] - d(0.0, -e)[1]) / (2.0 * e), "dDz/dz");
+                assert!(w.h.abs() <= w.amp + 1e-6, "no higher than the heights added up");
+            }
+        }
+    }
+
+    /// The sea's waves out at sea (the wavenumber steady, the swells whole) are the sum of
+    /// their plane waves: the gradient the height's finite difference with the shore's phase
+    /// running as the sea's does; and nowhere steeper than the old painted slope (0.22 of the
+    /// swell), whatever the wind, the shore's way, the depth and the moment, yet not flat.
+    #[test]
+    fn the_seas_waves_are_their_sum_and_no_steeper_than_the_painted_slope() {
+        let (land, way) = ([0.6f32, 0.8f32], [1.0f32, 0.0f32]);
+        let e = 1e-3;
+        for (x, z, t) in [(3.0f32, -20.0f32, 0.0f32), (-7.5, -31.0, 4.2), (12.0, -24.0, 9.9)] {
+            // a straight shore: `d` is minus the distance out along the way to the land
+            let wave_at = |px: f32, pz: f32| {
+                let d = px * land[0] + pz * land[1];
+                sea_waves([px, pz], sea_phase(d) - t * 0.38, -d, land, way, 0.5, 1.0, t)
+            };
+            let w = wave_at(x, z);
+            assert!(-(x * land[0] + z * land[1]) > SEA_SHOAL, "out at sea");
+            let gx = (wave_at(x + e, z).h - wave_at(x - e, z).h) / (2.0 * e);
+            let gz = (wave_at(x, z + e).h - wave_at(x, z - e).h) / (2.0 * e);
+            assert!((w.grad[0] - gx).abs() < 3e-3 && (w.grad[1] - gz).abs() < 3e-3, "{:?} vs {gx} {gz}", w.grad);
+        }
+        let mut steepest = 0.0f32;
+        for strength in [0.0f32, 0.5, 1.0] {
+            for size in [0.4f32, 1.0, 1.6] {
+                for depth in [0.0f32, 2.0, 5.0, 12.0] {
+                    for k in 0..48 {
+                        let th = k as f32 / 48.0;
+                        let w = sea_waves([k as f32 * 0.37, k as f32 * -0.21], th, depth, [0.0, 1.0], [0.8, 0.6], strength, size, k as f32 * 0.13);
+                        let tilt = (w.grad[0] * w.grad[0] + w.grad[1] * w.grad[1]).sqrt();
+                        assert!(tilt <= 0.22 * size, "tilt {tilt} over 0.22 of {size}");
+                        steepest = steepest.max(tilt / size);
+                    }
+                }
+            }
+        }
+        assert!(steepest >= 0.12, "the waves still tilt the light: {steepest}");
+    }
+
+    /// `folding` is the smaller eigenvalue of the waves' map, the map's Jacobian taken by
+    /// finite differences of the displaced points (p plus the displacement), at points round
+    /// three wave sets, one of them steep enough to fold (under 0).
+    #[test]
+    fn the_folding_is_the_maps_smaller_stretch() {
+        let sets: [Vec<([f32; 2], f32, f32)>; 3] = [
+            vec![([2.8, 0.0], 0.05, 0.3)],
+            vec![([3.1, -1.2], 0.04, 1.1), ([0.9, 1.1], 0.02, -0.4), ([-1.4, 0.8], 0.015, 2.0)],
+            vec![([3.0, 1.0], 0.4, 0.2), ([-1.0, 2.5], 0.25, 1.3)],
+        ];
+        let e = 1e-3;
+        let mut folded = false;
+        for set in &sets {
+            for p in [[0.3, 0.7], [5.2, -3.1], [-11.0, 4.4], [2.0, 2.0], [0.55, -0.1]] {
+                let map = |dx: f32, dz: f32| {
+                    let d = displaced(set, [p[0] + dx, p[1] + dz]);
+                    [p[0] + dx + d[0], p[1] + dz + d[1]]
+                };
+                let (xp, xm, zp, zm) = (map(e, 0.0), map(-e, 0.0), map(0.0, e), map(0.0, -e));
+                let j = [[(xp[0] - xm[0]) / (2.0 * e), (zp[0] - zm[0]) / (2.0 * e)], [(xp[1] - xm[1]) / (2.0 * e), (zp[1] - zm[1]) / (2.0 * e)]];
+                let tr = 0.5 * (j[0][0] + j[1][1]);
+                let det = j[0][0] * j[1][1] - j[0][1] * j[1][0];
+                let smaller = tr - (tr * tr - det).max(0.0).sqrt();
+                let f = folding(&summed(set, p));
+                assert!((f - smaller).abs() < 3e-3 * (1.0 + smaller.abs()), "folding {f} vs the map's {smaller} at {p:?}");
+                assert!((j[0][1] - j[1][0]).abs() < 3e-3, "the map's Jacobian is symmetric");
+                folded |= f < 0.0;
+            }
+        }
+        assert!(folded, "a steep enough set folds");
+    }
+
+    /// The water's grain is Perlin's noise: 0 on its lattice, its slope the derivative of its
+    /// value (finite differences), never past 1 or so; its two octaves' slope a cell as well.
+    #[test]
+    fn the_grain_is_perlins_noise_and_its_slope() {
+        let e = 1e-3;
+        let mut biggest: f32 = 0.0;
+        for k in 0..400 {
+            let p = [(k as f32) * 0.173 - 31.0, (k as f32 * 0.61).sin() * 40.0 + 3.3];
+            if k < 20 {
+                let lattice = [(k as f32) - 7.0, (k as f32 * 3.0) - 11.0];
+                assert!(perlin(lattice)[0].abs() < 1e-6, "0 on its lattice at {lattice:?}");
+            }
+            let n = perlin(p);
+            biggest = biggest.max(n[0].abs());
+            let dx = (perlin([p[0] + e, p[1]])[0] - perlin([p[0] - e, p[1]])[0]) / (2.0 * e);
+            let dz = (perlin([p[0], p[1] + e])[0] - perlin([p[0], p[1] - e])[0]) / (2.0 * e);
+            assert!((n[1] - dx).abs() < 2e-2 && (n[2] - dz).abs() < 2e-2, "slope {:?} vs {dx}, {dz} at {p:?}", &n[1..]);
+            let drift = [0.4, -1.3];
+            let g = water_grain(p, drift);
+            let gx = (water_grain([p[0] + e, p[1]], drift)[0] - water_grain([p[0] - e, p[1]], drift)[0]) / (2.0 * e);
+            let gz = (water_grain([p[0], p[1] + e], drift)[0] - water_grain([p[0], p[1] - e], drift)[0]) / (2.0 * e);
+            assert!((g[1] - gx).abs() < 2e-2 && (g[2] - gz).abs() < 2e-2, "the grain's slope {:?} vs {gx}, {gz} at {p:?}", &g[1..]);
+        }
+        assert!(biggest > 0.2 && biggest < 1.0, "Perlin's noise within its range: {biggest}");
+    }
+
+    /// The grain is light by the shore and stronger out on the open water: its tilt there no
+    /// more than a quarter of the open water's, and the open water's never steeper than the
+    /// sea's waves themselves (the old painted slope, 0.22).
+    #[test]
+    fn the_grain_is_light_by_the_shore_and_stronger_out_at_sea() {
+        assert_eq!(grain_amount(0.0), GRAIN_SHORE);
+        assert_eq!(grain_amount(GRAIN_NEAR[1] + 5.0), GRAIN_SEA);
+        assert!(grain_amount(0.0) <= 0.25 * grain_amount(20.0));
+        let mut depth = 0.0;
+        while depth < 16.0 {
+            assert!(grain_amount(depth + 0.25) >= grain_amount(depth), "more grain further out");
+            depth += 0.25;
+        }
+        let steepest = (0..2000)
+            .map(|k| {
+                let g = water_grain([k as f32 * 0.37, (k as f32 * 0.13).cos() * 25.0], [0.0, 0.0]);
+                (g[1] * g[1] + g[2] * g[2]).sqrt() * GRAIN_TILT * GRAIN_SEA
+            })
+            .fold(0.0, f32::max);
+        assert!(steepest > 0.05 && steepest < 0.22, "the open water's grain tilts it, never past the waves' slope: {steepest}");
+    }
+
+    /// The open sea foams where the waves squeeze the water, in a strong wind to the land,
+    /// in patches (where the swells cross the shore's wave on its crest), not all over; in
+    /// the calm, and with the wind blowing out to sea, not at all.
+    #[test]
+    fn the_open_sea_foams_where_the_waves_squeeze_it_in_a_wind_to_the_land() {
+        let land = [0.0f32, 1.0];
+        // the shader's `swell`: 0.75 (1 + 0.65 strength (wind . land))
+        let foam_share = |way: [f32; 2], strength: f32| {
+            let size = 0.75 * (1.0 + 0.65 * strength * (way[0] * land[0] + way[1] * land[1]));
+            let mut n = 0;
+            let mut all = 0;
+            for i in 0..40 {
+                for k in 0..40 {
+                    let (x, z, t) = (i as f32 * 0.31, -20.0 - k as f32 * 0.27, (i * 7 + k * 3) as f32 * 0.11);
+                    let w = sea_waves([x, z], sea_phase(z) - t * 0.38, -z, land, way, strength, size, t);
+                    n += usize::from(fold_foam(folding(&w), 0.0) >= 0.5);
+                    all += 1;
+                }
+            }
+            n as f32 / all as f32
+        };
+        let onshore = foam_share(land, 1.0);
+        assert!(onshore > 0.01 && onshore < 0.25, "foam in patches out at sea: {onshore}");
+        assert_eq!(foam_share(land, 0.0), 0.0, "none in the calm");
+        assert_eq!(foam_share([0.0, -1.0], 1.0), 0.0, "none with the wind out to sea");
+    }
+
+    /// A crest's foam stays on the water after the crest has gone by: half a second after any
+    /// moment its foam is at its most, the trail still holds most of it, where the foam of that
+    /// moment alone has gone.
+    #[test]
+    fn a_crests_foam_trails_it_for_half_a_second() {
+        let (land, way, strength) = ([0.0f32, 1.0], [0.0f32, 1.0], 1.0);
+        let size = 0.75 * 1.65;
+        let mut crests = 0;
+        let mut gone_on = 0;
+        for p in [[1.0f32, -20.0], [4.3, -23.5], [7.7, -26.1], [2.2, -31.0]] {
+            let now = |t: f32| fold_foam(folding(&sea_waves(p, sea_phase(p[1]) - t * 0.38, -p[1], land, way, strength, size, t)), 0.0);
+            let trail = |t: f32| fold_trail(p, sea_phase(p[1]) - t * 0.38, -p[1], land, way, strength, size, t);
+            for k in 1..500 {
+                let t = k as f32 * 0.02;
+                let f = now(t);
+                // the foam at its most at `t`
+                if f >= 0.6 && f >= now(t - 0.02) && f >= now(t + 0.02) {
+                    crests += 1;
+                    assert!(trail(t + 0.5) >= 0.6 * f, "half a second on, the trail holds {} of {f} at {p:?}, {t} s", trail(t + 0.5));
+                    gone_on += usize::from(now(t + 0.5) < 0.5 * f);
+                }
+            }
+        }
+        assert!(crests >= 4 && gone_on * 2 >= crests, "{gone_on} of {crests} crests gone on half a second later");
+    }
+
+    /// The water mirrors more of the sky the more slanting the view, from `SKY_F0` straight
+    /// down to `SKY_F0 + SKY_WASH` from `SKY_GRAZE` on, never less as it slants, in bands (it
+    /// changes some three times as fast across a band's edge as on a band); seen from the
+    /// play camera (17 to 47 degrees off the normal), a soft wash, not a mirror.
+    #[test]
+    fn the_sky_is_mirrored_more_the_more_slanting_the_view_in_bands() {
+        assert!((sky_fresnel(1.0) - SKY_F0).abs() < 1e-6);
+        assert!((sky_fresnel(1.0 - SKY_GRAZE) - (SKY_F0 + SKY_WASH)).abs() < 1e-5);
+        let mut last = sky_fresnel(1.0);
+        for k in 1..=200 {
+            let f = sky_fresnel(1.0 - k as f32 / 200.0);
+            assert!(f >= last - 1e-6, "never less as the view slants");
+            last = f;
+        }
+        let slope = |t: f32| (washes(t + 0.01) - washes(t - 0.01)) / 0.02;
+        assert!(slope(0.3) > 3.0 * slope(0.46) && slope(0.62) > 3.0 * slope(0.78), "in bands: {} and {} across the edges, {} and {} on the bands", slope(0.3), slope(0.62), slope(0.46), slope(0.78));
+        let play = [17.0f32, 47.0].map(|deg| sky_fresnel(deg.to_radians().cos()));
+        assert!(play[0] < 0.05 && play[1] > 0.08 && play[1] < 0.25, "a soft wash at the play camera: {play:?}");
+    }
+
+    /// The sun's streak is three flat steps (a toon light: everywhere but on a step's thin edge
+    /// it is 0, a third, two thirds or all of it), brightest where the water faces half-way
+    /// to the sun, and six times as wide in a full wind as in the calm.
+    #[test]
+    fn the_suns_streak_is_three_flat_steps_and_widens_with_the_wind() {
+        let width = |wind: f32| (0..20000).map(|k| k as f32 * 2e-6).take_while(|&x| sun_streak(1.0 - x, wind) > 0.0).last().unwrap();
+        let (calm, windy) = (width(0.0), width(1.0));
+        assert!(windy > 5.0 * calm, "wider in the wind: {calm} calm, {windy} windy");
+        assert!((sun_streak(1.0, 0.5) - 1.0).abs() < 1e-6, "all of it facing half-way");
+        let mut flat = 0;
+        for k in 0..1000 {
+            let s = sun_streak(1.0 - k as f32 * 2e-6, 0.0);
+            flat += usize::from([0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0].iter().any(|v| (s - v).abs() < 0.02));
+        }
+        assert!(flat >= 800, "{flat} of 1000 across the streak on a step");
+    }
+
+    /// Every third swash goes further, starting and ending at the water's line (no jump); the
+    /// sand it wet stays darker than dry by at least 6% (what the watercheck sees as wet) for
+    /// 5 s and more after it went furthest, and is dry again before the next set's.
+    #[test]
+    fn a_sets_swash_leaves_damp_sand_drying_for_seconds() {
+        let sets: Vec<f32> = (0..9).map(|n| swash_set(n as f32 + 0.5)).collect();
+        assert_eq!(sets, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+        let period = SWASH_SEA;
+        // seconds after a set's furthest point (turns 3.3) the sand stays damp
+        let damp_for = (0..400).map(|k| k as f32 * 0.05).take_while(|&s| set_damp(3.3 + s / period, period) >= 0.06).last().unwrap();
+        assert!(damp_for >= 5.0, "damp for {damp_for} s");
+        assert!(set_damp(3.3, period) >= DAMP * 0.99, "as damp as it gets at its furthest");
+        assert!(set_damp(6.29, period) < 0.01, "dry before the next set's: {}", set_damp(6.29, period));
+        assert!((10.0..=20.0).contains(&DRY_TIME) && (0.35..=0.45).contains(&DAMP), "drying over 10 to 20 s, toward 0.6 of dry");
+    }
+
+    /// A sea's waves for the caustics' tests: the shore's wave 4.5 cells out in the calm
+    /// (0.85 cycles a cell, steepness `SHORE_STEEP`) and a chop turned 0.6 from it, as
+    /// (wavevector, height, phase at the origin).
+    fn sea_set() -> Vec<([f64; 2], f64, f64)> {
+        let tau = std::f64::consts::TAU;
+        let k0 = tau * 0.85;
+        let kc = tau * 0.55;
+        vec![([k0, 0.0], SHORE_STEEP as f64 / k0, 0.3), ([kc * 0.6f64.cos(), kc * 0.6f64.sin()], 0.025 / kc, 1.1)]
+    }
+
+    /// The light's way through the real surface: Snell's law (`eta` = 1/1.333), `i` coming in,
+    /// `n` the surface's normal (up).
+    fn refract(i: [f64; 3], n: [f64; 3], eta: f64) -> [f64; 3] {
+        let c = -(n[0] * i[0] + n[1] * i[1] + n[2] * i[2]);
+        let k = 1.0 - eta * eta * (1.0 - c * c);
+        let f = eta * c - k.sqrt();
+        [eta * i[0] + f * n[0], eta * i[1] + f * n[1], eta * i[2] + f * n[2]]
+    }
+
+    /// Where the sun's light through the surface at `p` lands on a floor `depth` cells down
+    /// (`sun`: towards it), refracted by the real normal there.
+    fn landed(set: &[([f64; 2], f64, f64)], p: [f64; 2], depth: f64, sun: [f64; 3]) -> [f64; 2] {
+        let mut g = [0.0f64; 2];
+        for &(k, a, phase) in set {
+            let c = (k[0] * p[0] + k[1] * p[1] + phase).cos();
+            g = [g[0] + a * k[0] * c, g[1] + a * k[1] * c];
+        }
+        let l = (1.0 + g[0] * g[0] + g[1] * g[1]).sqrt();
+        let r = refract([-sun[0], -sun[1], -sun[2]], [-g[0] / l, 1.0 / l, -g[1] / l], 1.0 / 1.333);
+        [p[0] + r[0] * depth / -r[1], p[1] + r[2] * depth / -r[1]]
+    }
+
+    /// The caustics' closed form (the map's determinant from the waves' Hessian) is the real
+    /// refraction's: against a finite difference of where the light through the real normal
+    /// lands, at depths of 1, 3 and 6 cells, the sun straight up and 40 degrees up (there the
+    /// light leans further along the sun's way, `caustic_lean`, and what it leaves, second order in
+    /// the slope, grows: 0.13 at 6 cells down, the determinant swinging some 0.3 to 1.7 there);
+    /// straight up (0.0033 off), the lean a
+    /// quarter of the slope each way.
+    #[test]
+    fn the_caustics_closed_form_is_the_real_refractions() {
+        let set = sea_set();
+        let e = 1e-4;
+        for (elevation, bound) in [(90.0f64, 0.01f64), (40.0, 0.15)] {
+            let r = elevation.to_radians();
+            let sun = [r.cos(), r.sin(), 0.0];
+            let mut worst = 0.0f64;
+            for depth in [1.0f64, 3.0, 6.0] {
+                for k in 0..40 {
+                    let p = [k as f64 * 0.137, k as f64 * -0.071];
+                    let fx = |dx: f64, dz: f64| landed(&set, [p[0] + dx, p[1] + dz], depth, sun);
+                    let (ax, bx) = (fx(e, 0.0), fx(-e, 0.0));
+                    let (az, bz) = (fx(0.0, e), fx(0.0, -e));
+                    let j = [[(ax[0] - bx[0]) / (2.0 * e), (az[0] - bz[0]) / (2.0 * e)], [(ax[1] - bx[1]) / (2.0 * e), (az[1] - bz[1]) / (2.0 * e)]];
+                    let real = j[0][0] * j[1][1] - j[0][1] * j[1][0];
+                    let mut w = Waves::default();
+                    for &(kv, a, phase) in &set {
+                        wave_add(&mut w, [kv[0] as f32, kv[1] as f32], a as f32, (kv[0] * p[0] + kv[1] * p[1] + phase) as f32);
+                    }
+                    let closed = caustic_det(&w, caustic_lean([sun[0] as f32, sun[1] as f32, sun[2] as f32]), depth as f32) as f64;
+                    worst = worst.max((closed - real).abs());
+                }
+            }
+            eprintln!("sun {elevation} degrees up: the closed form within {worst:.4} of the real refraction's determinant");
+            assert!(worst <= bound, "sun {elevation}: {worst} off");
+        }
+    }
+
+    /// On a one-wave sea the floor is brightest under the crest (the surface highest): where
+    /// the light narrows (a floor short of the focus) its glow is there, and past the focus the
+    /// two lines frame it, within a sixth of a wave of it.
+    #[test]
+    fn on_a_one_wave_sea_the_light_gathers_under_the_crest() {
+        let tau = std::f32::consts::TAU;
+        let (k, a) = (tau * 0.85, 0.03f32);
+        for focus in [0.6f32, 1.5] {
+            // a floor `focus` times as deep as where this wave focuses the light, cD A k^2 = 1
+            let dc = focus / ((1.0 - WATER_ETA) * a * k * k);
+            let n = 400;
+            let (mut best, mut at) = (f32::MIN, 0.0f32);
+            for i in 0..n {
+                let th = i as f32 / n as f32 * tau;
+                let mut w = Waves::default();
+                wave_add(&mut w, [k, 0.0], a, th);
+                let light = caustic_light(caustic_det(&w, caustic_lean([0.0, 1.0, 0.0]), dc), dc);
+                if light > best {
+                    (best, at) = (light, th);
+                }
+            }
+            // the crest: the wave's sine at 1, a quarter of the way round
+            let off = ((at - tau / 4.0) / tau).abs();
+            assert!(off <= 1.0 / 6.0, "{focus} of the focus: brightest {off} of a wave from the crest");
+            assert!(best >= 0.4, "{focus} of the focus: light {best}");
+        }
+    }
+
+    /// The caustics need the sun: none at night, none in its shadow, none from `FLOOR_GONE`
+    /// levels down; and they flatten as the wind roughens the water.
+    #[test]
+    fn the_caustics_need_the_sun_and_flatten_in_the_wind() {
+        assert!(caustic_strength(2.0, 1.0, 1.0, 0.0) > 0.1);
+        assert_eq!(caustic_strength(2.0, 1.0, 0.0, 0.0), 0.0, "night");
+        assert_eq!(caustic_strength(2.0, 0.0, 1.0, 0.0), 0.0, "shadow");
+        assert_eq!(caustic_strength(FLOOR_GONE, 1.0, 1.0, 0.0), 0.0, "past the floor's sight");
+        let (calm, windy) = (caustic_strength(2.0, 1.0, 1.0, 0.0), caustic_strength(2.0, 1.0, 1.0, 1.0));
+        assert!(windy < calm * 0.6, "{windy} vs {calm}");
+        // lines thinner a cell down than five
+        let width = |dc: f32| (0..1000).map(|i| i as f32 / 1000.0).filter(|&d| caustic_light(d, dc) - 0.6 * smoothstep(1.0, 0.5, d) > 0.5).count();
+        assert!(width(1.0) < width(5.0), "{} vs {}", width(1.0), width(5.0));
+    }
+
+    /// The sea's swash on its waves: as far up a beach in the calm swell as it always went
+    /// (0.98 cells), further in a bigger one, within 0.45 to 1.3; a swash every second wave,
+    /// 4 to 6 s, each starting within a tenth of its time after a crest reaches the line.
+    #[test]
+    fn the_seas_swash_runs_on_its_waves() {
+        assert!((sea_reach(0.75) - 0.98).abs() < 0.05, "calm reach {}", sea_reach(0.75));
+        assert!(sea_reach(1.3) > sea_reach(0.75) && sea_reach(5.0) <= 1.3 && sea_reach(0.05) >= 0.45);
+        assert!((4.0..=6.0).contains(&SWASH_SEA) && (SWASH_SEA - 2.0 / 0.38).abs() < 1e-4, "{SWASH_SEA}");
+        let phase = |t: f32| 3.6 - 0.38 * t + 0.37;
+        assert!((sea_swash_turns(phase(SWASH_SEA)) - sea_swash_turns(phase(0.0)) - 1.0).abs() < 1e-4, "a swash each SWASH_SEA");
+        // over 30 s: when a crest reaches the line (the wave's sine at its top) and when an
+        // uprush starts (the swash's cycle back to 0)
+        let dt = 0.005f32;
+        let at = |i: i32| i as f32 * dt;
+        let sine = |i: i32| (std::f32::consts::TAU * phase(at(i))).sin();
+        let crests: Vec<f32> = (1..6000).filter(|&i| sine(i) >= sine(i - 1) && sine(i) > sine(i + 1)).map(at).collect();
+        let starts: Vec<f32> = (1..6000).filter(|&i| sea_swash_turns(phase(at(i))).fract() < sea_swash_turns(phase(at(i - 1))).fract()).map(at).collect();
+        for &t in &starts {
+            let lag = crests.iter().map(|&c| (t - c) / SWASH_SEA).filter(|&l| l >= -dt).fold(f32::MAX, f32::min);
+            assert!(lag <= 0.1, "the uprush at {t} s, {lag} of a swash after a crest");
+        }
+        assert!(starts.len() >= 4 && crests.len() >= 2 * starts.len() - 1, "{} uprushes, {} crests over 30 s", starts.len(), crests.len());
+        let m = caustic_lean([0.0, 1.0, 0.0]);
+        assert!((m[0] - (1.0 - WATER_ETA)).abs() < 1e-5 && m[1].abs() < 1e-6 && (m[3] - m[0]).abs() < 1e-6, "{m:?}");
+    }
+
+    /// The sea's waves break where they're as high as `BREAK_INDEX` of the water's depth: the
+    /// waves breaking from some 3 cells out in the calm, half of them 1.5 out, further out in a bigger swell, and out on a
+    /// shallow ledge far from the shore.
+    #[test]
+    fn the_seas_waves_break_where_the_water_is_shallow_for_them() {
+        let line = |size: f32| (0..2000).map(|i| 20.0 - i as f32 * 0.01).find(|&d| breaking(d, 100.0, size) >= 0.5).unwrap();
+        assert!((1.0..=3.5).contains(&line(0.75)), "calm breaker line {} cells out", line(0.75));
+        assert!(line(1.3) > line(0.75) + 0.5, "{} vs {}", line(1.3), line(0.75));
+        assert!(breaking(8.0, 0.15, 0.75) > 0.5 && breaking(8.0, 8.0, 0.75) < 0.05, "a ledge 8 cells out: {} over 0.15, {} over 8", breaking(8.0, 0.15, 0.75), breaking(8.0, 8.0, 0.75));
     }
 
     #[test]

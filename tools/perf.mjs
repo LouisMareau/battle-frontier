@@ -12,21 +12,26 @@
 // also saves the whole-map view to screenshots/perf-whole-map[-xN].png; creatures=0 keeps the
 // creatures off (on a huge map their path-finding is what costs, not the drawing). profile=NAME also samples where the
 // processor's time goes in the scenes whose names contain NAME (the 25 functions taking most).
+// webgl=1 times the page without WebGPU (WebGL 2; ANGLE=vulkan in the environment runs it on
+// ANGLE's Vulkan, where its D3D11 hangs the page). map=floor_test times a made-up map of water
+// (watermaps.mjs: the sea and a lake over floors 0 to -8, the Abyss), added to the served bundle.
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Browser } from './cdp.mjs';
 import { pick } from './encounters.mjs';
 import { serve } from './serve.mjs';
+import { waterMaps } from './watermaps.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const opt = Object.fromEntries(process.argv.slice(2).filter((a) => a.includes('=')).map((a) => a.split('=')));
 const source = opt.map ?? 'test_meadow';
 const tile = Number(opt.tile ?? 1);
 const map = tile > 1 ? 'perf_stress' : source;
+const webgl = opt.webgl === '1';
 const seconds = Number(opt.seconds ?? 4);
 const [width, height] = (opt.size ?? '1400x900').split('x').map(Number);
 const uncapped = ['--disable-gpu-vsync', '--disable-frame-rate-limit'];
-const gpu = ['--ignore-gpu-blocklist', '--enable-gpu-rasterization', '--use-angle=d3d11', '--enable-unsafe-webgpu'];
+const gpu = ['--ignore-gpu-blocklist', '--enable-gpu-rasterization', `--use-angle=${process.env.ANGLE ?? 'd3d11'}`, '--enable-unsafe-webgpu'];
 
 /// `m` copied n x n times.
 function tiled(m, n) {
@@ -46,8 +51,10 @@ function tiled(m, n) {
   return out;
 }
 const rewrite = (path, body) => {
-  if (tile <= 1 || path !== 'content/bundle.json') return body;
+  if ((tile <= 1 && !waterMaps[source]) || path !== 'content/bundle.json') return body;
   const bundle = JSON.parse(body.toString('utf8'));
+  if (waterMaps[source]) bundle.files[`maps/${source}.json`] = waterMaps[source];
+  if (tile <= 1) return Buffer.from(JSON.stringify(bundle));
   const m = bundle.files[`maps/${source}.json`];
   if (!m) throw new Error(`no map ${source} in the content`);
   bundle.files['maps/perf_stress.json'] = tiled(m, tile);
@@ -106,8 +113,9 @@ const measure = async (name) => {
 
 try {
   await browser.viewport(width, height);
+  if (webgl) await browser.send('Page.addScriptToEvaluateOnNewDocument', { source: "Object.defineProperty(Navigator.prototype, 'gpu', { get: () => undefined, configurable: true });" });
   await browser.goto(`http://127.0.0.1:${server.address().port}/index.html`);
-  await browser.waitFor('document.body.dataset.state === "menu"', { timeout: 90000, what: 'the menu' });
+  await browser.waitFor('document.body.dataset.state === "menu"', { timeout: webgl ? 240000 : 90000, what: 'the menu' });
   console.log('graphics:', await data('backend'), `· ${width}x${height}`, tile > 1 ? `· ${source} x ${tile * tile}` : `· ${map}`);
   await measure('menu');
 

@@ -552,6 +552,15 @@ impl Default for Wind {
     }
 }
 
+impl Wind {
+    /// The wind as the shader has it for the sea's waves (`g.wind`'s xyz; `shore::swell`'s):
+    /// its way a unit long (the clouds' with none), how strong.
+    pub fn sea(&self) -> [f32; 3] {
+        let way = self.way.normalize_or(CLOUD_WIND);
+        [way.x, way.y, self.strength.clamp(0.0, 1.0)]
+    }
+}
+
 /// The toon look, for what's flagged toon (vertices, billboards): the sun's and the lamps'
 /// light in steps, the shade tinted, a rim of light round the edge and a glint where the
 /// sun catches; and ink lines, drawn over the finished picture, round it where it stands
@@ -919,6 +928,12 @@ pub struct SceneRenderer {
     /// them is then out of date)
     frost_generation: u64,
     wind_clock: WindClock,
+    /// the sea's waves: 4 as 3 with the surface moved by them (`vs_water`); 3 as 2 with the
+    /// water's grain (`water_grain`); 2 summed, mirroring the
+    /// sky and the sun's streak, foaming where they squeeze the water (`shader.wgsl`'s `waves`,
+    /// `mirrored`, `fold_foam`); 1 summed alone, the sun's glint as it was; 0 painted on its
+    /// phase alone as they were (the `waves:0`, `waves:1` and `waves:2` hooks, to compare)
+    pub waves: u8,
     ground_pipeline: wgpu::RenderPipeline,
     /// the same with what's over a walker under the ground cut away (`Frame::ceiling`)
     ground_cut_pipeline: wgpu::RenderPipeline,
@@ -931,6 +946,11 @@ pub struct SceneRenderer {
     water_add_pipeline: wgpu::RenderPipeline,
     water_absorb_cut_pipeline: wgpu::RenderPipeline,
     water_add_cut_pipeline: wgpu::RenderPipeline,
+    /// its depth alone, first, once its waves move it (`waves:4`): where it hides itself (a
+    /// crest in front of the slope behind it, seen low) only its nearest is let through and lit,
+    /// not each of its layers; with the cut too
+    water_depth_pipeline: wgpu::RenderPipeline,
+    water_depth_cut_pipeline: wgpu::RenderPipeline,
     /// something is cut this frame (`Frame::ceiling`): the ground's drawn with the cut
     cutting: bool,
     ground_layout: wgpu::BindGroupLayout,
@@ -1141,9 +1161,10 @@ impl SceneRenderer {
         });
         let blank_gi = Gi::blank_views(device);
 
+        // (the water's vertices read the cells and the shore's field too: `vs_water`)
         let data_texture = |binding: u32| wgpu::BindGroupLayoutEntry {
             binding,
-            visibility: fragment_stages,
+            visibility: fragment_stages | wgpu::ShaderStages::VERTEX,
             ty: wgpu::BindingType::Texture {
                 sample_type: wgpu::TextureSampleType::Float { filterable: false },
                 view_dimension: wgpu::TextureViewDimension::D2,
@@ -1377,8 +1398,8 @@ impl SceneRenderer {
         let bloom_up_pipeline = pipeline("bloom up", &frost_pipeline_layout, "vs_blit", "fs_bloom_up", &[], bloomed(Some(add_up)), None);
         let ground_pipeline = pipeline("ground", &ground_pipeline_layout, "vs_map", "fs_ground", &map_buffers, solid(true), Some(depth(true)));
         let ground_cut_pipeline = pipeline("ground cut", &ground_pipeline_layout, "vs_map", "fs_ground_cut", &map_buffers, solid(true), Some(depth(true)));
-        let water_pipeline = pipeline("water", &ground_pipeline_layout, "vs_map", "fs_water", &map_buffers, solid(true), Some(depth(true)));
-        let water_cut_pipeline = pipeline("water cut", &ground_pipeline_layout, "vs_map", "fs_water_cut", &map_buffers, solid(true), Some(depth(true)));
+        let water_pipeline = pipeline("water", &ground_pipeline_layout, "vs_water", "fs_water", &map_buffers, solid(true), Some(depth(true)));
+        let water_cut_pipeline = pipeline("water cut", &ground_pipeline_layout, "vs_water", "fs_water_cut", &map_buffers, solid(true), Some(depth(true)));
         // the see-through water: what's there times what it lets through (each channel), then
         // its own light added on (and its depth kept, over what's under it)
         let multiplied = wgpu::BlendState {
@@ -1389,10 +1410,12 @@ impl SceneRenderer {
             color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add },
             alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add },
         };
-        let water_absorb_pipeline = pipeline("water absorb", &ground_pipeline_layout, "vs_map", "fs_water_absorb", &map_buffers, clear(Some(multiplied), true), Some(depth(false)));
-        let water_add_pipeline = pipeline("water add", &ground_pipeline_layout, "vs_map", "fs_water_add", &map_buffers, clear(Some(added), true), Some(depth(true)));
-        let water_absorb_cut_pipeline = pipeline("water absorb cut", &ground_pipeline_layout, "vs_map", "fs_water_absorb_cut", &map_buffers, clear(Some(multiplied), true), Some(depth(false)));
-        let water_add_cut_pipeline = pipeline("water add cut", &ground_pipeline_layout, "vs_map", "fs_water_add_cut", &map_buffers, clear(Some(added), true), Some(depth(true)));
+        let water_absorb_pipeline = pipeline("water absorb", &ground_pipeline_layout, "vs_water", "fs_water_absorb", &map_buffers, clear(Some(multiplied), true), Some(depth(false)));
+        let water_add_pipeline = pipeline("water add", &ground_pipeline_layout, "vs_water", "fs_water_add", &map_buffers, clear(Some(added), true), Some(depth(true)));
+        let water_absorb_cut_pipeline = pipeline("water absorb cut", &ground_pipeline_layout, "vs_water", "fs_water_absorb_cut", &map_buffers, clear(Some(multiplied), true), Some(depth(false)));
+        let water_add_cut_pipeline = pipeline("water add cut", &ground_pipeline_layout, "vs_water", "fs_water_add_cut", &map_buffers, clear(Some(added), true), Some(depth(true)));
+        let water_depth_pipeline = pipeline("water depth", &ground_pipeline_layout, "vs_water", "fs_water_depth", &map_buffers, clear(None, false), Some(depth(true)));
+        let water_depth_cut_pipeline = pipeline("water depth cut", &ground_pipeline_layout, "vs_water", "fs_water_depth_cut", &map_buffers, clear(None, false), Some(depth(true)));
         let gi = compute.then(|| Gi::new(device, &globals_layout, &ground_layout, &empty_layout));
         let (shadow_view, shadow_bind) = Self::make_light(device, &shadow_layout, &shadow_sampler, SHADOW_SIZE, gi.as_ref().map_or((&blank_gi.0, &blank_gi.1), Gi::views));
 
@@ -1402,8 +1425,8 @@ impl SceneRenderer {
             shadow_size: SHADOW_SIZE, quality: Quality::default(), stats: DrawStats::default(),
             map_pipeline, opaque_pipeline, through_pipeline, opaque_through_pipeline, map_shadow_pipeline, height_pipeline, sprite_pipeline, sprite_shadow_pipeline, blend_pipeline, add_pipeline, blit_pipeline,
             bloom_first_pipeline, bloom_down_pipeline, bloom_up_pipeline,
-            frost_pipeline, frost_x_pipeline, frost_y_pipeline, frost_layout, frost: None, frost_generation: 0, wind_clock: WindClock::default(),
-            ground_pipeline, ground_cut_pipeline, water_pipeline, water_cut_pipeline, water_absorb_pipeline, water_add_pipeline, water_absorb_cut_pipeline, water_add_cut_pipeline, cutting: false, ground_layout, worlds: BTreeMap::new(), extra: vec![], fade: vec![], grass, blades,
+            frost_pipeline, frost_x_pipeline, frost_y_pipeline, frost_layout, frost: None, frost_generation: 0, wind_clock: WindClock::default(), waves: 4,
+            ground_pipeline, ground_cut_pipeline, water_pipeline, water_cut_pipeline, water_absorb_pipeline, water_add_pipeline, water_absorb_cut_pipeline, water_add_cut_pipeline, water_depth_pipeline, water_depth_cut_pipeline, cutting: false, ground_layout, worlds: BTreeMap::new(), extra: vec![], fade: vec![], grass, blades,
             textures: HashMap::new(), meshes: vec![], map_name: None, spot: None, target: None, sprite_buffer: None,
             sprite_draws: vec![], blend_draws: vec![], add_draws: vec![], overlay_draws: vec![], overlay_pipeline,
             mark_draws: vec![], sky: [0.1, 0.1, 0.1],
@@ -1528,7 +1551,7 @@ impl SceneRenderer {
                 pass.draw(0..3, 0..1);
             }
             pass.set_bind_group(1, &ground.2, &[]);
-            for p in [&self.water_absorb_pipeline, &self.water_add_pipeline, &self.water_absorb_cut_pipeline, &self.water_add_cut_pipeline] {
+            for p in [&self.water_depth_pipeline, &self.water_depth_cut_pipeline, &self.water_absorb_pipeline, &self.water_add_pipeline, &self.water_absorb_cut_pipeline, &self.water_add_cut_pipeline] {
                 pass.set_pipeline(p);
                 pass.draw(0..3, 0..1);
             }
@@ -1919,7 +1942,14 @@ impl SceneRenderer {
     /// colours alone); a texture that isn't loaded draws white.
     pub fn set_chunk(&mut self, device: &wgpu::Device, map: &str, layer: &str, square: (i32, i32), batches: &[(String, Vec<MapVertex>, Vec<u32>)]) {
         let Some(w) = self.worlds.get_mut(map) else { return };
-        let meshes: Vec<(String, GpuMesh)> = batches.iter().flat_map(|(k, v, i)| GpuMesh::chunked(device, v, i).into_iter().map(|m| (k.clone(), m))).collect();
+        let mut meshes: Vec<(String, GpuMesh)> = batches.iter().flat_map(|(k, v, i)| GpuMesh::chunked(device, v, i).into_iter().map(|m| (k.clone(), m))).collect();
+        // (the water's surface moves up and down with its waves, `vs_water`: its boxes as far)
+        if layer == WATER {
+            for (_, m) in &mut meshes {
+                m.lo.y -= crate::shore::WATER_RISE;
+                m.hi.y += crate::shore::WATER_RISE;
+            }
+        }
         let squares = match layer {
             "tops" => &mut w.tops,
             WATER => &mut w.water_surface,
@@ -2090,11 +2120,11 @@ impl SceneRenderer {
             ],
             retro_b: [screen[0] as f32, screen[1] as f32, 0.0, 0.0],
             wind: {
-                let way = frame.wind.way.normalize_or(CLOUD_WIND);
-                [way.x, way.y, frame.wind.strength.clamp(0.0, 1.0), frame.wind.gusts.clamp(0.0, 1.0)]
+                let [x, z, strength] = frame.wind.sea();
+                [x, z, strength, frame.wind.gusts.clamp(0.0, 1.0)]
             },
             wind_b: [clock.gusts.x, clock.gusts.y, clock.sway as f32, clock.flutter as f32],
-            wind_c: [clock.ripple as f32, 0.0, clock.blown as f32, 0.0],
+            wind_c: [clock.ripple as f32, 0.0, clock.blown as f32, f32::from(self.waves.min(4))],
             see_through: frame.see_through.map_or([0.0; 4], |(p, r)| [p.x, p.y, p.z, r.max(0.0)]),
             cut: frame.ceiling.map_or([0.0; 4], |c| [c.at.x, c.at.y, c.at.z, c.radius.max(0.0)]),
             cut_b: frame.ceiling.map_or([0.0; 4], |c| [c.top, c.feet, c.amount.clamp(0.0, 1.0), c.tube.max(0.0)]),
@@ -2585,6 +2615,11 @@ impl SceneRenderer {
         // what's under it (multiplied in), then its own light (added on)
         if !self.worlds.is_empty() {
             let (through, light) = if self.cutting { (&self.water_absorb_cut_pipeline, &self.water_add_cut_pipeline) } else { (&self.water_absorb_pipeline, &self.water_add_pipeline) };
+            // (moved by its waves: its nearest surface's depth first)
+            if self.waves >= 4 {
+                pass.set_pipeline(if self.cutting { &self.water_depth_cut_pipeline } else { &self.water_depth_pipeline });
+                self.draw_water(&mut pass, &eye, &slot, &mut stats);
+            }
             for pipeline in [through, light] {
                 pass.set_pipeline(pipeline);
                 self.draw_water(&mut pass, &eye, &slot, &mut stats);
@@ -2969,10 +3004,10 @@ mod tests {
     fn the_scene_shader_holds_and_draws_the_water() {
         let module = naga::front::wgsl::parse_str(SHADER).unwrap_or_else(|e| panic!("{}", e.emit_to_string(SHADER)));
         naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::empty()).validate(&module).unwrap_or_else(|e| panic!("{}", e.emit_to_string(SHADER)));
-        for name in ["fs_ground", "fs_ground_cut", "fs_water", "fs_water_cut", "fs_water_absorb", "fs_water_add", "fs_water_absorb_cut", "fs_water_add_cut"] {
+        for name in ["vs_water", "fs_ground", "fs_ground_cut", "fs_water", "fs_water_cut", "fs_water_depth", "fs_water_depth_cut", "fs_water_absorb", "fs_water_add", "fs_water_absorb_cut", "fs_water_add_cut"] {
             assert!(module.entry_points.iter().any(|e| e.name == name), "{name}");
         }
-        for (name, value) in [("FLOOR_FULL", crate::shore::FLOOR_FULL), ("FLOOR_GONE", crate::shore::FLOOR_GONE), ("DEEP_FULL", crate::shore::DEEP_FULL), ("SURFACE_DEPTH", crate::shore::SURFACE_DEPTH), ("BAND_SOFT", crate::shore::BAND_SOFT), ("BANDED", crate::shore::BANDED), ("CAUSTIC_LIGHT", crate::shore::CAUSTIC_LIGHT), ("CAUSTIC_CELL", crate::shore::CAUSTIC_CELL), ("STROKES", crate::shore::STROKES), ("SWASH_INLAND", crate::shore::SWASH_INLAND), ("SWASH_SEA", crate::shore::SWASH_SEA), ("BACKWASH", crate::shore::BACKWASH)] {
+        for (name, value) in [("FLOOR_FULL", crate::shore::FLOOR_FULL), ("FLOOR_GONE", crate::shore::FLOOR_GONE), ("DEEP_FULL", crate::shore::DEEP_FULL), ("SURFACE_DEPTH", crate::shore::SURFACE_DEPTH), ("BAND_SOFT", crate::shore::BAND_SOFT), ("BANDED", crate::shore::BANDED), ("CAUSTIC_LIGHT", crate::shore::CAUSTIC_LIGHT), ("CAUSTIC_CELL", crate::shore::CAUSTIC_CELL), ("STROKES", crate::shore::STROKES), ("SWASH_INLAND", crate::shore::SWASH_INLAND), ("SWASH_SEA", crate::shore::SWASH_SEA), ("BACKWASH", crate::shore::BACKWASH), ("SEA_K_OPEN", crate::shore::SEA_K_OPEN), ("SEA_K_SHORE", crate::shore::SEA_K_SHORE), ("SEA_SHOAL", crate::shore::SEA_SHOAL), ("SHORE_STEEP", crate::shore::SHORE_STEEP), ("SWELL_STEEP", crate::shore::SWELL_STEEP), ("CHOP", crate::shore::CHOP), ("SWASH_SETS", crate::shore::SWASH_SETS), ("SET_REACH", crate::shore::SET_REACH), ("DAMP", crate::shore::DAMP), ("DRY_TIME", crate::shore::DRY_TIME), ("GLASS_BAND", crate::shore::GLASS_BAND), ("GLASSY", crate::shore::GLASSY), ("SEA_H", crate::shore::SEA_H), ("SEA_L", crate::shore::SEA_L), ("BREAK_INDEX", crate::shore::BREAK_INDEX), ("SURF_SLOPE", crate::shore::SURF_SLOPE), ("WATER_ETA", crate::shore::WATER_ETA), ("CAUSTIC_W", crate::shore::CAUSTIC_W), ("CAUSTIC_LINES", crate::shore::CAUSTIC_LINES), ("CAUSTIC_ROUGH", crate::shore::CAUSTIC_ROUGH), ("WATER_AMP", crate::shore::WATER_AMP), ("WATER_RISE", crate::shore::WATER_RISE), ("WAVE_DEEP", crate::shore::WAVE_DEEP), ("WAVE_HEAVE", crate::shore::WAVE_HEAVE), ("WAVE_NEAR", crate::shore::WAVE_NEAR), ("WAVE_LIGHT", crate::shore::WAVE_LIGHT), ("WAVE_FAR", crate::shore::WAVE_FAR)] {
             assert!(SHADER.contains(&format!("const {name}: f32 = {value:?};")), "{name} = {value:?} in the shader too");
         }
         for (name, [r, g, b]) in [("ABSORB", crate::shore::ABSORB), ("DEEP_TINT", crate::shore::DEEP_TINT)] {
@@ -2984,16 +3019,75 @@ mod tests {
         // a water cell at its surface: seen through the water as deep as its solid part shows
         // it, and solid only off its floor's bevel (no fake floor painted over a drawn one)
         assert!(SHADER.contains(&format!("const BEVEL: f32 = {:?};", crate::shore::BEVEL)), "BEVEL in the shader too");
-        assert!(SHADER.contains("depth = max(depth, surface_depth(depth_under(hit.xz - place.offset.xz, w.y)));"), "the shader's shallow_depth as shore's");
+        assert!(SHADER.contains("depth = max(depth, surface_depth(depth_under(hit.xz - place.offset.xz, rest)));"), "the shader's shallow_depth as shore's, at the surface's rest");
+        // the water's surface moved by the sea's wave in `vs_water` (`waves:4`; as `shore::vertex_wave`
+        // has it, within the room baked in its vertex, `world::mesh::wave_room`), every
+        // test of it against its floor at its rest
+        for line in [
+            "let wave = vertex_wave(rest, v.wind.x * WATER_RISE);",
+            "pos.y = pos.y + clamp(wave.x, -WATER_RISE, WATER_RISE);",
+            "if (room <= 0.0 || near <= 0.0 || g.wind_c.w < 3.5) {",
+            "let out = sh.d + shore_wobble(pg);",
+            "let d = min(out, -WAVE_HEAVE);",
+            "let h = depth_under(p, rest.y) * g.world.z;",
+            "let a = min(WATER_AMP * swell(land) / 0.75 * pow(clamp(WAVE_DEEP / max(h, 0.01), 1.0, 2.0), 0.25), 0.5 * BREAK_INDEX * h);",
+            "let amp = min(a, room) * near;",
+            "let ph = (sea_phase(d) - g.world.w * 0.38 + swirl.x * 0.8) * TAU;",
+            "return vec3<f32>(amp * sin(ph), run * (amp * cos(ph) * TAU));",
+            "o.light_pos = g.light_view_proj * vec4<f32>(pos + v.normal * g.shadow.x, 1.0);",
+            "let on_top = top < rest - 0.001 * lh && (",
+            "shallow = water_kind(face.x) > 0 && face_top >= rest - 0.01 * lh;",
+            "place.offset.y + f32(own.y) * lh >= i.rest.y - 0.01 * lh",
+            "let floor = floor_through(i.world, i.rest.y);",
+        ] {
+            assert!(SHADER.contains(line), "the water's surface at rest for its tests: {line}");
+        }
+        assert!(!SHADER.contains("depth_under(p, i.world.y)"), "the depth under the water at its rest, not where its waves move it");
+        // what a swimmer bobs with (`shore::SeaField::surface_wave`): the same field, floor,
+        // swell, phase and noise, line for line
+        for line in [
+            "let land = select(g.wind.xy, sh.land, dot(sh.land, sh.land) > 0.5);",
+            "return 0.75 * (1.0 + 0.65 * g.wind.z * dot(g.wind.xy, land));",
+            "return sea_phase(d) - g.world.w * 0.38 + fbm(pg * 0.22) * 0.8;",
+            "return (noise(p) * 0.5 + noise(p * 2.03 + 17.1) * 0.25 + noise(p * 4.1 + 31.7) * 0.125) / 0.875;",
+            "return w + (noise(pg * MEANDER_CELL + 3.7) * 2.0 - 1.0) * MEANDER;",
+            "s.land = select(vec2<f32>(0.0, 0.0), v.gb / max(length(v.gb), 0.0001), length(v.gb) > 0.05);",
+            "d[k] = select(max((y - place.offset.y) / lh - f32(c.y), 0.0), DEEP_FULL, c.y == ABYSS_LEVEL);",
+            "let t = textureLoad(cells, clamp(c + vec2<i32>(1, 1), vec2<i32>(0, 0), size - vec2<i32>(1, 1)), 0);",
+        ] {
+            assert!(SHADER.contains(line), "the vertex wave as shore's SeaField has it: {line}");
+        }
+        // its slope (`shore::SeaField::surface_slope`): the water's normal the moved
+        // surface's, so its light, the sky it mirrors and the sun's streak go with the wave
+        // drawn (`shore::lifted`)
+        for line in [
+            "let swirl = fbm_d(pg * 0.22);",
+            "let to_land = select(vec2<f32>(0.0), sh.land, dot(sh.land, sh.land) > 0.5);",
+            "let meander = noise_d(pg * MEANDER_CELL + 3.7).yz * (2.0 * MEANDER * MEANDER_CELL);",
+            "let run = select(vec2<f32>(0.0), (to_land + meander) * sea_k(-d), out < -WAVE_HEAVE) + swirl.yz * (0.8 * 0.22);",
+            "return vec3<f32>(mix(mix(a, b, u.x), mix(c, d, u.x), u.y), du * vec2<f32>(b - a + k * u.y, c - a + k * u.x));",
+            "return (noise_d(p) * 0.5 + noise_d(p * 2.03 + 17.1) * vec3<f32>(0.25, 0.5075, 0.5075) + noise_d(p * 4.1 + 31.7) * vec3<f32>(0.125, 0.5125, 0.5125)) / 0.875;",
+            "o.lift = wave.yz;",
+            "@location(7) lift: vec2<f32>,",
+            "sn = lifted(n, lift * WAVE_LIGHT);",
+            "let streak = sun_streak(dot(sn, normalize(g.sun_dir.xyz + v)), g.wind.z);",
+            "let m = mirrored(i, gr, i.lift);",
+            "return normalize(vec3<f32>(n.x / n.y - lift.x, 1.0, n.z / n.y - lift.y));",
+        ] {
+            assert!(SHADER.contains(line), "the moved surface's slope as shore's: {line}");
+        }
+        for (name, v) in [("WATER_AMP", crate::shore::WATER_AMP), ("WATER_RISE", crate::shore::WATER_RISE), ("WAVE_DEEP", crate::shore::WAVE_DEEP), ("WAVE_HEAVE", crate::shore::WAVE_HEAVE), ("WAVE_NEAR", crate::shore::WAVE_NEAR), ("WAVE_FAR", crate::shore::WAVE_FAR), ("MEANDER", crate::shore::MEANDER), ("MEANDER_CELL", crate::shore::MEANDER_CELL)] {
+            assert!(SHADER.contains(&format!("const {name}: f32 = {v:?};")), "{name} as shore's");
+        }
         assert!(SHADER.contains("let cuts = across & !(low.xxyy | low.zwzw);") && SHADER.contains("&& !over_bevel(cell, "), "the shader's over_bevel as shore's, the surface see-through over it");
         assert!(!SHADER.contains("RIM_OPEN") && !SHADER.contains("seen.x < 0.0"), "no fake floor painted down a face at the surface");
         let [a, b, c, d] = crate::shore::DEPTH_BANDS;
         let bands = format!("const DEPTH_BANDS: vec4<f32> = vec4<f32>({a:?}, {b:?}, {c:?}, {d:?});");
         assert!(SHADER.contains(&bands), "{bands} in the shader too");
-        assert!(SHADER.contains("let x = depth + wobble * 1.5;") && SHADER.contains("return mix(depth, banded, BANDED);"), "the shader's painted_depth as shore's");
+        assert!(SHADER.contains("let x = depth + clamp(wobble, -0.24, 0.24) * 1.5;") && SHADER.contains("return mix(depth, banded, BANDED);"), "the shader's painted_depth as shore's");
         assert!(SHADER.contains("col = col * mix(vec3<f32>(1.0), DEEP_TINT, deep);"), "the deep body tinted each channel, as shore's tests take it");
         assert!(SHADER.contains("let k = 1.0 - smoothstep(1.0, FLOOR_GONE, depth);") && SHADER.contains("return smoothstep(0.6, 1.0, s.r / max(s.b, 0.0001));"), "the shader's caustic_fade and daylight as shore's");
-        for line in ["let shore_d = depth + shore_wobble(pg);", "let ph = u * STROKES - g.wind_c.x + fbm(vec2<f32>(u * 0.3, v * 0.5)) * 1.6;", "let ph_shore = -shore_d * STROKES - g.wind_c.x + fbm(pg * 0.35 + 5.3) * 1.2;", "return (noise(pg * 1.7) - 0.5) * 0.36 + (noise(pg * 4.3 + 9.1) - 0.5) * 0.12;"] {
+        for line in ["let shore_d = depth + shore_wobble(pg);", "let ph = u * STROKES - g.wind_c.x + fbm(vec2<f32>(u * 0.3, v * 0.5)) * 1.6;", "let ph_shore = -shore_d * STROKES - g.wind_c.x + fbm(pg * 0.35 + 5.3) * 1.2;", "let w = (noise(pg * 1.7) - 0.5) * 0.36 + (noise(pg * 4.3 + 9.1) - 0.5) * 0.12;"] {
             assert!(SHADER.contains(line), "the inland ripples' phases as shore's tests take them: {line}");
         }
         for line in ["return smoothstep(0.0, 0.3, cycle) * (1.0 - smoothstep(0.3, 1.0, cycle));", "return 0.38 + min(1.2 * onshore(land), 0.5);", "let back = smoothstep(0.45, 0.75, cycle) * (1.0 - smoothstep(0.8, 1.0, cycle));", "return mix(reach * swash_up(cycle), -BACKWASH, back);", "let cycle = swash_cycle(pg, SWASH_INLAND);"] {
@@ -3003,8 +3097,184 @@ mod tests {
         // the waves bigger under a gust, never faster: the sea's phase never sees it, the factor
         // exactly 1 in a steady wind (`gust_at` 1), the shore's wash as it was
         assert!(SHADER.contains("return 1.0 + 0.7 * (gust - 1.0);") && SHADER.contains("let gust = gust_swell(gust_at(pg));"), "the sea's gust");
-        assert!(SHADER.contains("let ph = d * k - time * 0.38 + fbm(pg * 0.22) * 0.8;"), "the sea's phase, no gust in it");
-        assert!(SHADER.contains("foam = foam + smoothstep(0.22 + 0.25 * strong * wash, 0.0, depth)"), "the shore's wash on the un-gusted swell");
+        assert!(SHADER.contains("let ph = shore_phase(pg, d);") && SHADER.contains("return sea_phase(d) - g.world.w * 0.38 + fbm(pg * 0.22) * 0.8;") && SHADER.contains("let sea = sea_phase(d);"), "the sea's phase, no gust in it");
+        // the sea's swash on its waves, their reach and their breaking as shore's
+        for line in [
+            "return (0.25 - shore_phase(pg, 0.0)) / 2.0;",
+            "return SEA_H * size / 0.75;",
+            "return clamp(0.55 * sqrt(sea_height(size) * SEA_L), 0.45, 1.3);",
+            "let h = max(min(floor, SURF_SLOPE * dist), 0.001);",
+            "return smoothstep(1.0, 3.0, sea_height(size) / (BREAK_INDEX * h));",
+            "breaking = breaking_at(depth, floor, strong) * strong * gust;",
+            "return sea_reach(swell(land));",
+        ] {
+            assert!(SHADER.contains(line), "the sea's swash and breaking as shore's: {line}");
+        }
+        // the caustics through the waves summed as shore's
+        for line in [
+            "let a = (WATER_ETA * c - ct) / -ct;",
+            "let q = WATER_ETA * (WATER_ETA - WATER_ETA * WATER_ETA * c / ct) / (ct * ct);",
+            "return vec4<f32>(a + q * s.x * s.x, q * s.x * s.z, q * s.z * s.x, a + q * s.z * s.z);",
+            "let jxx = 1.0 + dc * (m.x * w.hxx + m.y * w.hxz);",
+            "let jxz = dc * (m.x * w.hxz + m.y * w.hzz);",
+            "let jzx = dc * (m.z * w.hxx + m.w * w.hxz);",
+            "let jzz = 1.0 + dc * (m.z * w.hxz + m.w * w.hzz);",
+            "let lines = 1.0 - smoothstep(0.0, CAUSTIC_W * (1.0 + 0.15 * dc), abs(det));",
+            "return lines + 0.6 * glow;",
+            "let k = CAUSTIC_LIGHT * caustic_fade(depth) * sun * daylight() * (1.0 - CAUSTIC_ROUGH * g.wind.z);",
+            "let e = at + WATER_ETA * s.xz * dc / ct;",
+            "light = mix(light, focus, CAUSTIC_LINES);",
+        ] {
+            assert!(SHADER.contains(line), "the caustics as shore's: {line}");
+        }
+        // with `waves:0` and `waves:1` the caustics, the swash and the breaking as they were
+        for line in ["shine_in = caustics(pg, depth, lit_by_sun(i.light_pos));", "return 0.45 + 0.7 * swell(land);", "var breaking = smoothstep(2.6, 0.3, depth) * strong * gust;"] {
+            assert!(SHADER.contains(line), "the old water under waves:0: {line}");
+        }
+        // the sea's phase the integral of its wavenumber over the way in, as shore's
+        for line in ["let more = SEA_SHOAL * (t - t * t * t * (1.0 - 0.5 * t) - 0.5);", "return max(d, 0.0) * SEA_K_SHORE - SEA_K_OPEN * depth - (SEA_K_SHORE - SEA_K_OPEN) * more;", "let wash = 0.5 + 0.5 * sin((time * 0.38 - sea) * TAU);"] {
+            assert!(SHADER.contains(line), "the sea's phase as shore's sea_phase: {line}");
+        }
+        assert!(!SHADER.contains("d * k"), "no phase of the distance times the wavenumber");
+        // the sea's waves summed as shore's `sea_waves`, its swells' constants shore's
+        for (name, [k, turn, f]) in [("SWELL_A", crate::shore::SWELL_A), ("SWELL_B", crate::shore::SWELL_B)] {
+            let line = format!("const {name}: vec3<f32> = vec3<f32>({k:?}, {turn:?}, {f:?});");
+            assert!(SHADER.contains(&line), "{line} in the shader too");
+        }
+        for line in [
+            "return mix(SEA_K_OPEN, SEA_K_SHORE, smoothstep(SEA_SHOAL, 0.0, depth));",
+            "let q = CHOP * kl * a * s;",
+            "(*w).h = (*w).h + a * s;",
+            "(*w).grad = (*w).grad + k * (a * c);",
+            "(*w).dxx = (*w).dxx + q * u.x * u.x;",
+            "(*w).dxz = (*w).dxz + q * u.x * u.y;",
+            "(*w).dzz = (*w).dzz + q * u.y * u.y;",
+            "(*w).hxx = (*w).hxx - a * s * k.x * k.x;",
+            "(*w).hxz = (*w).hxz - a * s * k.x * k.y;",
+            "(*w).hzz = (*w).hzz - a * s * k.y * k.y;",
+            "return vec2<f32>(way.x * c - way.y * s, way.x * s + way.y * c) * (TAU * sw.x);",
+            "let k0 = land * (TAU * sea_k(depth));",
+            "wave_add(&w, k0, SHORE_STEEP * size / length(k0), ph * TAU);",
+            "let steep = SWELL_STEEP * size * (0.4 + 0.6 * g.wind.z) * smoothstep(1.0, 4.0, depth);",
+            "wave_add(&w, ka, steep / length(ka), dot(ka, pg) - TAU * SWELL_A.z * time);",
+            "wave_add(&w, kb, steep / length(kb), dot(kb, pg) - TAU * SWELL_B.z * time);",
+            "let w = waves(pg, ph, depth, land, strong * gust, time);",
+            "wave = 0.5 + 0.5 * clamp(w.h / max(w.main, 0.0001), -1.0, 1.0);",
+            "w.main = w.amp;",
+        ] {
+            assert!(SHADER.contains(line), "the sea's waves as shore's sea_waves: {line}");
+        }
+        // with `waves:0` (wind_c.w 0) the sea painted as it was, line for line
+        for line in ["if (g.wind_c.w > 0.5) {", "var wave = 0.5 + 0.5 * sin(ph * TAU);", "slope = land * cos(ph * TAU) * 0.22 * strong * gust;"] {
+            assert!(SHADER.contains(line), "the old sea under waves:0: {line}");
+        }
+        // the open sea's foam where the waves squeeze the water, and its trail, as shore's
+        // `folding` and `fold_foam`; the sky and the sun's streak the water mirrors as shore's
+        // `sky_fresnel` and `sun_streak`, none on its foam (`shine`), the streak in the
+        // sun's shadow none; all of it off under `waves:1`
+        let [fx, fy] = crate::shore::FOLD_FOAM;
+        for line in [
+            format!("const FOLD_FOAM: vec2<f32> = vec2<f32>({fx:?}, {fy:?});"),
+            format!("const FOAM_TAPS: i32 = {};", crate::shore::FOAM_TAPS),
+            format!("const FOAM_TAP: f32 = {:?};", crate::shore::FOAM_TAP),
+            format!("const FOAM_FADE: f32 = {:?};", crate::shore::FOAM_FADE),
+            format!("const SKY_F0: f32 = {:?};", crate::shore::SKY_F0),
+            format!("const SKY_WASH: f32 = {:?};", crate::shore::SKY_WASH),
+            format!("const SKY_GRAZE: f32 = {:?};", crate::shore::SKY_GRAZE),
+            format!("const STREAK_CALM: f32 = {:?};", crate::shore::STREAK_CALM),
+            format!("const STREAK_WINDY: f32 = {:?};", crate::shore::STREAK_WINDY),
+            format!("const STREAK_LIGHT: f32 = {:?};", crate::shore::STREAK_LIGHT),
+            format!("const BANDED: f32 = {:?};", crate::shore::BANDED),
+        ] {
+            assert!(SHADER.contains(&line), "{line} in the shader too");
+        }
+        for line in [
+            "let half = 0.5 * (w.dxx - w.dzz);",
+            "return 1.0 - 0.5 * (w.dxx + w.dzz) - sqrt(half * half + w.dxz * w.dxz);",
+            "return smoothstep(FOLD_FOAM.x, FOLD_FOAM.y, squeeze) * (1.0 - back * FOAM_FADE);",
+            "if (g.wind_c.w > 1.5) {",
+            "var folds = fold_foam(folding(w), 0.0);",
+            "let was = waves(pg, ph + back * 0.38, depth, land, strong * gust, time - back);",
+            "folds = max(folds, fold_foam(folding(was), back));",
+            "return SKY_F0 + SKY_WASH * washes(smoothstep(0.0, SKY_GRAZE, 1.0 - c));",
+            "let bands = (smoothstep(0.24, 0.36, t) + smoothstep(0.56, 0.68, t) + smoothstep(0.88, 1.0, t)) / 3.0;",
+            "let x = (1.0 - facing) / mix(STREAK_CALM, STREAK_WINDY, wind);",
+            "return (smoothstep(1.0, 0.92, x) + smoothstep(0.55, 0.5, x) + smoothstep(0.22, 0.19, x)) / 3.0;",
+            "if (g.wind_c.w < 1.5 || gr.shine <= 0.0) {",
+            "m.f = sky_fresnel(max(dot(n, v), 0.0)) * gr.shine;",
+            "m.light = sky * m.f + g.sun_color.rgb * streak * STREAK_LIGHT * gr.shine * lit_by_sun(i.light_pos);",
+            "o.through = through * lift * (1.0 - m.f);",
+        ] {
+            assert!(SHADER.contains(line), "the open sea's foam and the mirrored sky as shore's: {line}");
+        }
+        // the water's grain, Perlin's noise, as shore's `perlin`, `water_grain` and
+        // `grain_amount`: light by the shore, stronger out on the open water; off under `waves:2`
+        let [nx, ny] = crate::shore::GRAIN_NEAR;
+        for line in [
+            format!("const GRAIN_CELL: f32 = {:?};", crate::shore::GRAIN_CELL),
+            format!("const GRAIN_CALM: f32 = {:?};", crate::shore::GRAIN_CALM),
+            format!("const GRAIN_SHORE: f32 = {:?};", crate::shore::GRAIN_SHORE),
+            format!("const GRAIN_SEA: f32 = {:?};", crate::shore::GRAIN_SEA),
+            format!("const GRAIN_NEAR: vec2<f32> = vec2<f32>({nx:?}, {ny:?});"),
+            format!("const GRAIN_TILT: f32 = {:?};", crate::shore::GRAIN_TILT),
+            format!("const GRAIN_TONE: f32 = {:?};", crate::shore::GRAIN_TONE),
+            format!("const GRAIN_DRIFT: f32 = {:?};", crate::shore::GRAIN_DRIFT),
+        ] {
+            assert!(SHADER.contains(&line), "{line} in the shader too");
+        }
+        for line in [
+            "return vec2<f32>(hash2(i), hash2(i + vec2<f32>(19.19, 7.31))) * 2.0 - 1.0;",
+            "let u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);",
+            "let du = 30.0 * f * f * (f * (f - 2.0) + 1.0);",
+            "let v = va + u.x * (vb - va) + u.y * (vc - va) + u.x * u.y * k;",
+            "let d = ga + u.x * (gb - ga) + u.y * (gc - ga) + u.x * u.y * (ga - gb - gc + gd) + du * (vec2<f32>(vb - va, vc - va) + u.yx * k);",
+            "let b = perlin(p * 2.0 + vec2<f32>(5.3, 1.7));",
+            "return vec3<f32>(a.x + 0.5 * b.x, (a.yz + b.yz) * GRAIN_CELL);",
+            "return mix(GRAIN_SHORE, GRAIN_SEA, smoothstep(GRAIN_NEAR.x, GRAIN_NEAR.y, depth));",
+            "if (g.wind_c.w > 2.5) {",
+            "let grain = water_grain(pg, way * (time * GRAIN_DRIFT)) * grain_amount(depth);",
+            "slope = slope + grain.yz * GRAIN_TILT * mix(GRAIN_CALM, 1.0, s);",
+            "col = col * (1.0 + grain.x * GRAIN_TONE);",
+        ] {
+            assert!(SHADER.contains(line), "the water's grain as shore's: {line}");
+        }
+        // the shore's meander and the swash's cusps along a beach as shore's (`waves:3`)
+        for line in [
+            format!("const MEANDER: f32 = {:?};", crate::shore::MEANDER),
+            format!("const MEANDER_CELL: f32 = {:?};", crate::shore::MEANDER_CELL),
+            format!("const CUSP: f32 = {:?};", crate::shore::CUSP),
+            format!("const CUSP_CELL: f32 = {:?};", crate::shore::CUSP_CELL),
+            format!("const SHOAL_WANDER: f32 = {:?};", crate::shore::SHOAL_WANDER),
+            format!("const SHOAL_CELL: f32 = {:?};", crate::shore::SHOAL_CELL),
+            format!("const EDGE_FOAM: f32 = {:?};", crate::shore::EDGE_FOAM),
+            format!("const EDGE_FOAM_CELL: f32 = {:?};", crate::shore::EDGE_FOAM_CELL),
+        ] {
+            assert!(SHADER.contains(&line), "{line} in the shader too");
+        }
+        for line in [
+            "return w + (noise(pg * MEANDER_CELL + 3.7) * 2.0 - 1.0) * MEANDER;",
+            "return 1.0 + (noise(pg * CUSP_CELL + 2.9) * 2.0 - 1.0) * CUSP;",
+            "return 1.0 + (noise(pg * EDGE_FOAM_CELL + 8.3) * 2.0 - 1.0) * EDGE_FOAM;",
+            "shoal = max(depth + (noise(pg * SHOAL_CELL + 6.1) * 2.0 - 1.0) * SHOAL_WANDER * smoothstep(0.0, 1.5, depth), 0.0);",
+            "var col = mix(c2 * 0.9, c1, washes(smoothstep(0.0, select(2.2, 4.5, kind == 2), shoal)));",
+            "let reach = cusped_reach(swash_reach(kind, land), pg, swash_set(turns));",
+            "let reach = cusped_reach(base, pg, 0.0);",
+            "let set_edge = cusped_reach(base, pg, 1.0) + (noise(pg * 2.3) - 0.5) * 0.12;",
+            "return base * cusps(pg) + base * (SET_REACH - 1.0) * sets;",
+        ] {
+            assert!(SHADER.contains(line), "the shore's meander and cusps as shore's: {line}");
+        }
+        // the sets' swash and the damp they leave as shore's
+        for line in [
+            "return select(0.0, 1.0, n - SWASH_SETS * floor(n / SWASH_SETS) < 0.5);",
+            "let last = SWASH_SETS * floor(turns / SWASH_SETS) + 0.3;",
+            "let age = (turns - last + select(0.0, SWASH_SETS, turns < last)) * period;",
+            "let t = clamp(age / DRY_TIME, 0.0, 1.0);",
+            "return DAMP * (1.0 - t * t);",
+        ] {
+            assert!(SHADER.contains(line), "the sets' swash as shore's: {line}");
+        }
+        assert!(SHADER.contains("foam = foam + smoothstep((0.22 + 0.25 * strong * wash) * edge_foam(pg), 0.0, depth)"), "the shore's wash on the un-gusted swell");
         assert!(SHADER.contains("* 0.12 * (0.15 + 0.85 * s) * gust_swell(gust) * off;"), "the inland ripples' slope under a gust");
     }
 
@@ -3777,7 +4047,14 @@ mod tests {
             let size = 192u32;
             let dry = pixels_of(&mut r, &device, &queue, &frame, size);
             r.set_chunk(&device, "sea", WATER, (0, 0), &quads(0.0));
-            let wet = pixels_of(&mut r, &device, &queue, &frame, size);
+            // (the water at eight moments over its waves' cycle, 2.63 s: what's under it shows
+            // between its crests, wherever they pass at a given moment)
+            let wets: Vec<Vec<u8>> = (0..8)
+                .map(|k| {
+                    frame.time = k as f32 * 0.33;
+                    pixels_of(&mut r, &device, &queue, &frame, size)
+                })
+                .collect();
             // the colour round a point of the picture over (x, z), linear, out of 1
             let at = |rgba: &[u8], x: f32, z: f32| {
                 let c = view_proj * Vec4::new(x, 0.0, z, 1.0);
@@ -3791,14 +4068,31 @@ mod tests {
                 }
                 sum / 25.0
             };
+            // (each at its clearest moment, between the crests going by: the block at its
+            // reddest, the floor at its darkest, the crests' strokes and dabs only lighting it)
+            let block = wets.iter().map(|w| at(w, 4.5, 8.0)).max_by(|a, b| (a.x / a.y).total_cmp(&(b.x / b.y))).unwrap();
+            let floor = wets.iter().map(|w| at(w, 12.5, 8.0)).min_by(|a, b| a.length().total_cmp(&b.length())).unwrap();
             let floor_dry = at(&dry, 12.5, 8.0);
-            let (block, floor) = (at(&wet, 4.5, 8.0), at(&wet, 12.5, 8.0));
             // the block shows through, redder than the floor beside it (it's drawn, not hidden)
             assert!(block.x > floor.x && block.x > block.y * 2.0 && floor.x < floor.y, "the red block under the water shows: {block:?} by the floor {floor:?}");
             // the floor shows too, dimmed, its red going first
             assert!(floor.length() < floor_dry.length(), "the floor under the water is darker than dry: {floor:?} against {floor_dry:?}");
             assert!(floor.x / floor_dry.x < floor.z / floor_dry.z, "red goes first: {floor:?} against {floor_dry:?}");
             assert!(floor.x > 0.03, "a floor three levels down still shows: {floor:?}");
+            // the `waves:0`, `waves:1` and `waves:2` hooks take: the same moment, the waves
+            // painted alone, summed alone, summed with the sky and the sun they mirror and their
+            // foam, or all that with the water's grain
+            frame.time = 0.0;
+            r.waves = 0;
+            let alone = pixels_of(&mut r, &device, &queue, &frame, size);
+            r.waves = 1;
+            let summed = pixels_of(&mut r, &device, &queue, &frame, size);
+            r.waves = 2;
+            let smooth = pixels_of(&mut r, &device, &queue, &frame, size);
+            r.waves = 3;
+            assert_ne!(alone, wets[0], "the sea's waves summed or painted alone look different");
+            assert_ne!(summed, wets[0], "the sea mirrors the sky, or not");
+            assert_ne!(smooth, wets[0], "the water has its grain, or not");
         }
     }
 

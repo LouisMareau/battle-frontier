@@ -1467,6 +1467,72 @@ fn water_quad(m: &mut Mesh, fx: f32, fz: f32, y: f32) {
     top_piece(m, &[p(0.0, 0.0), p(0.0, 1.0), p(1.0, 1.0), p(1.0, 0.0)], [fx + 0.5, fz + 0.5]);
 }
 
+/// The most the sea's waves move the water's surface up or down (world units: the shader's
+/// `WATER_RISE`, its squares' boxes padded by as much).
+pub const WATER_RISE: f32 = 0.5;
+/// How much of the depth under it the waves may take, crest or trough: a trough never comes
+/// nearer its floor than 0.61 of the depth (shore note finding 15's 0.39 of the shallowest).
+pub const WAVE_ROOM: f32 = 0.39;
+/// Over how many cells in from the map's edge the waves grow from nothing (the map beside it
+/// meets it there flat: no crack at the seam, whatever its own waves are).
+pub const EDGE_TAPER: f32 = 2.0;
+
+/// How far the sea's waves may move the water's surface at a point of the half-cell grid (`x2`,
+/// `z2`: twice its x, z on the map; `surfaces` as `WorldMap::water_surfaces` has them):
+/// WAVE_ROOM of the depth under the shallowest cell touching it, tapered to nothing over
+/// EDGE_TAPER cells to the map's edge, never more than WATER_RISE. None (exactly 0) where any
+/// cell touching it is dry, at its water's surface (its bevel's too), a ramp, inland water or
+/// off the map: only the sea's waves move it, and every shore stays where it is.
+pub fn wave_room(map: &WorldMap, content: &Content, surfaces: &[Option<Level>], level_height: f32, x2: i32, z2: i32) -> f32 {
+    let touching = |h: i32| if h.rem_euclid(2) == 0 { [h / 2 - 1, h / 2] } else { [h.div_euclid(2); 2] };
+    let mut least = f32::INFINITY;
+    for cz in touching(z2) {
+        for cx in touching(x2) {
+            let Some(i) = map.index(cx, cz) else { return 0.0 };
+            let (level, Some(s)) = (map.level[i], surfaces.get(i).copied().flatten()) else { return 0.0 };
+            if (level != content::ABYSS && level >= s) || map.ramps.iter().any(|r| r.has(cx, cz)) {
+                return 0.0;
+            }
+            if map.terrain_at(cx, cz).and_then(|id| content.terrains.get(id)).and_then(|t| t.water_kind()) == Some("inland") {
+                return 0.0;
+            }
+            if level != content::ABYSS {
+                least = least.min((s as i32 - level as i32) as f32 * level_height);
+            }
+        }
+    }
+    let (px, pz) = (x2 as f32 / 2.0, z2 as f32 / 2.0);
+    let edge = px.min(pz).min(map.width as f32 - px).min(map.height as f32 - pz);
+    (WAVE_ROOM * least).min(WATER_RISE) * (edge / EDGE_TAPER).clamp(0.0, 1.0)
+}
+
+/// `wave_room` as a water vertex's wind carries it (its x, of WATER_RISE: rounded down, so never
+/// more than the room).
+pub fn room_byte(room: f32) -> u8 {
+    (room / WATER_RISE * 255.0).clamp(0.0, 255.0).floor() as u8
+}
+
+/// `water_quad` for a square near the camera, where the sea's waves move it (`vs_water`): in
+/// 2 x 2, each corner's room (`room`, on the half-cell grid, as `room_byte`) in its wind's x. A
+/// cell with no room at any of its nine points stays one quad: the middles of its edges have
+/// none either, so a neighbour's in 2 x 2 meets it with no crack.
+fn water_quad_waved(m: &mut Mesh, x: i32, z: i32, y: f32, room: &dyn Fn(i32, i32) -> u8) {
+    let rooms: Vec<u8> = (0..9).map(|k| room(2 * x + k % 3, 2 * z + k / 3)).collect();
+    let (fx, fz) = (x as f32, z as f32);
+    if rooms.iter().all(|&r| r == 0) {
+        water_quad(m, fx, fz, y);
+        return;
+    }
+    for (u, v) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+        let from = m.vertices.len();
+        let p = |du: i32, dv: i32| (Vec3::new(fx + (u + du) as f32 * 0.5, y, fz + (v + dv) as f32 * 0.5), 0.0);
+        top_piece(m, &[p(0, 0), p(0, 1), p(1, 1), p(1, 0)], [fx + 0.5, fz + 0.5]);
+        for (vert, (du, dv)) in m.vertices[from..].iter_mut().zip([(0, 0), (0, 1), (1, 1), (1, 0)]) {
+            vert.wind[0] = rooms[((v + dv) * 3 + u + du) as usize];
+        }
+    }
+}
+
 /// `ground_region_grown`, with the meadows its terrains grow (`content::Meadow`: on any ground
 /// but water, never under a building or a floor laid out of doors, on a ramp's slope unless
 /// something lies along it): their blades, and their models with the tufts. On tall ground a
@@ -1505,6 +1571,8 @@ pub fn ground_region_surfaced(map: &WorldMap, content: &Content, level_height: f
     let c = CHAMFER;
     // a cell's water surface, and whether it's under it (none on dry bank above it)
     let surface_of = |x: i32, z: i32| map.index(x, z).and_then(|i| surfaces.get(i).copied().flatten());
+    // how far the sea's waves may move it at a point of the half-cell grid (`wave_room`)
+    let room = |x2: i32, z2: i32| room_byte(wave_room(map, content, surfaces, level_height, x2, z2));
     let wet = |x: i32, z: i32| map.index(x, z).is_some_and(|i| surface_of(x, z).is_some_and(|s| map.level[i] == content::ABYSS || map.level[i] <= s));
     // the ground's level (none on the Abyss: no ground, as past the edge with no map there)
     let level = |x: i32, z: i32| if map.inside(x, z) { map.ground_at(x, z) } else { beyond.level(x, z).filter(|&l| l != content::ABYSS) };
@@ -1587,14 +1655,14 @@ pub fn ground_region_surfaced(map: &WorldMap, content: &Content, level_height: f
                 top_piece(&mut tops, &[(Vec3::new(fx, y, fz), 0.0), (Vec3::new(fx, y, fz + 1.0), 0.0), (Vec3::new(fx + 1.0, y, fz + 1.0), 0.0), (Vec3::new(fx + 1.0, y, fz), 0.0)], [fx + 0.5, fz + 0.5]);
             }
             if let Some(s) = surface_of(x, z).filter(|_| wet(x, z)) {
-                water_quad(&mut sheet, fx, fz, s as f32 * level_height);
+                water_quad_waved(&mut sheet, x, z, s as f32 * level_height, &room);
             }
             continue;
         };
         // the water over it, deeper than its floor (a ramp's too: flat over it)
         let over = surface_of(x, z).filter(|_| wet(x, z));
         if let Some(s) = over.filter(|&s| own != Some(s) || ramp(x, z).is_some()) {
-            water_quad(&mut sheet, fx, fz, s as f32 * level_height);
+            water_quad_waved(&mut sheet, x, z, s as f32 * level_height, &room);
         }
         let uv = [fx + 0.5, fz + 0.5];
         // each side's run along the cell's edge, seen from outside, and its corners
@@ -3235,5 +3303,101 @@ mod water_tests {
                 assert_eq!(over(&far, x as f32 + 0.5, z as f32 + 0.5), s[map.index(x, z).unwrap()].map(|l| l as f32 * LH));
             }
         }
+    }
+
+    /// The sea (oceanic) west of a sand shore at 0: floors at -1 to -4 and the Abyss, one sea
+    /// cell at its surface, a ramp down into it, a pond (inland) a level down inland.
+    fn sea() -> (WorldMap, Content) {
+        let mut c = content();
+        c.terrains.put(Terrain { id: "ocean".into(), pattern: "water".into(), walk: "water".into(), water: "oceanic".into(), ..Default::default() }, Space::Content);
+        let mut map = WorldMap::new("sea", "Sea", 16, 12, "grass");
+        let ocean = map.terrain_index("ocean");
+        for z in 0..12 {
+            for x in 0..10 {
+                let i = map.index(x, z).unwrap();
+                map.terrain[i] = ocean;
+                map.level[i] = [-4, -4, -3, -2, -2, -1, -1, -1, -1, -1][x as usize];
+            }
+        }
+        map.set_level(2, 6, content::ABYSS);
+        map.set_level(4, 3, 0);
+        map.ramps.push(content::Ramp { at: [7, 9], size: [1, 1], up: "e".into(), ..Default::default() });
+        paint(&mut map, [(13, 3), (14, 3), (13, 4), (14, 4)], -1);
+        (map, c)
+    }
+
+    /// The sea's waves move the water only where it's deep enough for them: never by more than
+    /// WAVE_ROOM of the depth under any cell they move (a trough 0.61 of it over its floor at
+    /// the least), not at all at a shore, a cell at its surface, a ramp, inland water or the
+    /// map's edge; near squares in 2 x 2 where they move it, and the same room either side of
+    /// a square's seam.
+    #[test]
+    fn the_sea_s_waves_move_the_water_only_where_it_s_deep_enough() {
+        let (map, c) = sea();
+        let s = map.water_surfaces(&c);
+        let g = grown(&map, &c);
+        let room_at = |p: [f32; 3]| wave_room(&map, &c, &s, LH, (p[0] * 2.0).round() as i32, (p[2] * 2.0).round() as i32);
+        // every vertex as baked: its room, rounded down
+        for v in &g.water.vertices {
+            assert!(v.wind[0] == room_byte(room_at(v.pos)), "{:?}", v.pos);
+            assert!(v.wind[0] as f32 / 255.0 * WATER_RISE <= room_at(v.pos) + 1e-6);
+        }
+        // touching a cell that's dry, at its surface, a ramp or inland water, or the map's
+        // edge: exactly 0
+        let still = |x: i32, z: i32| {
+            let i = map.index(x, z).unwrap();
+            let level = map.level[i];
+            s[i].is_none_or(|s| level != content::ABYSS && level >= s) || map.ramps.iter().any(|r| r.has(x, z)) || (13..15).contains(&x)
+        };
+        let mut moved = 0;
+        for v in &g.water.vertices {
+            let (x2, z2) = ((v.pos[0] * 2.0).round() as i32, (v.pos[2] * 2.0).round() as i32);
+            let cells: Vec<(i32, i32)> = [(x2 - 1).div_euclid(2), x2.div_euclid(2)].into_iter().flat_map(|x| [(z2 - 1).div_euclid(2), z2.div_euclid(2)].map(|z| (x, z))).filter(|&(x, z)| x as f32 <= v.pos[0] && v.pos[0] <= x as f32 + 1.0 && z as f32 <= v.pos[2] && v.pos[2] <= z as f32 + 1.0).collect();
+            if cells.iter().any(|&(x, z)| !map.inside(x, z) || still(x, z)) || v.pos[0] == 0.0 || v.pos[2] == 0.0 || v.pos[2] == 12.0 {
+                assert_eq!(v.wind[0], 0, "{:?} touches the shore, a cell at its surface, a ramp, a pond or the edge", v.pos);
+            } else if v.wind[0] > 0 {
+                moved += 1;
+            }
+        }
+        assert!(moved > 100, "the open sea moves ({moved} vertices)");
+        // sampled all over each cell: as low as a trough of its room takes it, never under 0.61
+        // of the depth over its floor (the highest of the vertices round it bounds what's
+        // between them)
+        for z in 0..12 {
+            for x in 0..10 {
+                let i = map.index(x, z).unwrap();
+                if map.level[i] == content::ABYSS {
+                    continue;
+                }
+                let depth = (0 - map.level[i] as i32) as f32 * LH;
+                for k in 0..16 {
+                    let (px, pz) = (x as f32 + (k % 4) as f32 * 0.25, z as f32 + (k / 4) as f32 * 0.25);
+                    let (x2, z2) = ((px * 2.0).floor() as i32, (pz * 2.0).floor() as i32);
+                    let most = [(0, 0), (1, 0), (0, 1), (1, 1)].iter().map(|&(a, b)| wave_room(&map, &c, &s, LH, x2 + a, z2 + b)).fold(0.0f32, f32::max);
+                    let low = -most;
+                    assert!(low - (-depth) >= 0.61 * depth - 1e-5, "({px}, {pz}): a trough {most} down over a floor {depth} down");
+                }
+            }
+        }
+        // the open sea, 4 down: all of WATER_RISE; a level of 1 down: 0.39 of it
+        assert_eq!(wave_room(&map, &c, &s, LH, 4, 8), WATER_RISE);
+        assert!((wave_room(&map, &c, &s, 1.0, 15, 8) - WAVE_ROOM).abs() < 1e-6);
+        // tapered to the edge: half its room a cell in
+        assert!((wave_room(&map, &c, &s, LH, 2, 8) - WATER_RISE / 2.0).abs() < 1e-6);
+        // the cell at its surface: its own nine points and none round it moves
+        assert_eq!(wave_room(&map, &c, &s, LH, 9, 7), 0.0);
+        assert_eq!(wave_room(&map, &c, &s, LH, 10, 8), 0.0);
+        // a cell where nothing moves: one quad; where something does: four
+        let halves = |x: f32, z: f32| g.water.vertices.iter().filter(|v| v.uv == [x + 0.5, z + 0.5] && (v.pos[0] == x + 0.5 || v.pos[2] == z + 0.5)).count();
+        assert_eq!(halves(4.0, 6.0), 12, "in 2 x 2");
+        assert_eq!(halves(13.0, 3.0), 0, "the pond: one quad");
+        // the same room from the squares either side of a seam (built square by square)
+        let half = |r: [i32; 4]| ground_region_surfaced(&map, &c, LH, r, &Alone, &|_| 0, &s).water;
+        let (west, east) = (half([0, 0, 5, 12]), half([5, 0, 16, 12]));
+        for v in west.vertices.iter().filter(|v| v.pos[0] == 5.0 && v.wind[0] > 0) {
+            assert!(east.vertices.iter().any(|e| e.pos == v.pos && e.wind[0] == v.wind[0]), "{:?} on the seam", v.pos);
+        }
+        // far squares: flat, still
+        assert!(far_water(&map, LH, whole(&map), &s).vertices.iter().all(|v| v.wind == [0; 4]));
     }
 }

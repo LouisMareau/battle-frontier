@@ -1,6 +1,8 @@
 //! Diving: the player in the water at a depth, 0 at the surface and below 0 under it, one
 //! level at a time. A water cell (its terrain's `walk` is "water") has its level as its floor,
-//! the sea bed; the surface is level 0 above it. With an ally that can dive, the player swims
+//! the sea bed; the surface is its body's (`WorldMap::surface_at`: the sea's at level 0, a
+//! raised lake's higher), and the depth counts levels down from it, so a diver is at level
+//! surface + depth. With an ally that can dive, the player swims
 //! onto water from the shore (at the surface), dives down to the floor and rises back; under
 //! water a step needs the next cell's floor at or below the depth, and the Abyss is never
 //! entered. The rules are here, pure; the walker keeps the depth (`crates/game`).
@@ -73,7 +75,8 @@ impl WorldMap {
     }
 
     /// One level down from `depth` over `cell`: needs a diver in the party, water there, a floor
-    /// below the new depth (never the Abyss) and the world's deepest level not passed.
+    /// below the new depth (never the Abyss) and the world's deepest level not passed (both
+    /// levels: the depth counts from the water's surface there).
     pub fn dive(&self, content: &Content, cell: (i32, i32), depth: Level, can_dive: bool, min_level: Level) -> Result<Level, Refusal> {
         if !can_dive {
             return Err(Refusal::NoDiver);
@@ -85,15 +88,17 @@ impl WorldMap {
         if !self.water_at(content, cell.0, cell.1) {
             return Err(Refusal::NotWater);
         }
-        let target = depth.checked_sub(1).filter(|&t| t >= min_level).ok_or(Refusal::Limit)?;
-        if target < floor {
+        let surface = self.surface_at(content, cell.0, cell.1).unwrap_or(crate::water::SEA) as i32;
+        let target = depth.checked_sub(1).filter(|&t| surface + t as i32 >= min_level as i32).ok_or(Refusal::Limit)?;
+        if surface + (target as i32) < floor as i32 {
             return Err(Refusal::Floor);
         }
         Ok(target)
     }
 
     /// One level up from `depth`: from -1 that's the surface, 0; at the surface, refused. (No
-    /// diver needed to come back up.)
+    /// diver needed to come back up. The depth counts from the water's surface, whatever its
+    /// level: the same on the sea and a raised lake.)
     pub fn rise(&self, depth: Level) -> Result<Level, Refusal> {
         if depth >= 0 {
             return Err(Refusal::Surface);
@@ -106,21 +111,26 @@ impl WorldMap {
     /// map, swimmable, its floor at or below the depth, no building's wall between; from the
     /// shore only at the surface, standing level with it, and only with a diver
     /// (`can_dive`). Out of the water onto land: only at the surface, onto ground level with
-    /// it (0) that isn't `blocked`.
+    /// it that isn't `blocked`. (The surface is the water's body's, `surface_at`; the depth
+    /// counts from it.)
     pub fn swim_step(&self, content: &Content, blocked: &[bool], from: (i32, i32), to: (i32, i32), depth: Level, can_dive: bool) -> Option<bool> {
         let (wet_from, wet_to) = (self.water_at(content, from.0, from.1), self.water_at(content, to.0, to.1));
         if !wet_from && !wet_to {
             return None;
         }
         let d = (to.0 - from.0, to.1 - from.1);
-        let level_with_surface = |c: (i32, i32), side: (i32, i32)| self.edge_level(c.0, c.1, side).is_some_and(|l| l.abs() < 0.5);
+        let wet = if wet_to { to } else { from };
+        let surface = self.surface_at(content, wet.0, wet.1).unwrap_or(crate::water::SEA);
+        // the swimmer's level (in i32: never wrapping)
+        let at = (surface as i32 + depth as i32).clamp(Level::MIN as i32, Level::MAX as i32) as Level;
+        let level_with_surface = |c: (i32, i32), side: (i32, i32)| self.edge_level(c.0, c.1, side).is_some_and(|l| (l - surface as f32).abs() < 0.5);
         let ok = if wet_to {
-            let floor_ok = self.ground_at(to.0, to.1).is_some_and(|f| f <= depth);
+            let floor_ok = self.ground_at(to.0, to.1).is_some_and(|f| f <= at);
             let onto = wet_from || (can_dive && depth == 0 && level_with_surface(from, d));
-            onto && floor_ok && self.swim_free(content, to.0, to.1) && !self.wall_between(from, to, depth)
+            onto && floor_ok && self.swim_free(content, to.0, to.1) && !self.wall_between(from, to, at)
         } else {
             let i = self.index(to.0, to.1);
-            depth == 0 && i.is_some_and(|i| !blocked.get(i).copied().unwrap_or(true)) && level_with_surface(to, (-d.0, -d.1)) && !self.wall_between(from, to, 0)
+            depth == 0 && i.is_some_and(|i| !blocked.get(i).copied().unwrap_or(true)) && level_with_surface(to, (-d.0, -d.1)) && !self.wall_between(from, to, surface)
         };
         Some(ok)
     }
@@ -236,5 +246,51 @@ mod tests {
         let j = m.index(1, 1).unwrap();
         m.terrain[j] = lava;
         assert_eq!(m.swim_step(&c, &m.blocked(&c), (2, 1), (1, 1), 0, true), Some(false), "ground that blocks");
+    }
+
+    /// A lake raised on a plateau of grass at 3 (x 2 to 4): its sides' floors at 3, its middle
+    /// (x 3) dug to 1, so its surface is at 3; a ditch of grass at 0 beside it at (1, 2).
+    fn raised_lake() -> (WorldMap, Content) {
+        let (_, c) = sea();
+        let mut m = WorldMap::new("t", "Test", 7, 3, "grass");
+        m.level.iter_mut().for_each(|l| *l = 3);
+        let sea = m.terrain_index("sea");
+        for z in 0..3 {
+            for (x, floor) in [(2, 3), (3, 1), (4, 3)] {
+                let i = m.index(x, z).unwrap();
+                (m.terrain[i], m.level[i]) = (sea, floor);
+            }
+        }
+        let ditch = m.index(1, 2).unwrap();
+        m.level[ditch] = 0;
+        (m, c)
+    }
+
+    /// On a raised lake the depth counts from its surface (3), not from 0: onto it from the
+    /// plateau level with it (not from the ditch at 0), down to its dug floor at 1 and no
+    /// deeper, its shallow sides walling the way under it, back up and ashore at its surface.
+    #[test]
+    fn on_a_raised_lake_the_depth_counts_from_its_surface() {
+        let (m, c) = raised_lake();
+        assert_eq!(m.surface_at(&c, 3, 1), Some(3));
+        let blocked = m.blocked(&c);
+        assert_eq!(m.swim_step(&c, &blocked, (1, 1), (2, 1), 0, true), Some(true), "from the plateau onto the water, level with it");
+        assert_eq!(m.swim_step(&c, &blocked, (1, 2), (2, 2), 0, true), Some(false), "not from the ditch three levels under its surface");
+        assert_eq!(m.swim_step(&c, &blocked, (2, 1), (3, 1), 0, true), Some(true), "on along the surface");
+        assert_eq!(m.dive(&c, (2, 1), 0, true, -20), Err(Refusal::Floor), "its side's floor at its surface");
+        let mut depth = 0;
+        for want in [-1, -2] {
+            depth = m.dive(&c, (3, 1), depth, true, -20).unwrap();
+            assert_eq!(depth, want, "a level down at a time from its surface");
+        }
+        assert_eq!(m.dive(&c, (3, 1), depth, true, -20), Err(Refusal::Floor), "its floor at 1, two levels down");
+        assert_eq!(m.swim_step(&c, &blocked, (3, 1), (4, 1), -1, true), Some(false), "its side's floor at 3 walls the way a level down");
+        assert_eq!(m.swim_step(&c, &blocked, (3, 1), (3, 2), -2, true), Some(true), "as deep: on");
+        assert_eq!(m.dive(&c, (3, 1), -1, true, 2), Err(Refusal::Limit), "the world's deepest level, 2, is a level under its surface");
+        assert_eq!(m.dive(&c, (3, 1), 0, true, 2), Ok(-1));
+        assert_eq!(m.rise(-1), Ok(0), "back up to its surface");
+        assert_eq!(m.swim_step(&c, &blocked, (2, 1), (1, 1), -1, true), Some(false), "not ashore from under it");
+        assert_eq!(m.swim_step(&c, &blocked, (2, 1), (1, 1), 0, true), Some(true), "ashore at its surface");
+        assert_eq!(m.swim_step(&c, &blocked, (2, 2), (1, 2), 0, true), Some(false), "not down into the ditch");
     }
 }

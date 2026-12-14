@@ -138,10 +138,14 @@ impl MapEditor {
         crate::platform::set_hook("roamlook", &looks.join(";"));
     }
 
-    /// Where a roaming creature's feet are: at the level it swims at, or on its ground.
+    /// Where a roaming creature's feet are: at the level it swims at (counted from the water's
+    /// surface over its cell, as a diver's depth is: the sea's at level 0, a raised lake's
+    /// higher), or on its ground.
     pub(super) fn roamer_feet(&self, r: &world::spawn::Roamer) -> Vec3 {
         let y = match r.elevation {
-            Some(l) => l as f32 * self.level_height,
+            Some(l) => {
+                (self.water_surface(r.pos.x.floor() as i32, r.pos.y.floor() as i32) as f32 + l as f32) * self.level_height
+            }
             None => self.ground_at(r.pos.x, r.pos.y),
         };
         Vec3::new(r.pos.x, y, r.pos.y)
@@ -1006,10 +1010,31 @@ mod tests {
             assert!((-6..=0).contains(&level) && (level + 2).abs() <= 4 && r.creature == "shallow", "{} at {level}", r.creature);
         }
         assert_eq!(crate::platform::hook("roamers").unwrap(), ed.spawner.roamers.len().to_string());
+        // a swimmer's feet at its level under the sea's surface (0)
+        let lh = ed.level_height;
+        let mut swimmer = ed.spawner.roamers[0].clone();
+        assert_eq!(ed.roamer_feet(&swimmer).y, swimmer.elevation.unwrap() as f32 * lh);
         // back at the surface: they shrink away
         ed.walker.as_mut().unwrap().depth = 0;
         run(&mut ed, 1.0);
         assert!(ed.spawner.roamers.is_empty(), "swimmers left at the surface");
+        // on a lake raised on a plateau at 3 (its rim's floor at 3, its middle dug to 1), a
+        // level under its surface is level 2, not -1 in the ground under it
+        let mut m = world::WorldMap::new("t", "Test", 24, 24, "grass");
+        m.level.fill(3);
+        let sea = m.terrain_index("sea");
+        for z in 8..17 {
+            for x in 8..17 {
+                let i = m.index(x, z).unwrap();
+                m.terrain[i] = sea;
+                if (9..16).contains(&x) && (9..16).contains(&z) {
+                    m.level[i] = 1;
+                }
+            }
+        }
+        ed.map = m;
+        (swimmer.pos, swimmer.elevation) = (glam::Vec2::new(12.5, 12.5), Some(-1));
+        assert_eq!(ed.roamer_feet(&swimmer).y, 2.0 * lh, "a level under the raised lake's surface");
     }
 
     /// An underwater pool's list is its own, by time of day, beside the zones'; its condition

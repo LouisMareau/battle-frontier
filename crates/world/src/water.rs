@@ -20,48 +20,70 @@ impl WorldMap {
     /// dry ground at or above 0. Worked out for the whole map at once: a body's surface can
     /// move with an edit far from a cell (keep it while the cells' levels and terrains stay).
     pub fn water_surfaces(&self, content: &Content) -> Vec<Option<Level>> {
-        let kinds: Vec<bool> = self.terrains.iter().map(|id| content.terrains.get(id).is_some_and(|t| t.walk == "water")).collect();
-        let water: Vec<bool> = (0..self.level.len()).map(|i| self.level[i] != ABYSS && kinds.get(self.terrain[i] as usize).copied().unwrap_or(false)).collect();
+        let water = self.water_cells(content);
         let mut out: Vec<Option<Level>> = (0..self.level.len()).map(|i| (!water[i] && self.level[i] < SEA).then_some(SEA)).collect();
-        let (w, h) = (self.width as i32, self.height as i32);
         let mut seen = vec![false; water.len()];
         let mut body = vec![];
         for start in 0..water.len() {
             if !water[start] || seen[start] {
                 continue;
             }
-            // the body: its cells, its lowest edge and its highest level
-            body.clear();
-            body.push(start);
-            seen[start] = true;
-            let (mut edge, mut high): (Option<Level>, Level) = (None, Level::MIN);
-            let mut k = 0;
-            while k < body.len() {
-                let i = body[k];
-                k += 1;
-                let (x, z) = ((i % self.width) as i32, (i / self.width) as i32);
-                high = high.max(self.level[i]);
-                for (dx, dz) in [(0, -1), (0, 1), (-1, 0), (1, 0)] {
-                    let (nx, nz) = (x + dx, z + dz);
-                    if nx < 0 || nz < 0 || nx >= w || nz >= h {
-                        continue;
-                    }
-                    let n = (nz * w + nx) as usize;
-                    if !water[n] {
-                        edge = Some(edge.map_or(self.level[i], |e| e.min(self.level[i])));
-                    } else if !seen[n] {
-                        seen[n] = true;
-                        body.push(n);
-                    }
-                }
-            }
-            // (under the sea's surface: at it)
-            let surface = edge.unwrap_or(high).max(SEA);
+            let surface = self.body_surface(&water, start, &mut seen, &mut body);
             for &i in &body {
                 out[i] = Some(surface);
             }
         }
         out
+    }
+
+    /// One cell's water surface, as `water_surfaces` has it (its body alone worked out): what a
+    /// swimmer there floats on (0 off the map, or on dry ground: none). Levels under the
+    /// surface (a diver's depth, a swimming creature's) count from it.
+    pub fn surface_at(&self, content: &Content, x: i32, z: i32) -> Option<Level> {
+        let i = self.index(x, z)?;
+        let water = self.water_cells(content);
+        if !water[i] {
+            return (self.level[i] < SEA).then_some(SEA);
+        }
+        Some(self.body_surface(&water, i, &mut vec![false; water.len()], &mut vec![]))
+    }
+
+    /// Which cells are water (their terrain's `walk` is "water"; never the Abyss).
+    fn water_cells(&self, content: &Content) -> Vec<bool> {
+        let kinds: Vec<bool> = self.terrains.iter().map(|id| content.terrains.get(id).is_some_and(|t| t.walk == "water")).collect();
+        (0..self.level.len()).map(|i| self.level[i] != ABYSS && kinds.get(self.terrain[i] as usize).copied().unwrap_or(false)).collect()
+    }
+
+    /// The body of water cell `start` (its cells into `body`, marked `seen`) and its surface:
+    /// its lowest edge cell's level, else its highest level, never under the sea's.
+    fn body_surface(&self, water: &[bool], start: usize, seen: &mut [bool], body: &mut Vec<usize>) -> Level {
+        let (w, h) = (self.width as i32, self.height as i32);
+        body.clear();
+        body.push(start);
+        seen[start] = true;
+        let (mut edge, mut high): (Option<Level>, Level) = (None, Level::MIN);
+        let mut k = 0;
+        while k < body.len() {
+            let i = body[k];
+            k += 1;
+            let (x, z) = ((i % self.width) as i32, (i / self.width) as i32);
+            high = high.max(self.level[i]);
+            for (dx, dz) in [(0, -1), (0, 1), (-1, 0), (1, 0)] {
+                let (nx, nz) = (x + dx, z + dz);
+                if nx < 0 || nz < 0 || nx >= w || nz >= h {
+                    continue;
+                }
+                let n = (nz * w + nx) as usize;
+                if !water[n] {
+                    edge = Some(edge.map_or(self.level[i], |e| e.min(self.level[i])));
+                } else if !seen[n] {
+                    seen[n] = true;
+                    body.push(n);
+                }
+            }
+        }
+        // (under the sea's surface: at it)
+        edge.unwrap_or(high).max(SEA)
     }
 }
 
@@ -149,6 +171,29 @@ mod tests {
         all.level.iter_mut().for_each(|l| *l = 2);
         all.level[4] = -2;
         assert!(all.water_surfaces(&c).iter().all(|&l| l == Some(2)));
+    }
+
+    /// One cell's surface is the whole map's for it: every cell of a map with a raised lake, a
+    /// pond, the sea and dry land.
+    #[test]
+    fn one_cell_s_surface_is_the_whole_map_s() {
+        let c = content();
+        let mut map = WorldMap::new("m", "M", 9, 6, "grass");
+        map.level.iter_mut().for_each(|l| *l = 3);
+        paint(&mut map, &[(1, 1), (2, 1), (3, 1), (1, 2), (2, 2), (3, 2), (1, 3), (2, 3), (3, 3), (6, 4)]);
+        map.set_level(2, 2, 1);
+        map.set_level(6, 4, -2);
+        map.level[8] = -4;
+        map.level[17] = ABYSS;
+        let s = map.water_surfaces(&c);
+        for z in 0..6 {
+            for x in 0..9 {
+                assert_eq!(map.surface_at(&c, x, z), at(&map, &s, x, z), "({x}, {z})");
+            }
+        }
+        assert_eq!(map.surface_at(&c, 2, 2), Some(3), "the raised lake's, over its dug middle");
+        assert_eq!(map.surface_at(&c, 6, 4), Some(0), "a pond under the sea's surface");
+        assert_eq!(map.surface_at(&c, 9, 0), None, "off the map");
     }
 
     #[test]

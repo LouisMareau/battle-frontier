@@ -16,15 +16,17 @@
 // shore's broken foam line going out and back slowly (never jittering), the water's edge drawn
 // back down the beach and coming up it, wetting the sand well up it (water-shore-swash-*.png); the
 // sea's waves and the inland ripples bigger where a gust goes by, near the world's middle and 180
-// cells off, barely changing with no gusts, the waves no faster for it (water-gusts-*.png); water at its surface: its sand bevelled down to deeper water, its edge seen once (no light band across its face), and on the map's edge bevelled down as the land beside it, with no step at their seam (water-shore-bevel.png, water-shore-face.png, water-shore-seam.png). With --webgl, the page without WebGPU (WebGL 2; the menu waited for
+// cells off, barely changing with no gusts, the waves no faster for it (water-gusts-*.png); water at its surface: its sand bevelled down to deeper water, its edge seen once (no light band across its face), and on the map's edge bevelled down as the land beside it, with no step at their seam (water-shore-bevel.png, water-shore-face.png, water-shore-seam.png); the sea's crests no further apart 5 to 8 cells from the shore than out at sea (water-sea-crests.png); the sea mirroring the sky with no line where water at its surface meets deeper water seen slanting (water-floor-sea-slant.png), the sun's streak on it in steps and wider in the wind (water-sun-streak-*.png, the old glint's water-sun-glint.png), no sky on its foam (water-mirror-foam*.png); foam on the open sea where its waves squeeze the water, staying a moment after a crest has gone by (water-open-foam*.png); the sea's surface moved by its waves, no sky showing through it on the stair of shallows seen low, rising and falling against a cliff (water-waves-sky*.png, water-waves-cliff*.png). With --webgl, the page without WebGPU (WebGL 2; the menu waited for
 // longer). Screenshots to screenshots/water-*.png (the pick's water-pick-*.png,
-// water-webgl-pick-*.png). Exits 1 when something fails.
+// water-webgl-pick-*.png). Exits 1 when something fails. ANGLE=vulkan in the environment runs
+// WebGL 2 on ANGLE's Vulkan (on a machine where its D3D11 hangs the page before the menu).
 //     node tools/watercheck.mjs [--webgl]
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Browser } from './cdp.mjs';
 import { serve } from './serve.mjs';
+import { floorMap } from './watermaps.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const shots = join(root, 'screenshots');
@@ -86,29 +88,7 @@ for (let z = 0; z < pickMap.height; z++) {
   pickMap.terrain.push(cells.map((c) => c[0]).join(''));
   pickMap.levels.push(cells.map((c) => c[1]).join(''));
 }
-// for the water over its floor: columns going down from a sandy beach (x 0-3, level 0) through
-// water right at its surface (x 4-7, level 0), two columns each at -1 ... -7 (x 8-21), then -8;
-// the sea (oceanic) in rows 0-11, then a sea of -8 with an Abyss in it (x 14-23, z 13-18), grass
-// (z 20-23), a lake (inland) at the same levels in rows 24-37 (x 4-27), grass round it
-const NEGATIVE = '!#$%&()*+,-/:;<=>?@[';
-const floorLevel = (x) => (x < 8 ? 0 : x < 22 ? -(Math.floor((x - 8) / 2) + 1) : -8);
-const floorMap = { id: 'floor_test', name: 'Floor test', width: 32, height: 40, legend: { g: 'grass', s: 'sand', o: 'ocean', w: 'water' }, terrain: [], levels: [] };
-for (let z = 0; z < floorMap.height; z++) {
-  let t = '';
-  let l = '';
-  for (let x = 0; x < floorMap.width; x++) {
-    let [c, lv] = ['g', '0'];
-    const sunk = (v) => (v < 0 ? NEGATIVE[-v - 1] : '0');
-    if (x < 4 && (z < 20 || z >= 22)) c = 's';
-    else if (z < 12) [c, lv] = ['o', sunk(floorLevel(x))];
-    else if (z < 20) [c, lv] = ['o', x >= 14 && x <= 23 && z >= 13 && z <= 18 ? '~' : sunk(-8)];
-    else if (z >= 24 && z <= 37 && x <= 27) [c, lv] = ['w', sunk(floorLevel(x))];
-    t += c;
-    l += lv;
-  }
-  floorMap.terrain.push(t);
-  floorMap.levels.push(l);
-}
+// for the water over its floor: `floorMap` (watermaps.mjs, which perf.mjs times too)
 // for the inland ripples by a turning shore: the same round lake (water at -2, a sand ring, an
 // island of sand in its middle) twice, near the world's middle (z 12) and 180 cells further
 // (z 192), grass round them
@@ -136,6 +116,16 @@ for (let z = 0; z < gustMap.height; z++) {
   gustMap.terrain.push(c.repeat(gustMap.width));
   gustMap.levels.push(l.repeat(gustMap.width));
 }
+// for the sea's surface moved by its waves against a cliff: the sea 6 down (x 0-39), a cliff
+// of grass 3 up east of it
+const waveMap = { id: 'wave_test', name: 'Wave test', width: 60, height: 40, legend: { g: 'grass', o: 'ocean' }, terrain: [], levels: [] };
+for (let z = 0; z < waveMap.height; z++) {
+  waveMap.terrain.push('o'.repeat(40) + 'g'.repeat(20));
+  waveMap.levels.push('('.repeat(40) + '3'.repeat(20));
+}
+// the views of the waves' part (5j): the stair of shallows slanting low, the cliff from the sea
+const STAIR_VIEW = 'view:12,6,14,90,15';
+const CLIFF_VIEW = 'view:38,20,4,270,15';
 // a level's height, as the world says
 let levelHeight = 1;
 const rewrite = (path, body) => {
@@ -148,6 +138,7 @@ const rewrite = (path, body) => {
   bundle.files['maps/floor_test.json'] = floorMap;
   bundle.files['maps/ripple_test.json'] = rippleMap;
   bundle.files['maps/gust_test.json'] = gustMap;
+  bundle.files['maps/wave_test.json'] = waveMap;
   bundle.files['props/leaf_sheet.json'] = leafSheet;
   const world = bundle.files['settings/world.json'];
   // a level of ground: half a floor (a character and room above it)
@@ -158,7 +149,7 @@ const rewrite = (path, body) => {
 };
 
 const server = await serve(0, { rewrite });
-const browser = await Browser.launch({ width: 1400, height: 900, port: 9503, profiles: join(root, 'build', 'chrome'), args: ['--ignore-gpu-blocklist', '--use-angle=d3d11', '--enable-unsafe-webgpu'] });
+const browser = await Browser.launch({ width: 1400, height: 900, port: 9503, profiles: join(root, 'build', 'chrome'), args: ['--ignore-gpu-blocklist', `--use-angle=${process.env.ANGLE ?? 'd3d11'}`, '--enable-unsafe-webgpu'] });
 const url = `http://127.0.0.1:${server.address().port}/index.html`;
 const data = (key) => browser.evaluate(`document.body.dataset[${JSON.stringify(key)}] ?? ''`);
 const cmd = async (c) => {
@@ -584,6 +575,28 @@ try {
       check('  the Abyss stays dark', light(abyss) < light(five) * 0.75 && light(abyss) < light(open8), `(${abyss}), light ${light(abyss).toFixed(1)}; the sea 8 down beside it ${light(open8).toFixed(1)}, 5 down ${light(five).toFixed(1)}`);
     }
   }
+  // (and seen slanting, pitch 40, where the water mirrors more of the sky: both sides mirror
+  // it alike, `mirrored` in `layered`, so it adds no line: the step from water at its surface
+  // to the deeper cell (that one darker, the slanting view crossing more water to its floor)
+  // no more than MIRROR_STEP a channel over the same step with the sky not mirrored, `waves:1`
+  // (the sky's wash over both makes it smaller, if anything)
+  {
+    const MIRROR_STEP = 6;
+    await cmd('view:14,6,24,0,40');
+    await sleep(2500);
+    const steps = [];
+    for (const waves of [2, 1]) {
+      await cmd(`waves:${waves}`);
+      await sleep(1000);
+      const imgs = await moments(waves === 2 ? 'sea-slant' : 'sea-slant-alone');
+      const [shallow, deeper] = [box(imgs, await screen(7.8, 6.5, 0), 3), box(imgs, await screen(8.5, 6.5, 0), 3)];
+      steps.push({ shallow, deeper, step: shallow.map((v, k) => v - deeper[k]) });
+    }
+    await cmd('waves:4');
+    const [mirror, alone] = steps;
+    const over = Math.max(...mirror.step.map((v, k) => Math.abs(v) - Math.abs(alone.step[k])));
+    check('  seen slanting, the sky it mirrors adds no line there', over <= MIRROR_STEP, `${mirror.shallow} at its surface, ${mirror.deeper} a level down mirroring the sky (${mirror.step}), ${alone.shallow} and ${alone.deeper} not (${alone.step}): ${over} more at most, at most ${MIRROR_STEP}`);
+  }
 
   // 5c. the inland ripples by a turning shore keep their spacing anywhere in the world: the
   // same lake (seen from straight above, the wind strong, no gusts) near the world's middle
@@ -704,6 +717,59 @@ try {
   const reachUp = Math.max(...lines.map((l) => l[2][1])) - lowest;
   check('the water\'s edge draws back down the beach and comes up it', lines.length >= 12 && travel >= 0.5, `the waterline moved ${travel.toFixed(2)} cells over ${lines.length} frames`);
   check('  wetting the sand well up the beach', reachUp >= 0.6, `water and wet sand ${reachUp.toFixed(2)} cells up from the lowest waterline`);
+
+  // 5d2. the sets' damp sand (the same beach and lines, over 24 s: more than a set's 15): every
+  // third swash goes further, and the sand it wet stays darker than dry a while after. Row by
+  // row: how far the water's edge comes up each swash (its peaks: the usual reach their
+  // middle, the sets' their highest, at least a tenth of a cell further), and the sand between
+  // the two darker than the dry sand further up (x 33.3 to 33.6, past every swash) by 3% and
+  // more where the water isn't on it (the strip over the water's edge, at least half of it
+  // bare: a usual swash peaking a little over the middle one never cuts the damp spell in
+  // two), for at least 5 s on most rows (the lines' own dry sand, at their end, lies off the
+  // view: `line` sees no wet sand past the water's edge)
+  {
+    const lumOf = (img, [[sx0, sy0], [sx1, sy1]], x) => {
+      const t = (x - 30.0) / 4.8;
+      const [px, py] = [Math.round(sx0 + (sx1 - sx0) * t), Math.round(sy0 + (sy1 - sy0) * t)];
+      let s = 0;
+      for (let dy = -2; dy <= 2; dy++) {
+        const i = ((py + dy) * img.width + px) * 4;
+        s += (img.rgba[i] * 0.3 + img.rgba[i + 1] * 0.59 + img.rgba[i + 2] * 0.11) / 5;
+      }
+      return s;
+    };
+    const XS = Array.from({ length: 81 }, (_, k) => 32.0 + k * 0.02);
+    const frames = [];
+    const start2 = Date.now();
+    let shot2 = 0;
+    while (Date.now() - start2 < 24000) {
+      const img = await browser.pixels(Date.now() - start2 > shot2 * 4000 && shot2 < 6 ? join(shots, `water-${webgl ? 'webgl-' : ''}shore-damp-${shot2++}.png`) : undefined);
+      frames.push({ t: (Date.now() - start2) / 1000, rows: rows.map((row) => ({ edge: line(img, row)[0], sand: XS.map((x) => lumOf(img, row, x)), dry: [33.3, 33.4, 33.5, 33.6].reduce((s, x) => s + lumOf(img, row, x) / 4, 0) })) });
+      await sleep(250);
+    }
+    const per = rows.map((_, r) => {
+      const edges = frames.map((f) => f.rows[r].edge);
+      const low = Math.min(...edges);
+      const peaks = edges.filter((e, k) => k > 0 && k + 1 < edges.length && e >= edges[k - 1] && e >= edges[k + 1] && e > low + 0.5);
+      const usual = [...peaks].sort((a, b) => a - b)[Math.floor(peaks.length / 2)] ?? low;
+      const set = Math.max(...edges);
+      const strip = XS.map((x, k) => [x, k]).filter(([x]) => x > usual + 0.03 && x < set - 0.03).map(([, k]) => k);
+      let [longest, from] = [0, null];
+      for (const f of frames) {
+        const fr = f.rows[r];
+        const bare = strip.filter((k) => XS[k] > fr.edge + 0.05);
+        const dark = bare.length ? bare.reduce((s, k) => s + fr.sand[k], 0) / bare.length / fr.dry : 1;
+        if (dark <= 0.97 && strip.length && bare.length * 2 >= strip.length) {
+          from ??= f.t;
+          longest = Math.max(longest, f.t - from);
+        } else from = null;
+      }
+      return { usual, set, longest };
+    });
+    const further = per.filter((p) => p.set - p.usual >= 0.1).length;
+    const damp = [...per.map((p) => p.longest)].sort((a, b) => a - b)[Math.floor(per.length / 2)];
+    check('  a set\'s swash goes further and leaves the sand damp past the usual reach for 5 s and more', frames.length >= 40 && further >= 3 && damp >= 5, `damp ${damp.toFixed(1)} s on the middle row (${per.map((p) => `${p.longest.toFixed(1)} s, reach ${p.usual.toFixed(2)} to ${p.set.toFixed(2)}`).join('; ')}; ${frames.length} frames over 24 s)`);
+  }
 
   // 5e. the water under the gusts (the wind east, strong; seen from straight above): with gusts
   // its waves and ripples bigger where a front goes by, so a column's contrast (32-px blocks'
@@ -854,16 +920,22 @@ try {
   for (const pitch of [25, 40]) {
     await cmd(`view:8,6,7,90,${pitch}`);
     await sleep(2500);
-    const img = await browser.pixels(pitch === 25 ? join(shots, `water-${webgl ? 'webgl-' : ''}shore-face.png`) : undefined);
-    // (down the face's middle, a tenth in from the bevel's foot and from the -1 floor)
+    // (down the face's middle, a tenth in from the bevel's foot and from the -1 floor; each
+    // row its darkest over 6 moments across a wave's cycle, 2.6 s: the sea's crests painted on
+    // the surface go by, a band painted across the face stays)
     const [sx, top] = await screen(8, 6, -0.22);
     const [, foot] = await screen(8, 6, -levelHeight);
     const span = foot - top;
     const down = [];
-    for (let y = Math.round(top + span * 0.1); y <= foot - span * 0.1; y++) {
-      let s = 0;
-      for (let dx = -40; dx <= 40; dx += 4) s += lumAt(img, sx + dx, y) / 21;
-      down.push(s);
+    for (let k = 0; k < 6; k++) {
+      const img = await browser.pixels(pitch === 25 && k === 0 ? join(shots, `water-${webgl ? 'webgl-' : ''}shore-face.png`) : undefined);
+      let row = 0;
+      for (let y = Math.round(top + span * 0.1); y <= foot - span * 0.1; y++, row++) {
+        let s = 0;
+        for (let dx = -40; dx <= 40; dx += 4) s += lumAt(img, sx + dx, y) / 21;
+        down[row] = Math.min(down[row] ?? Infinity, s);
+      }
+      await sleep(450);
     }
     // (a band: lighter than the face both over it and under it; the water's own soft shading,
     // lighter or darker all the way down, isn't one)
@@ -898,6 +970,301 @@ try {
   const [, foot] = await screen(4, 0, -0.22);
   const seamStep = Math.max(...waterTops.map((w) => Math.max(...sandTops.map((s) => Math.abs(w - s)))));
   check('the map\'s edge: the water at its surface bevelled down as the land beside it, no step at the seam', seamStep <= SEAM_STEP, `faces start at y ${waterTops.join(', ')} under the water, ${sandTops.join(', ')} under the sand (${seamStep} px apart, at most ${SEAM_STEP}; the bevel's foot at ${Math.round(foot)})`);
+
+  // 5g. the sea's crests keep their spacing as it shoals (the wind onto gust_test's straight
+  // beach at z 40, no gusts; seen from straight above): down columns of the picture across the
+  // sea, its light's crests (each a run over its column's mean plus a third of its spread, under
+  // it less a third between) counted 5 to 8 cells from the shore and 8 to 11, over 6 moments.
+  // Its phase the integral of the wavenumber over the distance out, the crests 5 to 8 cells out
+  // are no further apart than out at sea (the wavenumber only grows to the shore); its phase
+  // the distance times the wavenumber there, they stretched into one wide swath there
+  // (the phase's slope fell to nothing some 6 cells out)
+  await open({ direction: 180, strength: 0.7, gusts: 0 }, { cloud_shadow: 0 }, 'gust_test');
+  await browser.move(1390, 890);
+  await cmd('view:55,32,60,0,89');
+  await sleep(2500);
+  {
+    const SHORE = 40;
+    const [Z0, Z1, STEP] = [SHORE - 14, SHORE - 3.5, 1 / 8];
+    const ys = [];
+    for (let z = Z0; z <= Math.ceil(Z1); z++) ys.push((await screen(55, z))[1]);
+    const yAt = (z) => {
+      const k = Math.min(Math.floor(z - Z0), ys.length - 2);
+      return ys[k] + (ys[k + 1] - ys[k]) * (z - Z0 - k);
+    };
+    const xs = [];
+    for (let x = 30; x <= 80; x += 0.5) xs.push((await screen(x, 32))[0]);
+    const bands = { near: [SHORE - 8, SHORE - 5], out: [SHORE - 11, SHORE - 8] };
+    const counts = { near: 0, out: 0 };
+    let columns = 0;
+    for (let k = 0; k < 6; k++) {
+      const img = await browser.pixels(k === 0 ? join(shots, `water-${webgl ? 'webgl-' : ''}sea-crests.png`) : undefined);
+      for (const sx of xs) {
+        const zs = [];
+        const raw = [];
+        for (let z = Z0; z <= Z1; z += STEP) {
+          zs.push(z);
+          raw.push(lumAt(img, sx, yAt(z)));
+        }
+        const v = raw.map((_, i) => (raw[Math.max(i - 1, 0)] + raw[i] + raw[Math.min(i + 1, raw.length - 1)]) / 3);
+        const m = v.reduce((s, q) => s + q, 0) / v.length;
+        const sd = Math.sqrt(v.reduce((s, q) => s + (q - m) ** 2, 0) / v.length);
+        // each run of light: where its brightest is
+        let high = false;
+        let top = [-Infinity, 0];
+        for (let i = 0; i < v.length; i++) {
+          if (!high && v[i] > m + sd / 3) [high, top] = [true, [v[i], zs[i]]];
+          else if (high && v[i] < m - sd / 3) {
+            high = false;
+            for (const b in bands) if (top[1] >= bands[b][0] && top[1] < bands[b][1]) counts[b]++;
+          }
+          if (high && v[i] > top[0]) top = [v[i], zs[i]];
+        }
+        columns++;
+      }
+      await sleep(800);
+    }
+    const spacing = (b) => (counts[b] ? (3 * columns) / counts[b] : Infinity);
+    const [near, out] = [spacing('near'), spacing('out')];
+    check('the sea\'s crests keep their spacing 5 to 8 cells from the shore, no wider than out at sea', ys.length > 4 && Number.isFinite(out) && near <= out * 1.25, `crests ${near.toFixed(2)} cells apart 5 to 8 cells out, ${out.toFixed(2)} 8 to 11 cells out (${(near / out).toFixed(2)}x, at most 1.25x; ${columns} columns over 6 moments)`);
+  }
+
+  // 5h. the sky and the sun the sea mirrors (gust_test's open sea, 8 down: no floor showing;
+  // no gusts). At dusk, looking toward the sun low over the sea (its mirror in the middle of
+  // the view), its streak: the warm pixels (red over blue by 40) brighter than most of the
+  // water by 25, over the lower part of the view, 4 moments. Its light in steps: of those
+  // pixels, the three fullest of their brightness's bins (4 wide) hold at least STEPS of them
+  // (`waves:1`, the old smooth glint: some a quarter); wider in a full wind than in the calm,
+  // by WIDER. Then at noon, the beach seen slanting: its foam (near white) the same colour
+  // with the sky mirrored and without (`waves:1`) within FOAM_SAME a channel, the water
+  // round it not (both flat: `waves:3`, the surface where it is)
+  const STEPS = 0.4;
+  const WIDER = 1.2;
+  const FOAM_SAME = 8;
+  const lumOf = (img, i) => img.rgba[i] * 0.3 + img.rgba[i + 1] * 0.59 + img.rgba[i + 2] * 0.11;
+  const streak = async (name) => {
+    const hist = new Array(64).fill(0);
+    let warm = 0;
+    let all = 0;
+    for (let k = 0; k < 4; k++) {
+      const img = await browser.pixels(k === 0 ? join(shots, `water-${webgl ? 'webgl-' : ''}${name}.png`) : undefined);
+      const lums = [];
+      for (let y = 400; y < view.y1; y += 2) for (let x = view.x0; x < view.x1; x += 2) lums.push(lumOf(img, (y * img.width + x) * 4));
+      const median = [...lums].sort((a, b) => a - b)[lums.length >> 1];
+      let j = 0;
+      for (let y = 400; y < view.y1; y += 2) {
+        for (let x = view.x0; x < view.x1; x += 2) {
+          const i = (y * img.width + x) * 4;
+          if (lums[j] > median + 25 && img.rgba[i] - img.rgba[i + 2] > 40) {
+            warm++;
+            hist[Math.min(Math.floor(lums[j] / 4), 63)]++;
+          }
+          all++;
+          j++;
+        }
+      }
+      await sleep(300);
+    }
+    const top = [...hist].sort((a, b) => b - a).slice(0, 3).reduce((s, v) => s + v, 0);
+    return { share: warm / all, steps: warm ? top / warm : 0 };
+  };
+  const sunward = 'view:55,15,30,241,15';
+  const streaks = {};
+  for (const [name, strength] of [['calm', 0.1], ['windy', 1]]) {
+    await open({ direction: 180, strength, gusts: 0 }, { cloud_shadow: 0 }, 'gust_test');
+    await browser.move(1390, 890);
+    await cmd('period:18:30');
+    await cmd(sunward);
+    await sleep(2500);
+    streaks[name] = await streak(`sun-streak-${name}`);
+    if (name === 'calm') {
+      await cmd('waves:1');
+      await sleep(1000);
+      streaks.glint = await streak('sun-glint');
+      await cmd('waves:4');
+    }
+  }
+  const pct = (v) => `${(v * 100).toFixed(1)}%`;
+  check('the sun\'s streak on the sea is in steps', streaks.calm.steps >= STEPS && streaks.windy.steps >= STEPS && streaks.calm.share > 0.01, `the three fullest bins hold ${pct(streaks.calm.steps)} of it in the calm, ${pct(streaks.windy.steps)} in a full wind (at least ${pct(STEPS)}; the old glint's ${pct(streaks.glint.steps)})`);
+  check('  wider in the wind', streaks.windy.share >= streaks.calm.share * WIDER, `${pct(streaks.windy.share)} of the water in a full wind, ${pct(streaks.calm.share)} in the calm (at least ${WIDER}x)`);
+  {
+    await cmd('period:12:00');
+    await cmd('view:55,37,18,0,30');
+    await sleep(2500);
+    const colours = async (name) => {
+      const foamy = [0, 0, 0, 0];
+      const water = [0, 0, 0, 0];
+      for (let k = 0; k < 4; k++) {
+        const img = await browser.pixels(k === 0 ? join(shots, `water-${webgl ? 'webgl-' : ''}${name}.png`) : undefined);
+        for (let y = view.y0; y < view.y1; y += 2) {
+          for (let x = view.x0; x < view.x1; x += 2) {
+            const i = (y * img.width + x) * 4;
+            const [R, G, B] = [img.rgba[i], img.rgba[i + 1], img.rgba[i + 2]];
+            // (the sea's blue: its blue well over its red; the sand's isn't)
+            const into = Math.min(R, G, B) > 185 ? foamy : B > R + 40 ? water : null;
+            if (into) [into[0], into[1], into[2], into[3]] = [into[0] + R, into[1] + G, into[2] + B, into[3] + 1];
+          }
+        }
+        await sleep(300);
+      }
+      return [foamy, water].map(([r, g, b, n]) => [r, g, b].map((v) => Math.round(v / Math.max(n, 1))).concat(n));
+    };
+    // (flat, `waves:3`: the sky mirrored or not, the surface where it is)
+    await cmd('waves:3');
+    await sleep(1000);
+    const [foamMirror, waterMirror] = await colours('mirror-foam');
+    await cmd('waves:1');
+    await sleep(1000);
+    const [foamAlone, waterAlone] = await colours('mirror-foam-alone');
+    await cmd('waves:4');
+    const apart = (a, b) => Math.max(...[0, 1, 2].map((k) => Math.abs(a[k] - b[k])));
+    check('  no sky mirrored on the foam', foamMirror[3] > 200 && foamAlone[3] > 200 && apart(foamMirror, foamAlone) <= FOAM_SAME, `foam (${foamMirror.slice(0, 3)}) mirroring, (${foamAlone.slice(0, 3)}) not (${apart(foamMirror, foamAlone)} apart, at most ${FOAM_SAME}); the water round it (${waterMirror.slice(0, 3)}) and (${waterAlone.slice(0, 3)})`);
+    check('  the water round it mirrors it', apart(waterMirror, waterAlone) >= 4, `${apart(waterMirror, waterAlone)} apart`);
+  }
+
+  // 5i. the open sea's foam where the waves squeeze the water, and its trail (gust_test's sea, a
+  // full wind to the land, no gusts, at noon, seen from the land looking out to sea with the sun
+  // behind (no glint of it near white), 10 cells out and further: past the shore's own foam): there's foam out there, OPEN_FOAM of it at least over 4 moments (none
+  // with `waves:1`, as before); and a crest's foam stays: of the foam in one picture, at least
+  // TRAIL still foam in one half a second later (a quarter's wait: taking the picture takes the
+  // rest; the crests have gone on some 0.4 cells; the first pair water-open-foam.png and
+  // water-open-foam-later.png)
+  const OPEN_FOAM = 0.005;
+  const TRAIL = 0.2;
+  {
+    await open({ direction: 180, strength: 1, gusts: 0 }, { cloud_shadow: 0 }, 'gust_test');
+    await browser.move(1390, 890);
+    await cmd('period:12:00');
+    await cmd('view:55,20,40,333,60');
+    await sleep(2500);
+    const whites = (img) => {
+      const out = new Uint8Array(img.width * img.height);
+      for (let y = view.y0; y < view.y1; y++) {
+        for (let x = view.x0; x < view.x1; x++) {
+          const i = y * img.width + x;
+          out[i] = Math.min(img.rgba[i * 4], img.rgba[i * 4 + 1], img.rgba[i * 4 + 2]) > 185 ? 1 : 0;
+        }
+      }
+      return out;
+    };
+    const area = (view.x1 - view.x0) * (view.y1 - view.y0);
+    let share = 0;
+    let kept = 0;
+    let had = 0;
+    let gap = 0;
+    for (let k = 0; k < 4; k++) {
+      const a = whites(await browser.pixels(k === 0 ? join(shots, `water-${webgl ? 'webgl-' : ''}open-foam.png`) : undefined));
+      const t0 = Date.now();
+      await sleep(250);
+      const b = whites(await browser.pixels(k === 0 ? join(shots, `water-${webgl ? 'webgl-' : ''}open-foam-later.png`) : undefined));
+      gap += (Date.now() - t0) / 4000;
+      for (let i = 0; i < a.length; i++) {
+        share += a[i];
+        had += a[i];
+        kept += a[i] & b[i];
+      }
+      await sleep(400);
+    }
+    share /= 4 * area;
+    await cmd('waves:1');
+    await sleep(1000);
+    let before = 0;
+    for (let k = 0; k < 2; k++) {
+      const w = whites(await browser.pixels(k === 0 ? join(shots, `water-${webgl ? 'webgl-' : ''}open-foam-alone.png`) : undefined));
+      for (const v of w) before += v;
+      await sleep(400);
+    }
+    before /= 2 * area;
+    await cmd('waves:4');
+    check('foam on the open sea where its waves squeeze the water', share >= OPEN_FOAM && before < OPEN_FOAM / 5, `${pct(share)} of it (at least ${pct(OPEN_FOAM)}); ${pct(before)} with the waves alone`);
+    check('  a crest\'s foam stays a moment after it has gone by', had > 0 && kept / had >= TRAIL, `${pct(had ? kept / had : 0)} of the foam still there ${gap.toFixed(2)} s later (at least ${pct(TRAIL)})`);
+  }
+
+  // 5j. the sea's surface moved by its waves (`waves:4`; `waves:3` the same flat). The stair of
+  // shallows (floor_test's sea, x 4-21) seen slanting low, the horizon in the view: the pixels
+  // under the horizon the sky's colour (within SKY_NEAR a channel of what the rows over it
+  // range over), over 4 moments, no more than SKY_FEW more than flat (a slit through the
+  // water, a crack at a seam). Then the sea against a cliff (wave_test: the sea 6 down, a cliff
+  // 3 up east of it) seen low from the sea: the water's top over the cliff's foot, down each
+  // column, moves up and down by RISES px at least over 8 moments, about still flat
+  const SKY_NEAR = 6;
+  const SKY_FEW = 5;
+  const RISES = 1.5;
+  {
+    await open({ direction: 90, strength: 0.7, gusts: 0 }, { cloud_shadow: 0 }, 'floor_test');
+    await browser.move(1390, 890);
+    await cmd('period:12:00');
+    await cmd(STAIR_VIEW);
+    await sleep(2500);
+    const skyCount = async (name) => {
+      let n = 0;
+      let horizon = 0;
+      for (let k = 0; k < 4; k++) {
+        const img = await browser.pixels(k === 0 ? join(shots, `water-${webgl ? 'webgl-' : ''}${name}.png`) : undefined);
+        const px = (x, y) => [0, 1, 2].map((c) => img.rgba[(y * img.width + x) * 4 + c]);
+        // the sky: the first rows of the view, as far down as they stay within 24 of the first
+        const top = px((view.x0 + view.x1) >> 1, view.y0);
+        let y = view.y0;
+        const lo = [255, 255, 255];
+        const hi = [0, 0, 0];
+        for (; y < view.y1; y++) {
+          const row = [];
+          for (let x = view.x0; x < view.x1; x += 4) row.push(px(x, y));
+          if (row.some((p) => Math.max(...p.map((v, c) => Math.abs(v - top[c]))) > 24)) break;
+          for (const p of row) for (let c = 0; c < 3; c++) [lo[c], hi[c]] = [Math.min(lo[c], p[c]), Math.max(hi[c], p[c])];
+        }
+        horizon = y;
+        for (y = horizon + 8; y < view.y1; y++) {
+          for (let x = view.x0; x < view.x1; x++) {
+            const p = px(x, y);
+            if (p.every((v, c) => v >= lo[c] - SKY_NEAR && v <= hi[c] + SKY_NEAR)) n++;
+          }
+        }
+        await sleep(300);
+      }
+      return { n, horizon };
+    };
+    const moving = await skyCount('waves-sky');
+    await cmd('waves:3');
+    await sleep(1000);
+    const flat = await skyCount('waves-sky-flat');
+    await cmd('waves:4');
+    check('the sea\'s surface moved by its waves: no sky under the horizon through it', moving.n <= flat.n + SKY_FEW && moving.horizon > view.y0 + 10, `${moving.n} sky-coloured pixels under the horizon (row ${moving.horizon}) over 4 moments, ${flat.n} flat (at most ${SKY_FEW} more)`);
+  }
+  {
+    await open({ direction: 90, strength: 0.7, gusts: 0 }, { cloud_shadow: 0 }, 'wave_test');
+    await browser.move(1390, 890);
+    await cmd('period:12:00');
+    await cmd(CLIFF_VIEW);
+    await sleep(2500);
+    // up each column of the middle of the view, from its foot: where the cliff's rock (red over
+    // blue) starts over the water (its foam or its blue)
+    const tops = async (name) => {
+      const cols = [];
+      for (let x = view.x0 + 100; x < view.x1 - 100; x += 8) cols.push([]);
+      for (let k = 0; k < 8; k++) {
+        const img = await browser.pixels(k === 0 ? join(shots, `water-${webgl ? 'webgl-' : ''}${name}.png`) : undefined);
+        let j = 0;
+        for (let x = view.x0 + 100; x < view.x1 - 100; x += 8) {
+          let y = view.y1 - 1;
+          for (; y > view.y0; y--) {
+            const i = (y * img.width + x) * 4;
+            if (img.rgba[i] > img.rgba[i + 2] + 15) break;
+          }
+          cols[j++].push(y);
+        }
+        await sleep(350);
+      }
+      const ranges = cols.map((c) => Math.max(...c) - Math.min(...c));
+      return ranges.reduce((s, v) => s + v, 0) / ranges.length;
+    };
+    const moving = await tops('waves-cliff');
+    await cmd('waves:3');
+    await sleep(1000);
+    const flat = await tops('waves-cliff-flat');
+    await cmd('waves:4');
+    check('  the sea against a cliff rises and falls', moving >= RISES && moving > flat + 1, `its top moves ${moving.toFixed(1)} px up and down a column over 8 moments (at least ${RISES}), ${flat.toFixed(1)} flat`);
+  }
 
   // 6. the Post-processing window's Wind: its way, strength and gusts; calm at the strength's
   // left end; back to the defaults

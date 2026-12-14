@@ -985,6 +985,18 @@ pub(super) fn stream(r: &mut SceneRenderer, rs: &eframe::egui_wgpu::RenderState,
 }
 
 impl MapEditor {
+    /// The water's surface over a cell (the sea's, 0, where there's none): as the ground's
+    /// squares were last built with it while that's this map's (no flood a frame for each
+    /// swimmer), else worked out for its body.
+    pub(super) fn water_surface(&self, x: i32, z: i32) -> content::Level {
+        let known = (self.gpu.seen_surface.len() == self.map.level.len()).then(|| self.map.index(x, z)).flatten();
+        match known {
+            Some(i) => self.gpu.seen_surface[i],
+            None => self.map.surface_at(&self.content, x, z),
+        }
+        .unwrap_or(world::water::SEA)
+    }
+
     /// Every frame: the open map's ground and squares (what changed, what came within
     /// reach), then the maps around it, then what moves.
     pub(super) fn sync(&mut self, rs: &eframe::egui_wgpu::RenderState, now: f64) {
@@ -995,6 +1007,7 @@ impl MapEditor {
         if self.need_ground || self.need_cells || self.need_props || self.need_trees || self.need_buildings {
             self.blocked = None;
             self.swimmable = None;
+            self.sea_field = None;
         }
         let mut guard = rs.renderer.write();
         let Some(r) = guard.callback_resources.get_mut::<SceneRenderer>() else { return };
