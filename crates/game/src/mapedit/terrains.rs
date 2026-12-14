@@ -583,16 +583,16 @@ impl MapEditor {
         let mut gone = None;
         let mut up = None;
         let n = l.layers.len();
-        for k in 0..n {
-            let name = SHAPE_NAMES.get(LAYER_SHAPES.iter().position(|s| *s == l.layers[k].shape).unwrap_or(0)).copied().unwrap_or("Layer");
-            let title = format!("{}. {name}{}", k + 1, if l.layers[k].glow > 0.0 { " · glowing" } else { "" });
+        for (k, layer) in l.layers.iter_mut().enumerate() {
+            let name = SHAPE_NAMES.get(LAYER_SHAPES.iter().position(|s| *s == layer.shape).unwrap_or(0)).copied().unwrap_or("Layer");
+            let title = format!("{}. {name}{}", k + 1, if layer.glow > 0.0 { " · glowing" } else { "" });
             let changed = self.review_changes("terrains", &id, &format!("look.layers[{k}]"));
             card(
                 ui,
                 egui::Id::new(("look layer", &t.id, k)),
                 &format!("uiLookLayer_{k}"),
                 &title,
-                &mut l.layers[k],
+                layer,
                 |ui, y| {
                     swatch(ui, &y.color);
                     if let Some((kind, about)) = &changed {

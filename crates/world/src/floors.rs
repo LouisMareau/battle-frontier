@@ -472,8 +472,8 @@ mod tests {
         let laid = lay(&c, "marble", &cells, &HashMap::new(), 2).unwrap();
         assert!(agree(&c, &laid));
         for (&(x, z), l) in &laid {
-            for s in 0..4 {
-                let n = (x + SIDES[s].0, z + SIDES[s].1);
+            for (s, d) in SIDES.iter().enumerate() {
+                let n = (x + d.0, z + d.1);
                 if !laid.contains_key(&n) {
                     assert_eq!(edge(&c, l, s), RIM, "{x},{z} side {s}: a rim facing out ({l:?})");
                 }
@@ -577,9 +577,9 @@ mod tests {
                         for (&(r, m), &(at, t, f)) in symmetry.moves().iter().zip(&copies) {
                             let mine = sides(turn, flip);
                             let theirs = sides(t, f);
-                            for s in 0..4 {
+                            for (s, side) in mine.iter().enumerate() {
                                 let to = (if m { (4 - s) % 4 } else { s } + r as usize) % 4;
-                                assert_eq!(mine[s], theirs[to], "{symmetry:?} round {centre:?}: {cell:?} to {at:?}, side {s}");
+                                assert_eq!(side, &theirs[to], "{symmetry:?} round {centre:?}: {cell:?} to {at:?}, side {s}");
                             }
                         }
                     }

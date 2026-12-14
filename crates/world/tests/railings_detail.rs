@@ -91,7 +91,7 @@ fn the_gallery_fixture_lays_wood_and_stone_railings_across_the_map() {
     let mut map = maps(&content).into_iter().find(|m| m.id == "railed_gallery").unwrap();
     let b = &map.buildings[0];
     let cells = bake::floor_cells(b, 1, &content);
-    let mut styles: Vec<String> = world::railings::by_style(&bake::railed_edges(b, 1, &cells.open, &cells.wells)).into_iter().map(|(s, _)| s.to_string()).collect();
+    let mut styles: Vec<String> = world::railings::by_style(&bake::railed_edges(b, 1, &cells.open, &cells.wells)).into_keys().map(|s| s.to_string()).collect();
     styles.sort();
     assert_eq!(styles, ["stone", "wood"], "railed_gallery: its upper floor's railing styles");
     assert!(bake::bake_buildings(&mut map.buildings, &content).failed.is_empty(), "railed_gallery: laid");

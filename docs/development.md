@@ -88,12 +88,16 @@ world point is on the screen (`data-point`): that's what the checks drive.
 ## Checks and deployment
 
 Every pull request and push to `main` runs `.github/workflows/checks.yml` on GitHub: the
-tests, clippy with warnings as errors, `content check`, the site built by
+tests, clippy with warnings as errors on every target, tests included
+(`cargo clippy --workspace --all-targets -- -D warnings`), `content check`, the site built by
 `tools/cloudflare-build.sh`, a check that the site holds nothing from `temporary/`, a scan
 for other games' brand names (`tools/check-names.py`; the names are kept as hashes in
 `tools/forbidden-names.sha256`, so they never appear in the repository),
 and, on pull requests, a `Signed-off-by` line on every commit (`tools/check-signoff.sh`).
 Nothing is deployed there and no secret is used, so pull requests from forks are safe.
+Rust is pinned in `rust-toolchain.toml` (rustup installs that version on the first `cargo`
+run), so clippy run locally is the one CI runs: moving to a newer Rust is a change of its
+own, with the lints it brings fixed in the same pull request.
 
 Cloudflare Pages deploys the site through its Git integration: framework "None", build
 command `bash tools/cloudflare-build.sh` (it installs Rust and Trunk when missing), output

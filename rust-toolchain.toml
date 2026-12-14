@@ -1,4 +1,6 @@
 [toolchain]
-channel = "stable"
+# pinned, so CI's clippy is the one used locally: a newer one brings new lints, and
+# warnings fail CI; move it up on purpose, with the lints it brings fixed
+channel = "1.99.0"
 targets = ["wasm32-unknown-unknown"]
 components = ["clippy", "rustfmt"]

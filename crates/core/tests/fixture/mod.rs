@@ -7,6 +7,7 @@ use rules::moves::{OTHER_EFFECTS, PLAIN_HITS, STAT_NAMES};
 use serde_json::{json, Value};
 
 /// type -> what it hits hard (2x), softly (0.5x), not at all (0x)
+#[allow(clippy::type_complexity)]
 const TYPES: &[(&str, &[&str], &[&str], &[&str])] = &[
     ("normal", &[], &["rock"], &[]),
     ("fire", &["grass", "ice", "bug"], &["water", "rock", "fire"], &[]),

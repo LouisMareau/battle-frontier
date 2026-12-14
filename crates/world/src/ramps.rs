@@ -875,7 +875,7 @@ mod tests {
         // the mountain dug with no ramp: the tunnel at 1 in from the west, its cavern and the
         // void below 0 under the mouth reached; the hollows shut in the rock listed
         let m = dug_mountain();
-        let unreached = m.unreached_floors(&vec![false; 120]);
+        let unreached = m.unreached_floors(&[false; 120]);
         assert!(!unreached.iter().any(|&(x, z, _)| z == 4 && (3..9).contains(&x)), "the tunnel: {unreached:?}");
         assert!(unreached.contains(&(4, 3, 2)), "the upper void of two in one column: {unreached:?}");
     }

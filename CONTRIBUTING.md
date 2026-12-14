@@ -68,11 +68,12 @@ you (below).
   laid out as the project's own; see `tools/blender/README.md`.
 - **Code**: in `crates/`, matching the style around it.
 
-Before opening a pull request:
+Before opening a pull request (with the Rust `rust-toolchain.toml` pins, which rustup
+installs by itself, so your clippy is CI's):
 
 ```bash
 cargo test --workspace
-cargo clippy --workspace
+cargo clippy --workspace --all-targets -- -D warnings
 cargo run -p engine-content --bin content -- check
 trunk build --release
 python3 tools/check-names.py
