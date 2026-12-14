@@ -6,12 +6,19 @@
 //! changes. Apply (Ctrl+Enter) reads the text back: a map's file becomes the map, one Undo
 //! step, as any other edit; the world becomes the world's draft, to be saved. Text that
 //! can't be read, that the content check finds a new problem in, or that changes an id is
-//! refused and the map stays as it was.
+//! refused and the map stays as it was. The objects and arrays that span several lines fold
+//! to one line each (an arrow in the gutter, Fold all, Unfold all; `fold.rs`): the panel
+//! keeps the whole text, the box shows it folded, and what's typed is read back into the
+//! whole text as long as no folded line was touched.
+
+use std::collections::BTreeSet;
 
 use content::{Chunk, Map, Space, World};
 use egui::RichText;
 
 use super::{hint, mark, warn, MapEditor};
+
+pub(super) mod fold;
 
 /// Which of the map's files the panel shows.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
@@ -29,15 +36,34 @@ pub(super) enum Pick {
 /// down), seconds.
 const REFRESH_S: f64 = 0.3;
 
+/// The gutter's width, where the fold arrows go, in points.
+const GUTTER: f32 = 14.0;
+
+/// How many gutter arrows get a mark for the checks (the first ones shown).
+const MARKED_ARROWS: usize = 12;
+
 #[derive(Default)]
 pub(super) struct Json {
     pub open: bool,
     pub pick: Pick,
     /// the file shown: its path (from the project's root) and its text as it was made
     shown: Option<(String, String)>,
-    /// the box's text: `shown`'s until it's typed into
+    /// the whole text: `shown`'s until it's typed into (what Apply and Copy read)
     text: String,
-    /// why the last Apply was refused
+    /// the box's text: `text` with the folded spans as one line each, as it's typed into
+    view: String,
+    /// the spans folded, by path; kept for the file shown, dropped when another is picked
+    folds: BTreeSet<String>,
+    /// the gutter's arrows, for the box's lines
+    arrows: Vec<fold::Arrow>,
+    /// the spans the box shows folded, with their lines: what the box is read back with
+    blocks: Vec<fold::Block>,
+    /// how many spans the box shows folded
+    folded: usize,
+    /// the box's text can't be read back (a folded line was changed): `text` is as it was
+    /// before, and Apply waits
+    broken: bool,
+    /// why the last Apply, or the last reading back of the box, was refused
     error: Option<String>,
     /// the map changed under text typed and not applied (kept, Reload to see the change)
     stale: bool,
@@ -114,7 +140,8 @@ impl MapEditor {
             .is_some_and(|(_, t)| *t != self.json.text)
     }
 
-    /// The picked file made again, as Save would write it now, over whatever was typed.
+    /// The picked file made again, as Save would write it now, over whatever was typed. The
+    /// folds stay.
     pub(super) fn json_reload(&mut self) {
         let f = self.json_file();
         self.json.pick = f.pick;
@@ -122,6 +149,84 @@ impl MapEditor {
         self.json.shown = Some((f.path, f.text));
         self.json.error = None;
         self.json.stale = false;
+        self.json_refold();
+    }
+
+    /// Another of the map's files picked: its folds are its own, so the ones held are
+    /// dropped, and the file is made on the next frame (what was typed is dropped too).
+    pub(super) fn json_pick(&mut self, pick: Pick) {
+        self.json.pick = pick;
+        self.json.shown = None;
+        self.json.folds.clear();
+    }
+
+    /// The box's text made again from the whole text and the folds (a fold toggled, the
+    /// text made again); a box that couldn't be read back is whole again.
+    pub(super) fn json_refold(&mut self) {
+        let v = fold::view(&self.json.text, &self.json.folds);
+        self.json.view = v.text;
+        self.json.arrows = v.arrows;
+        self.json.folded = v.folded;
+        self.json.blocks = v.blocks;
+        if self.json.broken {
+            self.json.broken = false;
+            self.json.error = None;
+        }
+    }
+
+    /// The box typed into: read back into the whole text, the folded blocks put back in
+    /// place of their lines as the box had them (never found again in the typing, which
+    /// could have moved what's around them), the folds keyed to where the blocks now are,
+    /// and the arrows made again. When a folded line was changed the whole text stays as it
+    /// was, the panel says which, and Apply waits until the line is put back or the span
+    /// unfolded.
+    pub(super) fn json_typed(&mut self) {
+        match fold::unshow(&self.json.view, &self.json.blocks) {
+            Ok((text, starts)) => {
+                let before = fold::spans(&self.json.text);
+                self.json.folds =
+                    fold::rekey(&self.json.folds, &before, &self.json.blocks, &starts, &text);
+                self.json.text = text;
+                let v = fold::view(&self.json.text, &self.json.folds);
+                // (the same lines as typed, by construction; made sure of, since the box's
+                // text is what the blocks are read back from next)
+                if v.text != self.json.view {
+                    self.json.view = v.text;
+                }
+                self.json.arrows = v.arrows;
+                self.json.folded = v.folded;
+                self.json.blocks = v.blocks;
+                self.json.broken = false;
+                self.json.error = None;
+            }
+            Err(e) => {
+                self.json.broken = true;
+                self.json.error = Some(e);
+            }
+        }
+    }
+
+    /// A span folded if it's open, open if it's folded.
+    pub(super) fn json_toggle(&mut self, path: &str) {
+        if !self.json.folds.remove(path) {
+            self.json.folds.insert(path.to_string());
+        }
+        self.json_refold();
+    }
+
+    /// Every span folded but the file's own object (one line would say nothing).
+    pub(super) fn json_fold_all(&mut self) {
+        self.json.folds = fold::spans(&self.json.text)
+            .into_iter()
+            .map(|s| s.path)
+            .filter(|p| !p.is_empty())
+            .collect();
+        self.json_refold();
+    }
+
+    pub(super) fn json_unfold_all(&mut self) {
+        self.json.folds.clear();
+        self.json_refold();
     }
 
     /// Reads the box's text back as the file picked (Apply). A map's record or square: the
@@ -133,6 +238,10 @@ impl MapEditor {
         let Some((path, _)) = self.json.shown.clone() else {
             return;
         };
+        // (the box holds a changed folded line: what it reads as isn't known)
+        if self.json.broken {
+            return;
+        }
         match self.json_read(&self.json.text) {
             Ok(None) => {
                 self.json.error = None;
@@ -275,8 +384,9 @@ impl MapEditor {
         } else if key != self.json.key || now - self.json.made_at >= REFRESH_S {
             self.json.key = key;
             self.json.made_at = now;
-            // (a refused Apply leaves the text typed into, so its reason stays)
-            if !self.json_edited() {
+            // (a refused Apply leaves the text typed into, so its reason stays; so does a
+            // box whose folded line was changed, until it's put right or unfolded)
+            if !self.json_edited() && !self.json.broken {
                 self.json_reload();
             } else if !self.json.stale {
                 let f = self.json_file();
@@ -293,6 +403,7 @@ impl MapEditor {
         };
         let edited = self.json_edited();
         let (mut picked, mut apply, mut reload) = (None, false, false);
+        let (mut fold_all, mut unfold_all, mut toggled) = (false, false, None);
         ui.horizontal_wrapped(|ui| {
             let current = files
                 .iter()
@@ -329,7 +440,7 @@ impl MapEditor {
             }
             let a = ui
                 .add_enabled(
-                    edited,
+                    edited && !self.json.broken,
                     egui::Button::new(if edited { "Apply •" } else { "Apply" }),
                 )
                 .on_hover_text("Read the text back into the map (Ctrl+Enter); Undo takes it back");
@@ -340,6 +451,24 @@ impl MapEditor {
                 .on_hover_text("The file as the map is now, over what's typed");
             mark("uiJsonReload", &r);
             reload |= r.clicked();
+            // (the file's own object is never folded by Fold all, so one arrow isn't enough)
+            let dropped = if self.json.broken {
+                " (the box is made again from the whole file: what was typed since the folded line changed is dropped)"
+            } else {
+                ""
+            };
+            let f = ui
+                .add_enabled(self.json.arrows.len() > 1, egui::Button::new("Fold all"))
+                .on_hover_text(format!(
+                    "Every object and list that spans lines on one line{dropped}"
+                ));
+            mark("uiJsonFoldAll", &f);
+            fold_all |= f.clicked();
+            let u = ui
+                .add_enabled(self.json.folded > 0, egui::Button::new("Unfold all"))
+                .on_hover_text(format!("Every folded line opened again{dropped}"));
+            mark("uiJsonUnfoldAll", &u);
+            unfold_all |= u.clicked();
         });
         ui.label(
             RichText::new(&path)
@@ -347,7 +476,7 @@ impl MapEditor {
                 .size(11.0)
                 .color(egui::Color32::GRAY),
         );
-        hint(ui, &format!("{} bytes, as Save writes it. Edit and Apply (Ctrl+Enter); Undo takes an applied edit back.", made.len()));
+        hint(ui, &format!("{} bytes, as Save writes it. Edit and Apply (Ctrl+Enter); Undo takes an applied edit back. The arrows fold a list or an object to one line.", made.len()));
         if self.json.stale {
             warn(
                 ui,
@@ -360,9 +489,21 @@ impl MapEditor {
                     .size(11.0)
                     .color(egui::Color32::from_rgb(255, 110, 110)),
             );
+            if self.json.broken {
+                hint(ui, "Put the line back as it was, or Unfold all (or Reload): the box is then made again from the whole file, and what was typed since the line changed is dropped.");
+            }
         }
         crate::platform::set_hook("json", &format!("{path};{}", made.len()));
         crate::platform::set_hook("jsonError", self.json.error.as_deref().unwrap_or(""));
+        crate::platform::set_hook(
+            "jsonFolds",
+            &format!(
+                "{};{};{}",
+                self.json.folded,
+                self.json.view.lines().count(),
+                self.json.text.lines().count()
+            ),
+        );
         let id = egui::Id::new("json-text");
         // (taken before the box sees it, or Enter would go into the text too)
         apply |= ui.memory(|m| m.has_focus(id))
@@ -370,25 +511,110 @@ impl MapEditor {
         egui::ScrollArea::both()
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                let r = ui.add(
-                    egui::TextEdit::multiline(&mut self.json.text)
-                        .id(id)
-                        .code_editor()
-                        .desired_width(f32::INFINITY),
-                );
-                mark("uiJsonText", &r);
-                if r.changed() {
-                    self.json.error = None;
+                // the gutter at the left, the box after it; the arrows are put on the box's
+                // rows once it's laid out (it doesn't wrap: a row is a line)
+                let (left, out) = ui
+                    .horizontal_top(|ui| {
+                        let left = ui.cursor().min.x;
+                        ui.add_space(GUTTER);
+                        let out = egui::TextEdit::multiline(&mut self.json.view)
+                            .id(id)
+                            .code_editor()
+                            .desired_width(f32::INFINITY)
+                            .show(ui);
+                        (left, out)
+                    })
+                    .inner;
+                mark("uiJsonText", &out.response);
+                if out.response.changed() {
+                    self.json_typed();
                 }
+                toggled = self.json_gutter(ui, left, &out);
             });
         if let Some(p) = picked {
-            self.json.pick = p;
-            self.json.shown = None;
+            self.json_pick(p);
         } else if reload {
             self.json_reload();
         } else if apply && self.json_edited() {
             self.json_apply();
+        } else if fold_all {
+            self.json_fold_all();
+        } else if unfold_all {
+            self.json_unfold_all();
+        } else if let Some(p) = toggled {
+            self.json_toggle(&p);
         }
+    }
+
+    /// The gutter's arrows, one on each row of the box that opens a span (pointing down
+    /// open, right folded), from the box's rows as laid out; the path of the one clicked.
+    /// Only the rows in view get one; the first few get a mark for the checks
+    /// (`uiJsonFold_<path>`, `[`, `]` and `.` as `_`; the file's own is `uiJsonFold_file`).
+    fn json_gutter(
+        &self,
+        ui: &mut egui::Ui,
+        left: f32,
+        out: &egui::text_edit::TextEditOutput,
+    ) -> Option<String> {
+        let mut toggled = None;
+        // (a box that can't be read back has lines the arrows don't know of: none drawn)
+        if self.json.broken {
+            return None;
+        }
+        let clip = ui.clip_rect();
+        let mut marked = 0;
+        for a in &self.json.arrows {
+            let Some(row) = out.galley.rows.get(a.line) else {
+                break;
+            };
+            let row = row.rect().translate(out.galley_pos.to_vec2());
+            let rect = egui::Rect::from_min_size(
+                egui::pos2(left, row.min.y),
+                egui::vec2(GUTTER, row.height()),
+            );
+            if !clip.intersects(rect) {
+                continue;
+            }
+            let r = ui
+                .interact(
+                    rect,
+                    ui.id().with(("json-fold", &a.path)),
+                    egui::Sense::click(),
+                )
+                .on_hover_text(if a.folded {
+                    format!("Unfold {}", name_of(&a.path))
+                } else {
+                    format!("Fold {}", name_of(&a.path))
+                });
+            if marked < MARKED_ARROWS {
+                marked += 1;
+                let path = if a.path.is_empty() {
+                    "file".to_string()
+                } else {
+                    a.path.replace(['[', ']', '.'], "_")
+                };
+                mark(&format!("uiJsonFold_{path}"), &r);
+            }
+            let icon = rect.shrink2(egui::vec2(3.0, (row.height() - 8.0).max(0.0) / 2.0));
+            egui::collapsing_header::paint_default_icon(
+                ui,
+                if a.folded { 0.0 } else { 1.0 },
+                &r.clone().with_new_rect(icon),
+            );
+            if r.clicked() {
+                toggled = Some(a.path.clone());
+            }
+        }
+        toggled
+    }
+}
+
+/// How a span's path reads in a hint: `terrain[3]`, or the whole file.
+fn name_of(path: &str) -> &str {
+    if path.is_empty() {
+        "the whole file"
+    } else {
+        path
     }
 }
 
@@ -520,7 +746,7 @@ mod tests {
 
     /// The test editor's map cut in chunks (two squares wide, the second blank, the cell
     /// 2, 3 at level 3) in the world "isle", the square 0, 0 picked and shown.
-    fn chunked() -> MapEditor {
+    pub(super) fn chunked() -> MapEditor {
         let mut ed = super::super::jumps::tests::editor();
         let mut map = world::WorldMap::new("field", "Field", CHUNK as usize + 4, 6, "grass");
         map.chunk = CHUNK;
@@ -763,6 +989,221 @@ mod tests {
             (0, 4),
             "the change shown, the typing gone"
         );
+    }
+
+    /// A row folded: the box shows one line for it and the whole text stays whole; the
+    /// gutter's arrow for it points at a folded line; the hook counts it.
+    #[test]
+    fn a_fold_shrinks_the_box_and_keeps_the_text() {
+        let mut ed = chunked();
+        let whole = ed.json.text.clone();
+        assert_eq!(ed.json.view, whole, "nothing folded at first");
+        assert_eq!(ed.json.arrows.len(), 1 + 2 + 12);
+        ed.json_toggle("terrain[0]");
+        assert_eq!(ed.json.text, whole, "the whole text kept");
+        assert_eq!(
+            ed.json.view.lines().count(),
+            whole.lines().count() - CHUNK as usize - 1
+        );
+        assert!(
+            ed.json.view.contains("\n    [ … 64 items ],\n"),
+            "{}",
+            ed.json.view
+        );
+        assert_eq!(ed.json.folded, 1);
+        let a = ed
+            .json
+            .arrows
+            .iter()
+            .find(|a| a.path == "terrain[0]")
+            .unwrap();
+        assert!(a.folded);
+        assert_eq!(
+            ed.json.view.lines().nth(a.line),
+            Some("    [ … 64 items ],")
+        );
+        assert!(!ed.json_edited(), "a fold isn't an edit");
+        // a frame: the hook says so, and Apply has nothing
+        let ctx = egui::Context::default();
+        ctx.run_ui(egui::RawInput::default(), |ui| ed.json_panel(ui))
+            .textures_delta
+            .clear();
+        assert_eq!(
+            crate::platform::hook("jsonFolds").as_deref(),
+            Some(format!("1;{};{}", whole.lines().count() - 65, whole.lines().count()).as_str())
+        );
+        assert!(
+            ed.json.folds.contains("terrain[0]"),
+            "the fold survives a frame"
+        );
+        ed.json_toggle("terrain[0]");
+        assert_eq!((ed.json.view.as_str(), ed.json.folded), (whole.as_str(), 0));
+        // Fold all: every list on one line but the file itself; Unfold all: the text again
+        ed.json_fold_all();
+        assert_eq!(
+            ed.json.folded, 2,
+            "terrain and levels, their rows inside them"
+        );
+        assert_eq!(ed.json.view, "{\n  \"map\": \"field\",\n  \"chunk\": [0, 0],\n  \"terrain\": [ … 6 items ],\n  \"levels\": [ … 6 items ]\n}\n");
+        ed.json_unfold_all();
+        assert_eq!(ed.json.view, whole);
+    }
+
+    /// Typing beside a folded span and applying: the cell raised, the fold still there, the
+    /// box showing the applied file folded the same way; Reload keeps the folds too.
+    #[test]
+    fn an_edit_beside_a_fold_is_applied_and_the_fold_stays() {
+        let mut ed = chunked();
+        let w = ed.map.width;
+        ed.json_toggle("terrain");
+        let undo = ed.undo.len();
+        // levels row 3, cell 2 is 3: raised to 5 in the box
+        let at = ed.json.view.find("      3,\n").expect("the raised cell");
+        ed.json.view.replace_range(at..at + 9, "      5,\n");
+        ed.json_typed();
+        assert_eq!(ed.json.error, None);
+        assert!(!ed.json.broken);
+        assert!(ed.json_edited());
+        let typed: Chunk = serde_json::from_str(&ed.json.text).unwrap();
+        assert_eq!(typed.levels[3][2], 5, "the whole text has the typing");
+        ed.json_apply();
+        assert_eq!(ed.json.error, None);
+        assert_eq!(ed.map.level[3 * w + 2], 5, "the cell raised");
+        assert_eq!(ed.undo.len(), undo + 1);
+        assert!(ed.json.folds.contains("terrain"), "the fold stays");
+        assert!(
+            ed.json.view.contains("\"terrain\": [ … 6 items ],"),
+            "{}",
+            ed.json.view
+        );
+        assert_eq!(ed.json.text, content::to_text(&ed.map.records().1[0]));
+        ed.json_reload();
+        assert!(ed.json.folds.contains("terrain") && ed.json.folded == 1);
+    }
+
+    /// Another file picked: the folds go with the one left; the file's own are its own.
+    #[test]
+    fn picking_another_file_drops_the_folds() {
+        let mut ed = chunked();
+        ed.json_fold_all();
+        assert_eq!(ed.json.folded, 2);
+        ed.json_pick(Pick::Map);
+        assert!(ed.json.folds.is_empty() && ed.json.shown.is_none());
+        let ctx = egui::Context::default();
+        ctx.run_ui(egui::RawInput::default(), |ui| ed.json_panel(ui))
+            .textures_delta
+            .clear();
+        assert_eq!(ed.json.pick, Pick::Map);
+        assert_eq!(
+            (ed.json.folded, ed.json.view.as_str()),
+            (0, ed.json.text.as_str())
+        );
+        assert!(
+            !ed.json.arrows.is_empty()
+                && ed
+                    .json
+                    .arrows
+                    .iter()
+                    .all(|a| !a.path.starts_with("terrain[")),
+            "the record's own spans (a chunked record keeps no rows): {:?}",
+            ed.json.arrows
+        );
+    }
+
+    /// An opener typed above a folded span (`"chunk": [0, 0],` passing through
+    /// `"chunk": [`): the rows stay whole behind the box, the fold follows the span, and
+    /// the line finished puts everything back as it was.
+    #[test]
+    fn typing_an_opener_above_a_fold_keeps_its_rows() {
+        let mut ed = chunked();
+        let whole = ed.json.text.clone();
+        ed.json_toggle("terrain");
+        let shown = ed.json.view.clone();
+        ed.json.view = shown.replacen("\"chunk\": [0, 0],", "\"chunk\": [", 1);
+        ed.json_typed();
+        assert!(!ed.json.broken && ed.json.error.is_none());
+        assert_eq!(
+            ed.json.text.lines().count(),
+            whole.lines().count(),
+            "the rows kept"
+        );
+        assert!(
+            ed.json.folds.contains("chunk.terrain"),
+            "{:?}",
+            ed.json.folds
+        );
+        assert_eq!(ed.json.folded, 1);
+        assert!(
+            ed.json.view.contains("\"terrain\": [ … 6 items ],"),
+            "{}",
+            ed.json.view
+        );
+        ed.json.view = ed
+            .json
+            .view
+            .replacen("\"chunk\": [", "\"chunk\": [0, 0],", 1);
+        ed.json_typed();
+        assert_eq!(ed.json.text, whole);
+        assert_eq!(ed.json.folds, ["terrain".to_string()].into_iter().collect());
+        assert_eq!(ed.json.view, shown);
+        assert!(!ed.json_edited());
+    }
+
+    /// A folded line changed in the box: refused, the whole text as it was, Apply waiting;
+    /// the fold toggled puts the box right again.
+    #[test]
+    fn a_changed_folded_line_is_refused() {
+        let mut ed = chunked();
+        ed.json_toggle("levels");
+        let (whole, undo, before) = (ed.json.text.clone(), ed.undo.len(), ed.map.records());
+        let line = "  \"levels\": [ … 6 items ]";
+        let at = ed.json.view.find(line).unwrap();
+        ed.json
+            .view
+            .replace_range(at..at + line.len(), "  \"levels\": [ … 7 items ]");
+        ed.json_typed();
+        assert!(ed.json.broken);
+        let e = ed.json.error.clone().expect("refused");
+        assert_eq!(
+            e,
+            "levels is folded and its line was changed or taken out; unfold it to edit it"
+        );
+        assert_eq!(ed.json.text, whole, "the whole text as it was");
+        assert!(!ed.json_edited());
+        ed.json_apply();
+        assert_eq!(
+            (ed.undo.len(), ed.map.records()),
+            (undo, before),
+            "nothing applied"
+        );
+        assert!(ed.json.broken, "still waiting");
+        // the frame shows the reason
+        let ctx = egui::Context::default();
+        ctx.run_ui(egui::RawInput::default(), |ui| ed.json_panel(ui))
+            .textures_delta
+            .clear();
+        assert_eq!(
+            crate::platform::hook("jsonError").as_deref(),
+            Some(e.as_str())
+        );
+        // the line put back: read again
+        let at = ed.json.view.find("… 7 items").unwrap();
+        ed.json
+            .view
+            .replace_range(at..at + "… 7 items".len(), "… 6 items");
+        ed.json_typed();
+        assert!(!ed.json.broken && ed.json.error.is_none());
+        // changed again, then the span unfolded: the box whole again
+        ed.json.view.push_str("{ … 1 field }\n");
+        let at = ed.json.view.find(line).unwrap();
+        ed.json
+            .view
+            .replace_range(at..at + line.len(), "  \"levels\": [ … 6 items ],");
+        ed.json_typed();
+        assert!(ed.json.broken);
+        ed.json_toggle("levels");
+        assert!(!ed.json.broken && ed.json.error.is_none());
+        assert_eq!(ed.json.view, whole);
     }
 
     /// A map of rows in no world: one file, its record.

@@ -2,7 +2,11 @@
 // the map's record shown byte for byte as its file is (the `json` hook's size against the
 // file's), one level character of the text changed and applied (the download has the new
 // level, the view the raised cell), one Undo taking it back (the download as it was), then
-// broken JSON refused with its reason (the `jsonError` hook) and the file shown unchanged.
+// broken JSON refused with its reason (the `jsonError` hook) and the file shown unchanged,
+// then the folding: Fold all puts the record's lists and objects on one line each (the
+// `jsonFolds` hook: folded spans, lines shown, lines in all), the name typed in place beside
+// them is applied with the folds kept (the download has it), Unfold all opens every line
+// and the gutter's arrow by "levels" opens its rows.
 // Screenshots go to screenshots/json-*.png. Exits 1 when something fails.
 //     node tools/jsoncheck.mjs [map=test_meadow] [--webgl]
 // --webgl: the page without WebGPU (WebGL 2), the menu waited for longer.
@@ -85,6 +89,14 @@ const download = async () => {
   return JSON.parse(readFileSync(path, 'utf8'));
 };
 const hookBytes = async () => Number((await data('json')).split(';')[1]);
+// the caret one character left in the box (the key with its Windows code, as a keyboard
+// sends it: without the code the box doesn't move)
+const caretLeft = async () => {
+  const params = { key: 'ArrowLeft', code: 'ArrowLeft', windowsVirtualKeyCode: 37, nativeVirtualKeyCode: 37 };
+  await browser.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...params });
+  await browser.send('Input.dispatchKeyEvent', { type: 'keyUp', ...params });
+  await sleep(120);
+};
 
 try {
   await browser.viewport(1400, 900);
@@ -144,6 +156,52 @@ try {
   await shot('4-refused');
   const kept = await download();
   check('nothing applied: the download still the file', JSON.stringify(kept) === JSON.stringify(record));
+
+  // 5. folding: Fold all puts every list and object of the record on one line; the name,
+  // typed in place beside the folded lines, is applied with the folds kept; Unfold all
+  // opens them all; the arrow by "levels" opens its rows
+  await press('uiJsonReload');
+  await sleep(400);
+  await press('uiJsonFoldAll');
+  await sleep(400);
+  const folds = async () => (await data('jsonFolds')).split(';').map(Number);
+  let [folded, shown, all] = await folds();
+  check("Fold all folds the record's lists and objects", folded > 0 && shown < all, `jsonFolds = ${folded};${shown};${all}`);
+  check('the whole file still behind the folded box', (await hookBytes()) === Buffer.byteLength(file), `${await hookBytes()} bytes`);
+  await shot('5-folded');
+  // the name is the box's third line: its row is found from the gutter's arrows (the file's
+  // on line 1, the legend's on line 6), the line clicked past its end (the caret at its
+  // end), back over the comma and the quote, " folded" typed
+  const [tx] = await at('uiJsonText');
+  const [, fileY] = await at('uiJsonFold_file');
+  const [, legendY] = await at('uiJsonFold_legend');
+  const rowHeight = (legendY - fileY) / 5;
+  check('the gutter arrows on the rows', rowHeight > 8 && rowHeight < 30, `file ${fileY}, legend ${legendY}: ${rowHeight} px a row`);
+  await browser.click(tx, fileY + 2 * rowHeight);
+  await caretLeft();
+  await caretLeft();
+  await browser.type(' folded');
+  await sleep(300);
+  await expect('the typing beside the folds read back', 'jsonError', '');
+  await press('uiJsonApply');
+  await sleep(600);
+  await expect('applied with the folds on', 'jsonError', '');
+  [folded] = await folds();
+  check('the folds stay after Apply', folded > 0, `jsonFolds = ${await data('jsonFolds')}`);
+  const renamed = await download();
+  check('the download has the new name', renamed.name === `${record.name} folded`, `name: ${renamed.name}`);
+  check('the rest of the download as the file', JSON.stringify({ ...renamed, name: '' }) === JSON.stringify({ ...record, name: '' }));
+  // one arrow: the folded "levels" opened (its rows, one a line, and its two own lines)
+  const [foldedAll, shownAll] = await folds();
+  await press('uiJsonFold_levels');
+  await sleep(400);
+  [folded, shown, all] = await folds();
+  check('the arrow by "levels" opens its rows', folded === foldedAll - 1 && shown === shownAll + record.height + 1, `jsonFolds = ${folded};${shown};${all}, was ${foldedAll};${shownAll}, ${record.height} rows`);
+  await shot('5-arrow');
+  await press('uiJsonUnfoldAll');
+  await sleep(400);
+  [folded, shown, all] = await folds();
+  check('Unfold all opens every line', folded === 0 && shown === all, `jsonFolds = ${folded};${shown};${all}`);
 
   console.log('fps', await data('fps'), 'worst frame', await data('maxgap'), 'ms');
   if (browser.errors.length) {
