@@ -4,7 +4,7 @@
   "kinds": [
     {
       "id": "character",
-      "name": "Character",
+      "name": "Entities",
       "made_as": "character",
       "params": [
         "height",
@@ -14,13 +14,59 @@
         "bones",
         "check_lines"
       ],
-      "features": [],
+      "features": [
+        {
+          "keyword": "body",
+          "text": "First, an entity body should always be whole, no matter how much is missing from the artwork. If a body part is missing, the generation must do its best to come up with designs for the missing body parts that matches the overal entity's design. Always start by blocking out the entire body. Once blocked out, the body should be made in one mesh, subdivided as many times as necessary to sculpt the body wrapping around the blocked models in a very accurate way (to be artwork). Primitives meshes from blocking must be removed or hidden from final model once saved/exported."
+        },
+        {
+          "keyword": "head",
+          "text": "A good point to start is to find where the top of the head is located. Once that is done, trace lines from there to any head features (e.g., nose, eyes, ears, mouth, beak, etc...) to get great proportions and a good idea for bone structure."
+        },
+        {
+          "keyword": "Eyes",
+          "text": "Eyes should always be eyes: sphere with an iris and pupil. Eyes should always be in eye sockets."
+        },
+        {
+          "keyword": "T-pose",
+          "text": "Should always be on the lookout for the body position. If biped, T-pose should always end up like a T-pose. If 3 legs or more (more often quadriped), T-pose will have to be in a \"all legs on the ground\" position, same as an expected \"dog position\"."
+        }
+      ],
       "varieties": [
         {
           "id": "character",
           "name": "Character",
           "params": [],
-          "features": []
+          "features": [
+            {
+              "keyword": "Arm",
+              "text": "Always look at reference to know where the joins are and the contraints in movements. Shoulders, elbows or hands do not rotate the same way,."
+            },
+            {
+              "keyword": "Leg",
+              "text": "Always look at reference to know where the joins are and the contraints in movements. Hips, knee and ankles do not rotate the same way,."
+            },
+            {
+              "keyword": "Hair",
+              "text": "Overall, the main hair shape and overall form should be correct, then a pass is necessary to add lots of details in the form of hair strands as curved meshes with assocaited hair texture, which can be a \"brush stroke\" like texture. Hair should be able to have weighted topology and bones associated with parts that needs to interact with gravity (usually hair strands and parts that are floaty), to have flowy hair, instead of static hair."
+            },
+            {
+              "keyword": "Hat",
+              "text": "Hats rarely cover all the hair, let's make sure we show some hair below the hat, when necessary."
+            },
+            {
+              "keyword": "Clothing",
+              "text": "Clothing must be sets of meshes that are not part of the body mesh, but attached, wrapped and weighted as any other body part alongside the appropriate bones. Clothing applies for anything that isn't skin, hair or worn accessories (e.g., hait pins, bags, backpacks, etc...)."
+            },
+            {
+              "keyword": "Eyesborws",
+              "text": "Must be generated via curved planes/meshes and/or billboards of small hair texture, same color as the main hair color."
+            },
+            {
+              "keyword": "Eyelashes",
+              "text": "Must be generated via curved planes/meshes and/or billboards of anime-like thickness and shape around the eyelids, same color as the main hair color."
+            }
+          ]
         },
         {
           "id": "creature",
@@ -36,8 +82,24 @@
           ],
           "features": [
             {
-              "keyword": "",
-              "text": ""
+              "keyword": "Fur",
+              "text": "Overall, fur is a texture that gives off a fluffy look. Fur should be mainly smooth, with lots of curved planes/meshes or billboards with fur textures to give the impression of thickness and richness."
+            },
+            {
+              "keyword": "Ears",
+              "text": "Must find out the orientation of the ears in priority."
+            },
+            {
+              "keyword": "T-pose",
+              "text": "Should always be on the lookout for the body position. If biped, T-pose should always end up like a T-pose. If 3 legs or more (more often quadriped), T-pose will have to be in a \"all legs on the ground\" position, same as an expected \"dog position\"."
+            },
+            {
+              "keyword": "Wing",
+              "text": "Wings are usually long sets of bones going outward from a dorsal area, with, usually an elbow half-way through. All feathers must be made from curved planes/meshes or billboards. As for the texture, unless feathers have a very distinct look, they should look like a brushed stroke, thick around the middle section, tappering by the ends. For feathered wings, furthest from the body, feathers are naturally going to be enlarged, thicker and long, while closer will be shorter. For raw/smoothed (non-feathered) wings, they will tend to be made of thin skin-like texture."
+            },
+            {
+              "keyword": "Tail",
+              "text": "Always look for the type of animal the creature looks like to have an idea on what a tail will look like (be careful, there can be more than one). Look for further informating in \"Notes\" if this needs more information."
             }
           ]
         }

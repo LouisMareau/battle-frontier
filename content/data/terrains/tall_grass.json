@@ -9,9 +9,9 @@
   "walk": "walk",
   "rigidity": 0.29,
   "growth": {
-    "tiled": true,
     "meadow": {
       "plants": [
+        { "name": "Tall grass", "shape": "blade", "height": [0.55, 0.95], "width": 0.04, "lean": 0.3, "bend": 0.55 },
         {
           "name": "Meadow grass",
           "shape": "blade",

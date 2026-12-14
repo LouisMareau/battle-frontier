@@ -3,6 +3,7 @@
   "name": "Test world",
   "pieces": [
     { "map": "test_meadow", "at": [0, 0] },
-    { "map": "east_field", "at": [40, 0] }
+    { "map": "east_field", "at": [40, 0] },
+    { "map": "west_shores", "at": [-32, -4] }
   ]
 }

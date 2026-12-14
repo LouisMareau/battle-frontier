@@ -18,8 +18,7 @@
     }
   ],
   "props": [
-    { "prop": "signpost", "at": [3.5, 12.5], "level": 0 },
-    { "prop": "stone_well", "at": [24.0, 20.0], "level": 0 },
+    { "prop": "signpost", "at": [3.5, 13.5], "level": 0, "turn": 30.0 },
     { "prop": "boulder", "at": [66.0, 8.0], "level": 1 }
   ]
 }
