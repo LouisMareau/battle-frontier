@@ -505,8 +505,8 @@ fn bad_lists_and_a_stale_module_are_said() {
         ("modules: volume node [3, 1] slab 1: flipped, but \"pillar\" isn't to be mirrored (its \"mirror\")", Box::new(|m| m.modules[2] = ModulePut { flip: true, ..laid("pillar", 3, 1, 1, 0) })),
         ("modules: volume node [3, 1] slab 1: turn 4: 0 to 3", Box::new(|m| m.modules[2].turn = 4)),
         ("modules: volume node [3, 1] slab 1: \"rail\" is a stroke module", Box::new(|m| m.modules[2].module = "rail".into())),
-        ("modules: volume node [3, 1] slab 8: a node's two slabs are within levels -20 to 9", Box::new(|m| m.modules[2].slab = 8)),
-        ("the block at 1, 1 slab 9: blocks are within levels -20 to 9", Box::new(|m| m.blocks[3].slab = 9)),
+        ("modules: volume node [3, 1] slab 19: a node's two slabs are within levels -20 to 20", Box::new(|m| m.modules[2].slab = 19)),
+        ("the block at 1, 1 slab 20: blocks are within levels -20 to 20", Box::new(|m| m.blocks[3].slab = 20)),
         // the cell 2, 0 is 4 levels up: slab 3 is its ground, slab 4 is open above it
         ("the block at 2, 0 slab 3 is in the ground (the cell's top is 4): a block fills open space", Box::new(|m| {
             m.blocks.extend([block(2, 0, 3), block(2, 0, 4)]);

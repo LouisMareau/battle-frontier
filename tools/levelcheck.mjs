@@ -1,5 +1,6 @@
 // Painting levels in the built site's map editor, on a made-up map served in the bundle (a
-// lowland, a hill two levels up in its north), seen from the south: with level 2 picked, the
+// lowland, a hill two levels up in its north), seen from the south: the elevation field on one
+// row with the Abyss, its arrows stepping a level, its level clicked going back to 0; with level 2 picked, the
 // Ground brush aims at the cell under the pointer on its own ground (not where the pointer
 // meets level 2), and a click raises that cell; a 3 x 3 stroke held still raises its nine
 // cells and no more (the cells it's raised don't pull it towards the camera); with level 0
@@ -96,6 +97,21 @@ try {
   await browser.click(700, 889); // the status bar: the canvas gets the keys
   await browser.key('2');
   check('the Ground tool, painting', (await data('tool')) === 'ground' && (await data('groundmode')) === 'paint', `${await data('tool')} ${await data('groundmode')}`);
+  // the elevation field, on one line with the Abyss: its arrows step, its level goes back to 0
+  const field = ['uiLevelNeg', 'uiLevelDown', 'uiLevel', 'uiLevelUp', 'uiLevelPos', 'uiAbyssLevel'];
+  const spots = await Promise.all(field.map(at));
+  const ys = spots.map(([, y]) => y);
+  check('the elevation field and the Abyss on one row, left to right', spots.every(([x, y]) => x > 0 && y > 0) && Math.max(...ys) - Math.min(...ys) <= 4 && spots.every(([x], i) => i === 0 || x > spots[i - 1][0]), JSON.stringify(spots));
+  await press('uiLevelUp');
+  await press('uiLevelUp');
+  check('the up arrow twice: level 2', (await data('level')) === '2', await data('level'));
+  await press('uiLevel');
+  check('the level clicked: back to 0', (await data('level')) === '0', await data('level'));
+  await press('uiLevelDown');
+  check('the down arrow: level -1', (await data('level')) === '-1', await data('level'));
+  await shot('field');
+  await press('uiLevel');
+  await browser.click(700, 889); // the canvas gets the keys again
   await browser.key('PageUp');
   await browser.key('PageUp');
   check('level 2 picked', (await data('level')) === '2', await data('level'));
@@ -202,6 +218,24 @@ try {
     }
   }
   check('saved: raised and sunk where the pointer was, nowhere else', off.length === 0, off.join('; ') || `${saved.levels?.length} rows`);
+  // the Toolbox asked for 200, its least: the elevation field shrinks its sliders to fit, on one
+  // row, and never widens the panel past what the tools' grid above it takes (three buttons 72
+  // wide and their spaces, 249 with the panel's margins)
+  const layoutBefore = await browser.evaluate(`localStorage.getItem('editor_layout')`);
+  await browser.evaluate(`(localStorage.setItem('editor_layout', JSON.stringify({ panes: { ...(JSON.parse(localStorage.getItem('editor_layout') ?? '{}').panes ?? {}), toolbox: { open: true, docked: true, side: 'left', size: 200 } } })), true)`);
+  await browser.goto(url);
+  await browser.waitFor('document.body.dataset.state === "menu"', { timeout: 90000, what: 'the menu again' });
+  await cmd('map:level_test');
+  await browser.waitFor('document.body.dataset.state === "maps" && document.body.dataset.map === "level_test"', { timeout: 60000, what: 'the test map again' });
+  await sleep(2500);
+  const narrow = await Promise.all(field.map(at));
+  const kept = JSON.parse(await browser.evaluate(`localStorage.getItem('editor_layout') ?? '{}'`)).panes?.toolbox?.size;
+  const nys = narrow.map(([, y]) => y);
+  check('the Toolbox asked for 200: no wider than the grid of tools makes it', kept <= 250, `kept ${kept}`);
+  check('  the elevation field and the Abyss inside it, on one row', narrow.every(([x, y]) => x > 0 && x < kept - 8 && y > 0) && Math.max(...nys) - Math.min(...nys) <= 4 && narrow.every(([x], i) => i === 0 || x > narrow[i - 1][0]), JSON.stringify(narrow));
+  await shot('field-narrow');
+  // the layout as it was, for the next run
+  await browser.evaluate(`(${layoutBefore === null ? `localStorage.removeItem('editor_layout')` : `localStorage.setItem('editor_layout', ${JSON.stringify(layoutBefore)})`}, true)`);
   if (browser.errors.length) {
     failed++;
     console.log('PAGE ERRORS:\n' + browser.errors.join('\n'));

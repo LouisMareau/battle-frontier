@@ -745,6 +745,43 @@ fn level_text(l: content::Level) -> (String, Option<Color32>) {
     }
 }
 
+/// The elevation field's two sliders for a level, below 0 and above it: the value each shows
+/// and whether it's the one in use. The one on the other side of 0 (both, at 0) rests at its
+/// inner end, -1 or +1.
+fn level_sliders(level: content::Level) -> [(content::Level, bool); 2] {
+    [if level < 0 { (level, true) } else { (-1, false) }, if level > 0 { (level, true) } else { (1, false) }]
+}
+
+/// The width of the elevation field without its sliders (the arrows, the level, the Abyss and
+/// the spaces), before the first frame measures it.
+const LEVEL_FIELD_FIXED: f32 = 140.0;
+
+/// The elevation field's sliders: 56 wide, or the room the rest of the row leaves shared
+/// between them, never under 16.
+fn level_slider_width(room: f32, fixed: f32, sliders: usize) -> f32 {
+    if sliders == 0 {
+        return 56.0;
+    }
+    ((room - fixed) / sliders as f32).clamp(16.0, 56.0)
+}
+
+/// One of the elevation field's sliders (none for an empty range: a world with nothing below
+/// or above 0), greyed when not in use: the level it was dragged to.
+fn level_slider(ui: &mut egui::Ui, (mut v, active): (content::Level, bool), range: std::ops::RangeInclusive<content::Level>, about: &str, name: &str) -> Option<content::Level> {
+    if range.is_empty() {
+        return None;
+    }
+    ui.scope(|ui| {
+        if !active {
+            ui.multiply_opacity(0.4);
+        }
+        let r = ui.add(egui::Slider::new(&mut v, range).show_value(false)).on_hover_text(about);
+        mark(name, &r);
+        r.changed().then_some(v)
+    })
+    .inner
+}
+
 /// A map's lowest ground (0 at most), where the Abyss, which has no floor, is picked and
 /// marked.
 fn lowest_floor(map: &WorldMap) -> content::Level {
@@ -2456,27 +2493,45 @@ impl MapEditor {
                 }
             });
         }
-        ui.horizontal_wrapped(|ui| {
+        // the elevation field, on one line: below 0, one down, the level (back to 0), one up, above 0;
+        // its sliders share the room the rest of the row (measured last frame) leaves, so the
+        // row never widens the panel
+        let (min, max) = (self.min_level, self.max_level.min(content::Level::MAX as u8) as content::Level);
+        let sliders = (min < 0) as usize + (max > 0) as usize;
+        let fixed_id = ui.id().with("level_field_fixed");
+        let fixed = ui.data(|d| d.get_temp::<f32>(fixed_id)).unwrap_or(LEVEL_FIELD_FIXED);
+        let slider_width = level_slider_width(ui.available_width(), fixed, sliders);
+        let row = ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 3.0;
             ui.spacing_mut().button_padding = egui::vec2(5.0, 1.0);
-            let about = format!(
-                "The level the tools work on: {:.1} cells up. A level is {:.1} cells, the character's height and some room. 0 is sea level; below it (blue, down to {}), the ocean floor under the water around it. PageUp / PageDown",
-                self.level as f32 * self.level_height,
-                self.level_height,
-                self.min_level
-            );
-            ui.label(RichText::new("Level").size(11.5).color(Color32::from_gray(150))).on_hover_text(&about);
-            for l in self.min_level..=self.max_level as content::Level {
-                let mut text = RichText::new(l.to_string()).size(11.5);
-                if let (_, Some(c)) = level_text(l) {
-                    text = text.color(c);
-                }
-                if l == 0 {
-                    text = text.strong().underline();
-                }
-                if ui.selectable_label(self.level == l && !self.abyss, text).on_hover_text(&about).clicked() {
-                    (self.level, self.abyss) = (l, false);
-                }
+            ui.spacing_mut().slider_width = slider_width;
+            let about = format!("Level {}: {:.1} cells up · PageUp / PageDown", self.level, self.level as f32 * self.level_height);
+            let [neg, pos] = level_sliders(self.level);
+            let mut picked = level_slider(ui, neg, min..=-1, &about, "uiLevelNeg");
+            let r = ui.add_enabled(self.level > min, egui::Button::new(RichText::new("⏴").size(11.5))).on_hover_text(&about);
+            mark("uiLevelDown", &r);
+            if r.clicked() {
+                picked = Some(self.step_level(false));
+            }
+            let mut text = RichText::new(if self.level == 0 { "0".to_string() } else { format!("{:+}", self.level) }).size(11.5).strong();
+            if let (_, Some(c)) = level_text(self.level) {
+                text = text.color(c);
+            }
+            let r = ui.add(egui::Button::new(text).frame_when_inactive(false).min_size(egui::vec2(28.0, 0.0))).on_hover_text(format!("{about} · click: back to 0"));
+            mark("uiLevel", &r);
+            if r.clicked() {
+                picked = Some(0);
+            }
+            let r = ui.add_enabled(self.level < max, egui::Button::new(RichText::new("⏵").size(11.5))).on_hover_text(&about);
+            mark("uiLevelUp", &r);
+            if r.clicked() {
+                picked = Some(self.step_level(true));
+            }
+            if let Some(l) = level_slider(ui, pos, 1..=max, &about, "uiLevelPos") {
+                picked = Some(l);
+            }
+            if let Some(l) = picked {
+                (self.level, self.abyss) = (l, false);
             }
             // the Abyss: not a level the tools stand on, but what the Ground brush paints
             ui.separator();
@@ -2489,6 +2544,8 @@ impl MapEditor {
                 }
             }
         });
+        let measured = row.response.rect.width() - slider_width * sliders as f32;
+        ui.data_mut(|d| d.insert_temp(fixed_id, measured));
         ui.add_space(2.0);
         ui.separator();
     }
@@ -3608,19 +3665,40 @@ impl MapEditor {
 mod tests {
     use super::*;
 
+    /// The elevation field's sliders: the one on the level's side shows it, the other rests at
+    /// its inner end; the arrows stop at the world's ends.
+    #[test]
+    fn the_elevation_field_shows_one_side_and_stops_at_the_ends() {
+        assert_eq!(level_sliders(-7), [(-7, true), (1, false)]);
+        assert_eq!(level_sliders(0), [(-1, false), (1, false)]);
+        assert_eq!(level_sliders(20), [(-1, false), (20, true)]);
+        // the sliders share what's left of the row: full width when there's room, narrower in
+        // a narrow panel, never under 16, one slider taking it all in a world with no depths
+        assert_eq!(level_slider_width(400.0, 132.0, 2), 56.0);
+        assert_eq!(level_slider_width(184.0, 132.0, 2), 26.0);
+        assert_eq!(level_slider_width(100.0, 132.0, 2), 16.0);
+        assert_eq!(level_slider_width(184.0, 132.0, 1), 52.0);
+        let mut ed = jumps::tests::editor();
+        (ed.min_level, ed.max_level, ed.level) = (-3, 4, 4);
+        assert_eq!(ed.step_level(true), 4);
+        assert_eq!(ed.step_level(false), 3);
+        ed.level = -3;
+        assert_eq!((ed.step_level(false), ed.step_level(true)), (-3, -2));
+    }
+
     /// The level keys go from the world's lowest level to its highest and never onto the Abyss;
     /// the Ground brush paints levels below 0 and the Abyss (not where something stands), saved
     /// as their row characters; the pointer finds ground below 0 and the Abyss's cells.
     #[test]
     fn the_ground_brush_paints_below_0_and_the_abyss() {
         let mut ed = jumps::tests::editor();
-        assert_eq!((ed.min_level, ed.max_level), (-20, 9));
+        assert_eq!((ed.min_level, ed.max_level), (-20, 20));
         ed.level = -19;
         ed.level = ed.step_level(false);
         assert_eq!(ed.level, -20);
         assert_eq!(ed.step_level(false), -20, "no lower than the world's lowest");
-        ed.level = 9;
-        assert_eq!(ed.step_level(true), 9);
+        ed.level = 20;
+        assert_eq!(ed.step_level(true), 20, "no higher than the world's highest");
         // a level below 0, then the Abyss: the level picked stays a level
         (ed.set_level, ed.level, ed.brush) = (true, -1, 0);
         ed.paint_ground((8, 4));

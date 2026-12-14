@@ -847,7 +847,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { id: "world".into(), character_height: 1.5, level_padding: 0.5, max_level: 9, min_level: -20, toon: Toon::default(), start: Start::default(), wind: Wind::default(), light: Radiance::default(), lifeforce: 100, lifeforce_ko_cap: 20, bag: BagSettings::default(), strokes: StrokeStyles::default() }
+        Settings { id: "world".into(), character_height: 1.5, level_padding: 0.5, max_level: 20, min_level: -20, toon: Toon::default(), start: Start::default(), wind: Wind::default(), light: Radiance::default(), lifeforce: 100, lifeforce_ko_cap: 20, bag: BagSettings::default(), strokes: StrokeStyles::default() }
     }
 }
 

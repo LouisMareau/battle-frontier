@@ -153,7 +153,7 @@ fn bad_voids_are_said_and_good_ones_are_not() {
     assert!(said(&good).is_empty(), "{:?}", said(&good));
     let cases: [(Vec<Void>, u8, &str); 9] = [
         (vec![void(2, 1, 2, 2)], MAP_FORMAT, "its floor must be under its ceiling"),
-        (vec![void(2, 1, -25, 1)], MAP_FORMAT, "within levels -20 to 9"),
+        (vec![void(2, 1, -25, 1)], MAP_FORMAT, "within levels -20 to 20"),
         (vec![void(2, 1, 1, 4)], MAP_FORMAT, "reaches the cell's top (4)"),
         (vec![void(0, 0, -1, 0)], MAP_FORMAT, "reaches the cell's top (0)"),
         (vec![void(2, 1, 0, 2), void(2, 1, 2, 3)], MAP_FORMAT, "overlaps or touches another void"),

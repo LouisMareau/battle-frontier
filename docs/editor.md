@@ -13,9 +13,12 @@ the next row when one doesn't fit. Its
 **Menu** goes back to the main menu, to the **Content** (every
 record, both spaces) and to the **Test battles** (every encounter by region, to try it, with
 the party at its level or the AI on your side; a battle goes back to them), and shows the
-welcome again ("About the editor"). The tools and the level (-20 to 9, PageUp/PageDown or +/-; 0 is sea level, levels below it
-are blue, and a red **Abyss** choice ends the row) are
-at the top of the **Toolbox** (on the left), the tool's settings under them; the **Inspector**
+welcome again ("About the editor"). The tools and the level (-20 to the world's `max_level`, PageUp/PageDown or +/-; 0 is sea level, levels below it
+are blue) are
+at the top of the **Toolbox** (on the left), the tool's settings under them. The level is one
+field on one line, left to right: a slider for the levels below 0, a down arrow, the level
+(click it to go back to 0), an up arrow, a slider for the levels above 0, then the red
+**Abyss** choice. The slider on the side the level isn't on rests greyed at -1 or +1. The **Inspector**
 (on the right) shows what's selected (a prop, a building), or the map itself (name, size,
 what's on it), its rows as wide as it is; the bar at the bottom shows the cell under the
 pointer and the last message. Every panel but the top bar and that bottom bar docks (on the
@@ -44,7 +47,7 @@ pick a terrain, tick "set the level", choose a level from -1 to -20 and paint; t
 terrain follows the usual painting and borders, and undo and redo work as anywhere. Painting
 below 0 is never refused and adds no water; when no water terrain lies at that level or higher beside the
 painted cells, the bottom bar says so in one line, and the cells are painted all the same. The
-**Abyss** (the red choice at the end of the level row, or the brush's "Paint the Abyss") paints
+**Abyss** (the red choice at the end of the level field, or the brush's "Paint the Abyss") paints
 a hole with no floor, reserved for quests and zones to come: it is never a level the tools work
 on, it refuses cells that hold a building, a prop, an actor or a flooring, and while you paint
 its cells show as the dark, bottomless water, with no red mark over them. On its **Ramps** tab, a drag along the top of

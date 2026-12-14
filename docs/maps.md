@@ -43,7 +43,7 @@ it's kept in **chunk files** (the editor switches to them, and the content check
 record in rows). A big map is stored as **chunk files** instead: the record keeps its lists and says
 `"chunk": 64` with a `terrains` list, and the cells live in `data/maps/<id>/<x>_<z>.json`,
 one file per 64 × 64 square, as rows of numbers (the terrain's index in that list, with no
-limit, and the level as a number: -20 to 9, -128 for the Abyss) with the tree areas and zones
+limit, and the level as a number: -20 to 20, -128 for the Abyss) with the tree areas and zones
 the same way. A square with
 no file is blank, so a large, mostly empty world costs little; an edit touches few files. The
 editor reads either form and saves the one the map asks for ("Chunk files" in the inspector,
@@ -57,8 +57,9 @@ maps).
 ## Levels below 0 and the Abyss
 
 **Levels below 0 and the Abyss.** The ground goes from the world's `min_level` (-20, the ocean
-floor) to its `max_level` (9), both in `settings/world.json`; a record that doesn't say
-`min_level` gets -20. A level below 0 stands that many levels down, cliffs and ramps as above
+floor) to its `max_level`, both set in `settings/world.json`; a record that doesn't say
+`min_level` gets -20, and one that doesn't say `max_level` gets 20 (the code's default, and
+what the game's world says). A level below 0 stands that many levels down, cliffs and ramps as above
 (a ramp can go from 0 down to -1; none goes down from the lowest level). A cell can also be
 the **Abyss**: a hole with no floor, kept for quests and zones to come. No ground, grass or
 trees are drawn on it: it reads as bottomless dark water (see below); the cliffs round it go straight down to four levels under the

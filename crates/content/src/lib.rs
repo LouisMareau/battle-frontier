@@ -2107,18 +2107,22 @@ mod tests {
             c.maps.put(m.clone(), Space::Content);
             c.validate().into_iter().filter(|p| p.starts_with("maps/deep")).collect::<Vec<_>>()
         };
-        // -20 to 9 and the Abyss: nothing said
-        m.levels = vec!["[!09".into(), "~~00".into()];
+        // -20 to 20 (k) and the Abyss: nothing said
+        m.levels = vec!["[!9k".into(), "~~00".into()];
         assert!(said(&c, &m).is_empty(), "{:?}", said(&c, &m));
-        // past 9 (a), a character that isn't a level (.)
-        for row in ["a000", ".000"] {
+        // past 20 (l), a character that isn't a level (.)
+        for row in ["l000", ".000"] {
             let bad = Map { levels: vec![row.into(), "0000".into()], ..m.clone() };
-            assert_eq!(said(&c, &bad), ["maps/deep: levels must be -20 to 9, or the Abyss"], "{row}");
+            assert_eq!(said(&c, &bad), ["maps/deep: levels must be -20 to 20, or the Abyss"], "{row}");
         }
         // a world whose ground stops at 0: -1 is out
         let mut shallow = c.clone();
         shallow.settings.put(Settings { min_level: 0, ..Default::default() }, Space::Content);
-        assert_eq!(said(&shallow, &m), ["maps/deep: levels must be 0 to 9, or the Abyss"]);
+        assert_eq!(said(&shallow, &m), ["maps/deep: levels must be 0 to 20, or the Abyss"]);
+        // a world that tops out at 9: 20 is out
+        let mut low = c.clone();
+        low.settings.put(Settings { max_level: 9, ..Default::default() }, Space::Content);
+        assert_eq!(said(&low, &m), ["maps/deep: levels must be -20 to 9, or the Abyss"]);
         // on the Abyss (0, 1 and 1, 1): a prop, an actor, the start of new games
         let mut on = m.clone();
         on.props.push(Placed { prop: "rock".into(), at: [0.5, 1.5], ..Default::default() });
@@ -2131,7 +2135,7 @@ mod tests {
         for word in ["\"rock\" is on the Abyss at 0, 1", "actor \"diver\" is on the Abyss at 1, 1", "the start of new games is on the Abyss at 1, 1"] {
             assert!(p.iter().any(|s| s.contains(word)), "{word}: {p:?}");
         }
-        // chunks: numbers, -128 the Abyss; -21 and 10 said
+        // chunks: numbers, -128 the Abyss; -21 and 21 said
         let root = std::env::temp_dir().join(format!("bf_levels_{}", std::process::id()));
         let maps = root.join("content/data/maps");
         std::fs::create_dir_all(maps.join("deep")).unwrap();
@@ -2143,12 +2147,12 @@ mod tests {
             std::fs::write(maps.join("deep/0_0.json"), to_text(&chunk(levels))).unwrap();
             disk::check_chunks(&root, &cc)
         };
-        let p = check(vec![vec![-20, -1, 0, 9], vec![ABYSS, ABYSS, 0, 0]]);
+        let p = check(vec![vec![-20, -1, 9, 20], vec![ABYSS, ABYSS, 0, 0]]);
         assert_eq!(p.len(), 3, "the prop, the actor and the start on the Abyss: {p:?}");
         assert!(p.iter().all(|s| s.contains("on the Abyss")), "{p:?}");
-        for bad in [-21, 10] {
+        for bad in [-21, 21] {
             let p = check(vec![vec![bad, 0, 0, 0], vec![0; 4]]);
-            assert_eq!(p, ["maps/deep: chunk 0_0.json: levels must be -20 to 9, or the Abyss (-128)"], "{bad}");
+            assert_eq!(p, ["maps/deep: chunk 0_0.json: levels must be -20 to 20, or the Abyss (-128)"], "{bad}");
         }
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -2480,7 +2484,7 @@ mod tests {
             said(&c, "spawns/"),
             [
                 "spawns/west_shores: underwater pool 1: condition: elevation -1 to -3: the least first",
-                "spawns/west_shores: underwater pool 2: condition: elevation -21 to -4: levels are -20 to 9",
+                "spawns/west_shores: underwater pool 2: condition: elevation -21 to -4: levels are -20 to 20",
                 "spawns/west_shores: underwater pool 3: \"dusk\" isn't morning, day or night",
                 "spawns/west_shores: underwater pool 3: creature \"ghost\", no such creature",
                 "spawns/west_shores: underwater pool 3: condition: elevation 0 to 2: underwater is below level 0, never reached",
