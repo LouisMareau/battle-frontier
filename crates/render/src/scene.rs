@@ -494,6 +494,10 @@ pub struct Frame {
     /// the shapes (not the additive ones) are an editor's marks: seen through the water's
     /// surface, on the floor under it, and hidden by the rest as before
     pub marks_through_water: bool,
+    /// how much of the water is drawn: 1 as the game shows it, 0 not at all (an editor's, to
+    /// see and work on its floor); between, it's see-through by that much, the water on the
+    /// ground's shore not painted
+    pub water_opacity: f32,
     /// how what's toon looks (vertices and billboards say what is)
     pub toon: Toon,
     /// the old handhelds' pixels and colours (the game's screens ask for them, never an
@@ -516,6 +520,24 @@ pub struct Frame {
     pub pushers: Vec<Pusher>,
     /// the picture's light: its exposure and tone map, the bloom, the indirect light
     pub radiance: Radiance,
+}
+
+/// `Frame::water_opacity` from here up is the water as the game draws it (`shader.wgsl`'s
+/// `water_thinned` takes the same line)
+const WATER_FULL: f32 = 0.999;
+/// and from here down none of it is drawn
+const WATER_NONE: f32 = 0.001;
+
+/// `Frame::water_opacity` as it's drawn: 0 to 1, and right at either end near it (so the game's
+/// 1 is the water as it always was, nothing thinned)
+fn water_opacity(asked: f32) -> f32 {
+    if asked.is_nan() || asked >= WATER_FULL {
+        1.0
+    } else if asked <= WATER_NONE {
+        0.0
+    } else {
+        asked
+    }
 }
 
 /// What's cut away of the ground and what stands on it over a walker under it: in a cylinder
@@ -934,6 +956,8 @@ pub struct SceneRenderer {
     /// `mirrored`, `fold_foam`); 1 summed alone, the sun's glint as it was; 0 painted on its
     /// phase alone as they were (the `waves:0`, `waves:1` and `waves:2` hooks, to compare)
     pub waves: u8,
+    /// this frame's `Frame::water_opacity`, as `water_opacity` takes it
+    water_opacity: f32,
     ground_pipeline: wgpu::RenderPipeline,
     /// the same with what's over a walker under the ground cut away (`Frame::ceiling`)
     ground_cut_pipeline: wgpu::RenderPipeline,
@@ -1425,7 +1449,7 @@ impl SceneRenderer {
             shadow_size: SHADOW_SIZE, quality: Quality::default(), stats: DrawStats::default(),
             map_pipeline, opaque_pipeline, through_pipeline, opaque_through_pipeline, map_shadow_pipeline, height_pipeline, sprite_pipeline, sprite_shadow_pipeline, blend_pipeline, add_pipeline, blit_pipeline,
             bloom_first_pipeline, bloom_down_pipeline, bloom_up_pipeline,
-            frost_pipeline, frost_x_pipeline, frost_y_pipeline, frost_layout, frost: None, frost_generation: 0, wind_clock: WindClock::default(), waves: 4,
+            frost_pipeline, frost_x_pipeline, frost_y_pipeline, frost_layout, frost: None, frost_generation: 0, wind_clock: WindClock::default(), waves: 4, water_opacity: 1.0,
             ground_pipeline, ground_cut_pipeline, water_pipeline, water_cut_pipeline, water_absorb_pipeline, water_add_pipeline, water_absorb_cut_pipeline, water_add_cut_pipeline, water_depth_pipeline, water_depth_cut_pipeline, cutting: false, ground_layout, worlds: BTreeMap::new(), extra: vec![], fade: vec![], grass, blades,
             textures: HashMap::new(), meshes: vec![], map_name: None, spot: None, target: None, sprite_buffer: None,
             sprite_draws: vec![], blend_draws: vec![], add_draws: vec![], overlay_draws: vec![], overlay_pipeline,
@@ -2083,6 +2107,7 @@ impl SceneRenderer {
         // the clouds' shadows are the sun's: as strong as it is (a day's full, the moon's weak)
         let sun_strength = (l.sun.dot(Vec3::new(0.2126, 0.7152, 0.0722)) / 0.78).clamp(0.2, 1.0);
         self.cutting = frame.ceiling.is_some_and(|c| c.amount > 0.0);
+        self.water_opacity = water_opacity(frame.water_opacity);
         let globals = Globals {
             view_proj: frame.view_proj.to_cols_array_2d(),
             light_view_proj: light_view_proj.to_cols_array_2d(),
@@ -2095,7 +2120,7 @@ impl SceneRenderer {
             params: [l.fog_far, shadows as u32 as f32, (!self.output_srgb) as u32 as f32, 0.0],
             camera: frame.camera_pos.extend(1.0).to_array(),
             world: [0.0, 0.0, self.worlds.values().next().map(|w| w.level_height).unwrap_or(2.0), frame.time],
-            editor: [frame.grid as u32 as f32, if frame.focus.is_some() { frame.dim.clamp(0.0, 1.0) } else { 0.0 }, 0.0, 0.0],
+            editor: [frame.grid as u32 as f32, if frame.focus.is_some() { frame.dim.clamp(0.0, 1.0) } else { 0.0 }, self.water_opacity, 0.0],
             shadow: shadow_params(&light_view_proj, self.shadow_size),
             focus: frame.focus.unwrap_or([0.0; 4]),
             light_count: [l.lights.len().min(MAX_LIGHTS) as f32, 0.0, 0.0, 0.0],
@@ -2556,8 +2581,11 @@ impl SceneRenderer {
             // the water's surface where it's solid (a water cell right at it), before the
             // ground: what's under it goes unshaded. Over a deeper floor it's see-through:
             // drawn over it in the see-through pass
-            pass.set_pipeline(if self.cutting { &self.water_cut_pipeline } else { &self.water_pipeline });
-            self.draw_water(&mut pass, &eye, &slot, &mut stats);
+            // (none while an editor thins it: see-through all over, `at_surface`)
+            if self.water_opacity >= WATER_FULL {
+                pass.set_pipeline(if self.cutting { &self.water_cut_pipeline } else { &self.water_pipeline });
+                self.draw_water(&mut pass, &eye, &slot, &mut stats);
+            }
             // the ground last, its cliffs too: what stands on it hides most of it, and its
             // shader is the costliest (cut over a walker under it only when there is one)
             pass.set_pipeline(if self.cutting { &self.ground_cut_pipeline } else { &self.ground_pipeline });
@@ -2612,8 +2640,9 @@ impl SceneRenderer {
             }
         }
         // the water over a floor deeper than its surface, see-through: what it lets through of
-        // what's under it (multiplied in), then its own light (added on)
-        if !self.worlds.is_empty() {
+        // what's under it (multiplied in), then its own light (added on); none at all while an
+        // editor hides it
+        if !self.worlds.is_empty() && self.water_opacity > WATER_NONE {
             let (through, light) = if self.cutting { (&self.water_absorb_cut_pipeline, &self.water_add_cut_pipeline) } else { (&self.water_absorb_pipeline, &self.water_add_pipeline) };
             // (moved by its waves: its nearest surface's depth first)
             if self.waves >= 4 {
@@ -2987,6 +3016,7 @@ mod tests {
             dim: 0.0,
             overlays: vec![],
             marks_through_water: false,
+            water_opacity: 1.0,
             toon: Toon::default(),
             retro: Retro::default(),
             frost: false,
@@ -3980,6 +4010,110 @@ mod tests {
             assert!(apart(&bare, &as_before, 3.5, 4.5) <= 6, "drawn as any shape, the water hides it");
             assert!(apart(&bare, &marked, 8.5, 8.5) <= 6, "the roof hides the one under it");
             assert!(apart(&bare, &marked, 5.5, 2.5) <= 6, "the water's left as it was where there's no mark");
+        }
+    }
+
+    /// `Frame::water_opacity` as it's drawn: the game's 1 (and anything a hair under it, or
+    /// not a number) is 1, a hair over 0 is 0, the rest kept, all in 0 to 1
+    #[test]
+    fn water_opacity_is_snapped_at_its_ends() {
+        assert_eq!(water_opacity(1.0), 1.0);
+        assert_eq!(water_opacity(0.9995), 1.0);
+        assert_eq!(water_opacity(7.0), 1.0);
+        assert_eq!(water_opacity(f32::NAN), 1.0);
+        assert_eq!(water_opacity(0.0), 0.0);
+        assert_eq!(water_opacity(0.0005), 0.0);
+        assert_eq!(water_opacity(-3.0), 0.0);
+        assert_eq!(water_opacity(0.2), 0.2);
+        // the shader thins it under the same line the CPU draws it whole from
+        assert!(SHADER.contains("return g.editor.z < 0.999;"), "water_thinned at WATER_FULL");
+        assert_eq!(WATER_FULL, 0.999);
+    }
+
+    /// An editor can hide the water or see through it to its floor (`Frame::water_opacity`): a
+    /// 12 x 12 sea, its floor at -10 (deeper than the water lets anything through), its surface
+    /// at 0, looked at from above. At 1 the floor is hidden by the water; at 0 the picture is the
+    /// floor's with no water at all; at 0.2 the floor shows, nearer that than the water at 1;
+    /// and a hair under 1 is the water at 1, the same picture.
+    #[test]
+    fn an_editor_hides_the_water_or_sees_through_it_to_its_floor() {
+        let _turn = turn();
+        let devices: Vec<_> = [gpu(), webgl_limits(), gl()].into_iter().flatten().collect();
+        if devices.is_empty() {
+            eprintln!("no GPU here: the water hidden for an editor not checked");
+        }
+        for (device, queue) in devices {
+            let n = 12i32;
+            let deep = -10i8;
+            let mut cells = vec![];
+            for _ in -1..=n {
+                for _ in -1..=n {
+                    cells.extend_from_slice(&[0, deep as u8, 255, 255]);
+                }
+            }
+            // the palette (as `marks_under_the_water_show_through_it...`'s): water 1
+            let mut palette = vec![0u8; 19 * 4];
+            palette[..16].copy_from_slice(&[180, 160, 120, 255, 170, 150, 110, 255, 1, 128, 1, 0, 90, 80, 60, 255]);
+            let quads = |y: f32| {
+                let (mut v, mut i) = (vec![], vec![]);
+                for z in 0..n {
+                    for x in 0..n {
+                        let base = v.len() as u32;
+                        for (dx, dz) in [(0, 0), (1, 0), (1, 1), (0, 1)] {
+                            v.push(MapVertex { pos: [(x + dx) as f32, y, (z + dz) as f32], normal: [0.0, 1.0, 0.0], uv: [x as f32 + 0.5, z as f32 + 0.5], color: [1.0, 1.0, 1.0, 0.0], toon: 0.0, wind: [0; 4] });
+                        }
+                        i.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+                    }
+                }
+                (v, i)
+            };
+            // the sea, and the same floor with no water over it
+            let scene = |water: bool| {
+                let mut r = SceneRenderer::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
+                r.set_world_ground(&device, &queue, "sea", &WorldGround { cells: &cells, size: [(n + 2) as u32, (n + 2) as u32], palette: &palette, palette_width: 1, level_height: 1.0 });
+                r.set_world_place("sea", Place::default());
+                let (v, i) = quads(f32::from(deep));
+                r.set_chunk(&device, "sea", "tops", (0, 0), &[(WHITE.to_string(), v, i)]);
+                if water {
+                    let (v, i) = quads(0.0);
+                    r.set_chunk(&device, "sea", WATER, (0, 0), &[(WHITE.to_string(), v, i)]);
+                }
+                r
+            };
+            let mut frame = frame_of(vec![]);
+            let eye = Vec3::new(6.0, 24.0, 6.5);
+            frame.view_proj = Mat4::perspective_rh(0.8, 1.0, 0.1, 100.0) * Mat4::look_at_rh(eye, Vec3::new(6.0, f32::from(deep), 6.0), Vec3::Y);
+            frame.camera_pos = eye;
+            frame.radiance = Radiance { bloom: 0.0, gi: 0.0, ..Radiance::default() };
+            let size = 128u32;
+            let mut dry = scene(false);
+            let floor = pixels_of(&mut dry, &device, &queue, &frame, size);
+            let mut r = scene(true);
+            let mut at = |opacity: f32| {
+                frame.water_opacity = opacity;
+                pixels_of(&mut r, &device, &queue, &frame, size)
+            };
+            let (full, hair, clear, hidden) = (at(1.0), at(0.9995), at(0.2), at(0.0));
+            // how far two pictures are apart, a pixel's channels on average, over the middle
+            // (the floor under the open water, away from the map's edges)
+            let apart = |a: &[u8], b: &[u8]| {
+                let (lo, hi) = (size as usize / 4, size as usize * 3 / 4);
+                let mut sum = 0i64;
+                for y in lo..hi {
+                    for x in lo..hi {
+                        let i = (y * size as usize + x) * 4;
+                        sum += (0..3).map(|c| (a[i + c] as i64 - b[i + c] as i64).abs()).sum::<i64>();
+                    }
+                }
+                sum as f32 / ((hi - lo) * (hi - lo) * 3) as f32
+            };
+            let (water, thin, none) = (apart(&full, &floor), apart(&clear, &floor), apart(&hidden, &floor));
+            eprintln!("from the floor with no water: the water at 1 {water:.2}, at 0.2 {thin:.2}, hidden {none:.2}");
+            assert!(water > 10.0, "at 1 the water hides a floor 10 levels down: {water:.2}");
+            assert!(none < 0.5, "hidden, the picture is the floor's as if there were no water: {none:.2}");
+            assert!(thin < water * 0.5, "see-through at 0.2, the floor comes up: {thin:.2} against {water:.2}");
+            assert!(thin > none, "but the water still tints it: {thin:.2}");
+            assert_eq!(full, hair, "a hair under 1 is the water as the game draws it");
         }
     }
 

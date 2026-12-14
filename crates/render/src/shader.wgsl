@@ -20,7 +20,7 @@ struct Globals {
     params: vec4<f32>,       // x: fog end, y: shadows on, z: encode sRGB in the blit
     camera: vec4<f32>,
     world: vec4<f32>,        // the map: x: width, y: height (cells), z: level height, w: time (s)
-    editor: vec4<f32>,       // x: grid lines on, y: darken cells outside the focus
+    editor: vec4<f32>,       // x: grid lines on, y: darken cells outside the focus, z: how much of the water is drawn (`water_thinned`)
     shadow: vec4<f32>,       // x: normal offset (world), y: depth margin (light depth), z: a texel (uv)
     focus: vec4<f32>,        // the editor's focus box: x0, z0, x1, z1 (when editor.y is on)
     light_count: vec4<f32>,  // x: how many lamps
@@ -2305,6 +2305,10 @@ fn at_surface(i: MapOut) -> bool {
     let cell = cell_under(i);
     let own = cell_at(cell);
     let lh = g.world.z;
+    // (the water thinned for an editor: see-through all over, its floor drawn by the ground)
+    if (water_thinned()) {
+        return false;
+    }
     return water_kind(own.x) > 0 && place.offset.y + f32(own.y) * lh >= i.rest.y - 0.01 * lh && !over_bevel(cell, i.world.xz - place.offset.xz - vec2<f32>(cell));
 }
 
@@ -2373,7 +2377,28 @@ fn water_layer(i: MapOut) -> WaterLayer {
     let under = depth_under(p, i.rest.y);
     let gr = water(water_kind_of(sea), sea, pg, min(sh.d + shore_wobble(pg), 0.0), sh.land, depth_shade(painted_depth(under, shore_wobble(pg))), smoothstep(0.0, 1.0, sh.abyss), under * g.world.z);
     let floor = floor_through(i.world, i.rest.y);
-    return layered(i, gr, floor.through, vec3<f32>(0.0), under, sh.abyss, own_cell, fc, vec3<f32>(floor.xz, select(under, floor.depth, floor.depth > 0.0)));
+    return thinned(layered(i, gr, floor.through, vec3<f32>(0.0), under, sh.abyss, own_cell, fc, vec3<f32>(floor.xz, select(under, floor.depth, floor.depth > 0.0))));
+}
+
+// An editor's water, to see and work on its floor (`Frame::water_opacity`, `g.editor.z`): 1
+// as the game draws it; under that it's thinned, the water over a floor at its surface
+// see-through too (`at_surface`) and the water no longer painted on the ground (`ground_color`);
+// at 0 it isn't drawn at all (the CPU skips it)
+fn water_thinned() -> bool {
+    return g.editor.z < 0.999;
+}
+
+// the see-through water as much as `g.editor.z` says: lets more of its floor through, puts less
+// of its own light on (unchanged at 1)
+fn thinned(w: WaterLayer) -> WaterLayer {
+    if (!water_thinned()) {
+        return w;
+    }
+    let shown = clamp(g.editor.z, 0.0, 1.0);
+    var o: WaterLayer;
+    o.through = vec3<f32>(1.0) - shown * (vec3<f32>(1.0) - w.through);
+    o.add = shown * w.add;
+    return o;
 }
 
 // the water's normal `n` (pointing up) on a surface tilted `lift` more (its slope: x, z;
@@ -2605,6 +2630,8 @@ fn ground_color(own_cell: vec2<i32>, own: vec2<i32>, p: vec2<f32>, pg: vec2<f32>
             }
         }
     }
+    // (none on the ground while an editor thins the water: the land drawn as it is)
+    wet = wet && !water_thinned();
     if (wet) {
         // out on the water, or where it meets the land: the water's edge runs along the
         // shore's field, wavering; up a beach, the swash, and the water drawn back down it
@@ -2643,7 +2670,7 @@ fn ground_color(own_cell: vec2<i32>, own: vec2<i32>, p: vec2<f32>, pg: vec2<f32>
     // into the cells round it), the swash reaching it: the water its cell is near, on its
     // own level (the field's fourth: that water's terrain, plus one; none on a floor under the
     // sea)
-    if (!wet && !under && is_beach(drawn)) {
+    if (!wet && !under && is_beach(drawn) && !water_thinned()) {
         let size = vec2<i32>(textureDimensions(shore)) - vec2<i32>(1, 1);
         let nt = i32(round(textureLoad(shore, clamp(own_cell + vec2<i32>(1, 1), vec2<i32>(0, 0), size), 0).a)) - 1;
         if (nt >= 0) {

@@ -7,7 +7,7 @@ The map editor and its windows: the top bar and panels, each tool, auto-save, th
 The editor (the main menu's Editor, or `--maps`) opens on the map it last had, else the one
 games start on. Its top bar has its buttons in groups by kind, each in a border of its own
 (where it is: Maps and Menu; which map; Save, Auto-save, Undo and Redo; Sign in and Publish;
-Claude sign-in; how it shows: the time, Lamps, Sounds, Animate, Grid, Fit;
+Claude sign-in; how it shows: the time, Lamps, Sounds, Animate, Water, Grid, Fit;
 Creatures, Debug and Walk; the panels' toggles at its right end), a whole group going on to
 the next row when one doesn't fit. Its
 **Menu** goes back to the main menu, to the **Content** (every
@@ -36,6 +36,29 @@ the names away, leaving the icons); right-clicking one pings its panel, opening 
 closed: shaken a moment, rings round it (coming in from a docked one's edges, going out round a
 window). The layout is kept as it was left, after a restart or a reload (the browser's storage,
 or `build/save/` on the desktop).
+
+## Water: seeing the floor under the sea
+
+The sea hides what lies under it: past about 5 levels down the water's shading leaves no floor to see. The **Water** choice in the top bar's view group (between Animate and Grid) lets you see and work on the ocean floor. It has four modes:
+
+| Mode | The water is |
+|---|---|
+| **Auto** (the default) | thinned to a faint tint while you work under it, normal otherwise |
+| **Normal** | drawn as the game draws it, at every level |
+| **See-through** | always thinned to a faint tint (a fifth of its strength) |
+| **Hidden** | not drawn at all: the floor, the shore and your marks show as on dry land |
+
+**Auto** thins the water when the editor is not on foot and any of these holds:
+
+- the level is below 0;
+- the Ground tool is on and its brush paints the Abyss or a water terrain;
+- the Zones tool has an underwater pool picked.
+
+Otherwise, and always on foot (Walk), Auto leaves the water normal. Normal, See-through and Hidden are fixed: they hold at any level and on foot, so they override Auto.
+
+A change fades in over about a third of a second instead of popping. With the water thinned or hidden, the shore's wet band and swash draw as their own terrain (sand on a beach), and a shallow cell is see-through like a deep one. The pointer already picks the floor cell under the water, so painting, digging, placing, selecting, undo and redo work the same as on land; the tools' marks and selection outlines show through the water, and in Hidden at full strength. The choice is kept between runs (the browser's storage, or `build/save/` on the desktop) and is not written into the map. There is no hotkey.
+
+Two limits: with the water hidden, the Abyss's top and the underwater cliff faces still show in the sea's blue instead of as a dark void; and the Dig tool still refuses water floors ("water can't be dug"), which limits digging under the sea. The first is card B-44, the second E-373.
 
 ## Ground
 

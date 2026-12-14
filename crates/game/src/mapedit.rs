@@ -44,6 +44,7 @@ mod terrains;
 mod templates;
 mod timeline;
 mod trample;
+mod underwater;
 mod walk;
 mod welcome;
 mod worlds;
@@ -270,6 +271,8 @@ pub struct MapEditor {
     /// the browser)
     autosave: saving::Autosave,
     kept_window: saving::KeptWindow,
+    /// the top bar's Water (kept between runs) and how much of the water is drawn now
+    water: underwater::WaterView,
     /// the terrains changed here (what grows through them: `growth.rs`; made, duplicated or
     /// edited: `terrains.rs`), to save
     terrains_dirty: std::collections::BTreeSet<String>,
@@ -918,6 +921,7 @@ impl MapEditor {
             claude: Default::default(),
             autosave: Default::default(),
             kept_window: Default::default(),
+            water: Default::default(),
             terrains_dirty: Default::default(),
             terrain_window: Default::default(),
             prop,
@@ -2079,6 +2083,7 @@ impl MapEditor {
                     if animate.clicked() {
                         self.animate = !self.animate;
                     }
+                    self.water_toggle(ui);
                     if ui.selectable_label(self.grid, "Grid").on_hover_text("Cell lines on the ground (G)").clicked() {
                         self.grid = !self.grid;
                     }
@@ -3650,6 +3655,8 @@ impl MapEditor {
             overlays,
             // the tools' marks on the floor under the water: seen through its surface
             marks_through_water: true,
+            // the water thinned or hidden to work under it (the top bar's Water)
+            water_opacity: self.water_opacity(now),
             toon: crate::stage::toon_look(&self.toon_settings()),
             // the pixelation's pixels grow and shrink with the camera
             retro: render::scene::Retro { zoom: pixel_zoom, ..self.retro },
