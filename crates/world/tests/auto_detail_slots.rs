@@ -1,5 +1,5 @@
 //! The auto-detail layer's railing slots on the railings golden's own inputs (every committed
-//! map and the fixture house): its hole edges are `bake::railed_edges` edge for edge, and the
+//! map and the railed fixture maps): its hole edges are `bake::railed_edges` edge for edge, and the
 //! vertices of each group are `railings::junctions` point for point, so the port of railings
 //! onto the layer starts from the same graph.
 
@@ -19,19 +19,25 @@ fn content() -> Content {
     content
 }
 
-/// The committed maps and the fixture house, as the editor decodes them.
+/// The railed fixture maps under `tests/fixtures/maps`, so the test never rests on a committed
+/// map keeping a railed building.
+const FIXTURES: [&str; 2] = ["railed_gallery", "railed_house"];
+
+/// The committed maps and the fixture maps, as the editor decodes them.
 fn maps(content: &Content) -> Vec<WorldMap> {
     let mut out: Vec<WorldMap> = content.maps.iter().map(WorldMap::from_record).collect();
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/maps/railed_house.json");
-    let house: Map = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-    out.push(WorldMap::from_record(&house));
+    for id in FIXTURES {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/fixtures/maps/{id}.json"));
+        let map: Map = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        out.push(WorldMap::from_record(&map));
+    }
     out
 }
 
 #[test]
 fn hole_slots_are_the_railed_edges_and_their_junctions() {
     let content = content();
-    let mut floors = 0;
+    let mut railed: Vec<String> = Vec::new();
     for map in maps(&content) {
         let edges = auto_detail::hole_edges(&map, &content);
         let at_wall = |source: &str, p: (i32, i32)| {
@@ -48,7 +54,7 @@ fn hole_slots_are_the_railed_edges_and_their_junctions() {
                 let shift = |p: (i32, i32)| (p.0 + b.at[0], p.1 + b.at[1]);
                 let slab = b.level as i32 + f as i32 * content::FLOOR_LEVELS as i32;
                 for (style, mine) in railings::by_style(&want) {
-                    floors += 1;
+                    railed.push(map.id.clone());
                     let spans: Vec<railings::Span> = railings::spans(&mine).into_iter().map(|(a, c)| (shift(a), shift(c))).collect();
                     let got: Vec<railings::Span> = edges.iter().filter(|e| e.source == source && e.style == style).map(|e| auto_detail::ends(e.at)).collect();
                     let mut sorted = got.clone();
@@ -67,5 +73,8 @@ fn hole_slots_are_the_railed_edges_and_their_junctions() {
             }
         }
     }
-    assert!(floors >= 2, "the committed maps and the fixture house have railed floors: {floors}");
+    // every fixture has railed floors of its own, whatever the committed maps hold
+    for id in FIXTURES {
+        assert!(railed.iter().any(|m| m == id), "the fixture map {id} has no railed floor: railed {railed:?}");
+    }
 }

@@ -1,6 +1,6 @@
 //! Railings baked into the map's `modules` as detail records: a map's railings saved
 //! (`WorldMap::records`) and read again (`WorldMap::from_chunks`) are the ones laid, on every
-//! committed map and the fixture house, with the detail layer's `wfc` header; and the detail
+//! committed map and the railed fixture maps, with the detail layer's `wfc` header; and the detail
 //! seed (`bake::detail_salt`) moves only railings, from 0 (the floors' own seeds, what the
 //! railings golden pins) on.
 
@@ -19,13 +19,20 @@ fn content() -> Content {
     content
 }
 
-/// The committed maps and the fixture house, decoded (a chunked map from its chunk files).
+/// The railed fixture maps under `tests/fixtures/maps`, each with railed holes of its own, so
+/// the test never rests on a committed map keeping a railed building (the house last: the seed
+/// test below takes it).
+const FIXTURES: [&str; 2] = ["railed_gallery", "railed_house"];
+
+/// The committed maps and the fixture maps, decoded (a chunked map from its chunk files).
 fn maps(content: &Content) -> Vec<WorldMap> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut out: Vec<WorldMap> = content.maps.iter().map(|m| WorldMap::from_chunks(m, &content::disk::read_chunks(&root, Space::Content, m).unwrap())).collect();
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/maps/railed_house.json");
-    let house: Map = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-    out.push(WorldMap::from_record(&house));
+    for id in FIXTURES {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/fixtures/maps/{id}.json"));
+        let map: Map = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        out.push(WorldMap::from_record(&map));
+    }
     out
 }
 
@@ -37,7 +44,7 @@ fn railings(map: &WorldMap) -> Vec<Vec<content::RailingPut>> {
 #[test]
 fn railings_are_saved_as_detail_records_and_read_back() {
     let content = content();
-    let mut railed = 0;
+    let mut railed = Vec::new();
     for mut map in maps(&content) {
         for b in map.buildings.iter_mut() {
             for f in b.floors.iter_mut() {
@@ -53,7 +60,7 @@ fn railings_are_saved_as_detail_records_and_read_back() {
         assert_eq!(records, pieces, "{}: each piece a detail record", map.id);
         assert!(header.buildings.iter().all(|b| b.floors.iter().all(|f| f.railings.is_empty())), "{}: none left on the floors", map.id);
         if pieces > 0 {
-            railed += 1;
+            railed.push(map.id.clone());
             assert_eq!(header.wfc.get("detail"), Some(&Wfc { seed: 0, v: WFC_VERSION }), "{}", map.id);
             assert!(header.format >= content::WFC_FORMAT, "{}: format {}", map.id, header.format);
         } else {
@@ -69,7 +76,33 @@ fn railings_are_saved_as_detail_records_and_read_back() {
         let said: Vec<String> = c.validate().into_iter().filter(|p| p.starts_with(&format!("maps/{}:", map.id)) && (p.contains("railing") || p.contains("detail"))).collect();
         assert!(said.is_empty(), "{said:?}");
     }
-    assert!(railed >= 2, "the committed maps and the fixture house have railings: {railed}");
+    // every fixture lays railings of its own, whatever the committed maps hold
+    for id in FIXTURES {
+        assert!(railed.iter().any(|m| m == id), "the fixture map {id} lays no railings: railed {railed:?}");
+    }
+}
+
+/// The gallery fixture is what keeps the test above from resting on the house alone: its upper
+/// floor lays wood and stone railings, some past half the map's width (a detail record's place
+/// is in half cells, twice the width), and the content check says nothing of them.
+#[test]
+fn the_gallery_fixture_lays_wood_and_stone_railings_across_the_map() {
+    let content = content();
+    let mut map = maps(&content).into_iter().find(|m| m.id == "railed_gallery").unwrap();
+    let b = &map.buildings[0];
+    let cells = bake::floor_cells(b, 1, &content);
+    let mut styles: Vec<String> = world::railings::by_style(&bake::railed_edges(b, 1, &cells.open, &cells.wells)).into_iter().map(|(s, _)| s.to_string()).collect();
+    styles.sort();
+    assert_eq!(styles, ["stone", "wood"], "railed_gallery: its upper floor's railing styles");
+    assert!(bake::bake_buildings(&mut map.buildings, &content).failed.is_empty(), "railed_gallery: laid");
+    assert!(!railings(&map)[1].is_empty(), "railed_gallery: its upper floor lays railings");
+    let (header, chunks) = map.records();
+    let detail: Vec<[i32; 2]> = header.cells(&chunks).modules.iter().filter(|p| p.layer == ModuleLayer::Detail).map(|p| p.at).collect();
+    assert!(detail.iter().any(|at| at[0] > map.width as i32), "railed_gallery: a railing past half the map's width: {detail:?}");
+    let mut c = content.clone();
+    c.maps.put(header, Space::Content);
+    let said: Vec<String> = c.validate().into_iter().filter(|p| p.starts_with("maps/railed_gallery:")).collect();
+    assert!(said.is_empty(), "{said:?}");
 }
 
 #[test]

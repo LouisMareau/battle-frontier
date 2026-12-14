@@ -532,6 +532,13 @@ fn bad_lists_and_a_stale_module_are_said() {
             "{word}:\n{p:#?}"
         );
     }
+    // a detail record's place is in half cells: twice the width and height is on the map
+    let off = |x: i32, z: i32| -> Vec<String> {
+        let edit = |m: &mut Map| m.modules.push(ModulePut { layer: ModuleLayer::Detail, ..laid("wall_run", x, z, 1, 0) });
+        with(&edit).into_iter().filter(|p| p.contains("off the map")).collect()
+    };
+    assert!(off(12, 8).is_empty(), "{:?}", off(12, 8));
+    assert_eq!(off(13, 8), ["maps/hillside: modules: detail node [13, 8] is off the map (half cells 0 to 12, 0 to 8)"]);
     // a chunked map keeps its lists in the chunk files
     let chunked = Map {
         chunk: 8,

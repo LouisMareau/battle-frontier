@@ -1351,12 +1351,14 @@ mod tests {
     }
 
     /// Every map of the game's (`BF_MAPS_ROOT`: another tree's) through the engine's map and
-    /// back: the same record and chunk files, word for word; its levels the old ones (0 up).
+    /// back: the same record and chunk files, word for word; its levels the world's
+    /// (`settings/world.json`: min_level to max_level, or the Abyss).
     #[test]
     fn the_games_maps_go_through_the_engine_unchanged() {
         use std::path::{Path, PathBuf};
         let root = std::env::var_os("BF_MAPS_ROOT").map(PathBuf::from).unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."));
         let text = |p: &Path| std::fs::read_to_string(p).unwrap().replace("\r\n", "\n");
+        let world: content::Settings = serde_json::from_str(&text(&root.join("content/data/settings/world.json"))).unwrap();
         let mut seen = vec![];
         for entry in std::fs::read_dir(root.join("content/data/maps")).unwrap().flatten() {
             let path = entry.path();
@@ -1367,7 +1369,9 @@ mod tests {
             let m: Map = serde_json::from_str(&was).unwrap();
             let chunks = if m.chunked() { content::disk::read_chunks(&root, content::Space::Content, &m).unwrap() } else { vec![] };
             let w = WorldMap::from_chunks(&m, &chunks);
-            assert!(w.level.iter().all(|&l| l >= 0), "{}: an old map's levels", m.id);
+            if let Some(i) = w.level.iter().position(|&l| !world.cell_level_ok(l)) {
+                panic!("{}: level {} at {}, {}: the world's are {} to {}, or the Abyss", m.id, w.level[i], i % w.width, i / w.width, world.min_level, world.max_level);
+            }
             let (header, again) = w.records();
             assert_eq!(content::to_text(&header), was, "{}: its record", m.id);
             let mut files: Vec<(String, String)> = chunks.iter().map(|c| format!("{}_{}.json", c.chunk[0], c.chunk[1])).map(|f| { let t = text(&path.with_extension("").join(&f)); (f, t) }).collect();

@@ -1,0 +1,72 @@
+{
+  "id": "railed_gallery",
+  "name": "Railed gallery",
+  "width": 14,
+  "height": 12,
+  "legend": {
+    "g": "grass"
+  },
+  "terrain": [
+    "gggggggggggggg",
+    "gggggggggggggg",
+    "gggggggggggggg",
+    "gggggggggggggg",
+    "gggggggggggggg",
+    "gggggggggggggg",
+    "gggggggggggggg",
+    "gggggggggggggg",
+    "gggggggggggggg",
+    "gggggggggggggg",
+    "gggggggggggggg",
+    "gggggggggggggg"
+  ],
+  "levels": [
+    "00000000000000",
+    "00000000000000",
+    "00000000000000",
+    "00000000000000",
+    "00000000000000",
+    "00000000000000",
+    "00000000000000",
+    "00000000000000",
+    "00000000000000",
+    "00000000000000",
+    "00000000000000",
+    "00000000000000"
+  ],
+  "buildings": [
+    {
+      "id": "hall",
+      "name": "Hall",
+      "at": [2, 2],
+      "level": 0,
+      "cells": ["########", "########", "########", "########", "########", "########"],
+      "wall": "log_wall",
+      "inner_wall": "plaster_wall",
+      "roof": "slate_roof",
+      "floors": [
+        {
+          "tile": "wood_floor",
+          "openings": [
+            { "prop": "double_door", "cell": [3, 5], "side": "s", "width": 2 }
+          ]
+        },
+        {
+          "tile": "wood_floor",
+          "holes": [
+            { "cell": [2, 2], "railing": "wood" },
+            { "cell": [3, 2], "railing": "wood" },
+            { "cell": [4, 2], "railing": "wood" },
+            { "cell": [5, 2], "railing": "wood" },
+            { "cell": [2, 3], "railing": "wood" },
+            { "cell": [3, 3], "railing": "wood" },
+            { "cell": [4, 3], "railing": "wood" },
+            { "cell": [5, 3], "railing": "wood" },
+            { "cell": [7, 0], "railing": "stone" },
+            { "cell": [7, 1], "railing": "stone" }
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -1327,8 +1327,14 @@ impl Content {
             for b in m.blocks.iter().filter(|b| b.at[0] < 0 || b.at[1] < 0 || b.at[0] >= m.width as i32 || b.at[1] >= m.height as i32) {
                 out.push(format!("{at}: the block at {}, {} is off the map", b.at[0], b.at[1]));
             }
-            for p in m.modules.iter().filter(|p| p.at[0] < 0 || p.at[1] < 0 || p.at[0] > m.width as i32 || p.at[1] > m.height as i32) {
-                out.push(format!("{at}: modules: {} node [{}, {}] is off the map (nodes 0 to {}, 0 to {})", p.layer.name(), p.at[0], p.at[1], m.width, m.height));
+            // a node 0 to the width and height; a detail record's place, in half cells, twice that
+            for p in &m.modules {
+                let k = p.per_cell();
+                let (w, h) = (k * m.width as i32, k * m.height as i32);
+                if p.at[0] < 0 || p.at[1] < 0 || p.at[0] > w || p.at[1] > h {
+                    let unit = if k == 2 { "half cells" } else { "nodes" };
+                    out.push(format!("{at}: modules: {} node [{}, {}] is off the map ({unit} 0 to {w}, 0 to {h})", p.layer.name(), p.at[0], p.at[1]));
+                }
             }
             out.extend(solver_order(&m.blocks, &m.strokes, &m.modules).into_iter().map(|p| format!("{at}: {p}")));
         }
