@@ -30,8 +30,8 @@ side count as that side; the dropped one goes innermost, by the view), or anywhe
 float it where it's dropped; drag a window by its title bar onto a side to dock it the same
 way; or its header's float button, a window's dock button (it docks on the side it's nearest);
 drag a docked one's edge to size it. The Toolbox, the Inspector and the Assets
-come docked, the rest closed (the Requests, the Post-processing, the Abilities and the Builds in windows).
-Each has its toggle at the top bar's right end, its icon and name (the chevron before them folds
+come docked, the rest closed (the Requests, the Post-processing, the Abilities, the Builds and the JSON in windows).
+Each has its toggle at the top bar's right end (Toolbox, Inspector, Assets, World, Timeline, Requests, Post-processing, Abilities, Builds, JSON), its icon and name (the chevron before them folds
 the names away, leaving the icons); right-clicking one pings its panel, opening it if it's
 closed: shaken a moment, rings round it (coming in from a docked one's edges, going out round a
 window). The layout is kept as it was left, after a restart or a reload (the browser's storage,
@@ -596,3 +596,20 @@ as it was (leaving or closing the editor cancels one going on too). A build leav
 `battle-frontier-build.json` in its folder, listing what it made: the next build into it
 replaces those, and only those (a name the folder has of its own is refused, never written
 over). The settings are kept (`build/save/editor_build.json`).
+
+## JSON
+
+**JSON** (a toggle at the top bar's right end; `crates/game/src/mapedit/json.rs`; it opens as a window on the right) shows the files the open map is saved as, word for word as Save writes them, and lets you edit them as text. The **picker** at its top lists the **Map record** (`content/data/maps/<id>.json`), each **Chunk x,z** square of a chunked map (`content/data/maps/<id>/<x>_<z>.json`; a blank square has no file, so it isn't listed) and the **World** the map belongs to (`content/data/worlds/<id>.json`, when it is in one). One file at a time is in the box, since a square runs to tens of kilobytes. Under the buttons are the file's path and its size in bytes. **Copy** puts the whole text on the clipboard. The text is made again whenever the map changes (a brush stroke, Undo, another map opened) and while a change goes on, so it follows what you do on the map.
+
+Type in the box, then **Apply** (or Ctrl+Enter; Apply is lit with a dot while there is text to apply). A map record or a square becomes the map at once, as one change: **Undo** takes the whole edit back, and Auto-save, **Save** and **Publish** treat it as any other edit (the file Save writes is the one the box shows after Apply). The world becomes the world's draft instead, with no Undo step: the status line says "Save to keep the world", and the **World** panel's **Save world** button writes it. Text that only differs in white space says "Nothing to apply".
+
+An Apply that is refused changes nothing and says why in red under the box; the text stays as typed, to be put right:
+
+- JSON that can't be read, with its line and column.
+- Text the content check finds a problem in that the file as it is didn't have (a level out of range, a row too long, a row too short for the square). A map that is already wrong somewhere, route_1 for one, can still be edited elsewhere.
+- A changed `id`, for a map, a square or a world: it is the file's name, and a new one would save a second file. A square's `map` and `chunk` place, and a record's `chunk` size, can't change either.
+- A square the map no longer has: Reload, then pick again.
+
+If the map changes while the box holds text you haven't applied (a brush stroke, Undo), the typing is kept and the panel says "The map changed; Reload to see it". **Reload** puts the file as the map is now over the typing. Picking another file in the picker drops the typing too.
+
+The **Content** browser's JSON (the Menu's Content, one record's text) is now selectable and copyable text too, though still read-only: records of creatures, moves and the other collections are not edited from the editor yet.

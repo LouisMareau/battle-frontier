@@ -213,9 +213,10 @@ impl Browser {
                 });
             }
             ui.add_space(6.0);
-            egui::ScrollArea::vertical().show(ui, |ui| {
+            egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
+                // the record's text, to read, select and copy (`&str`: egui's read-only buffer)
                 let text = serde_json::to_string_pretty(&json).unwrap_or_default();
-                ui.add(egui::Label::new(RichText::new(text).monospace().size(12.0)).wrap());
+                ui.add(egui::TextEdit::multiline(&mut text.as_str()).code_editor().desired_width(f32::INFINITY));
             });
         });
         back

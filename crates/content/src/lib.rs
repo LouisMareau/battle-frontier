@@ -356,6 +356,64 @@ fn solver_order(blocks: &[Block], strokes: &[Stroke], modules: &[ModulePut]) -> 
     out
 }
 
+/// What's wrong with one chunk file of a chunked map, read as the square `cx`, `cz`
+/// (`<cx>_<cz>.json`): the check's lines for it (`disk::check_chunks` says them for every
+/// file on disk; the editor's JSON panel for a square edited by hand).
+pub fn check_chunk(m: &Map, c: &Chunk, (cx, cz): (i32, i32), world: &Settings) -> Vec<String> {
+    let at = format!("maps/{}", m.id);
+    let name = format!("{cx}_{cz}.json");
+    let mut out = vec![];
+    if c.map != m.id || c.chunk != [cx, cz] {
+        out.push(format!("{at}: chunk {name} says it's {} {:?}", c.map, c.chunk));
+    }
+    let n = m.chunk as usize;
+    let shape = |rows: &[Vec<u8>]| rows.len() <= n && rows.iter().all(|r| r.len() <= n);
+    let level_shape = c.levels.len() <= n && c.levels.iter().all(|r| r.len() <= n);
+    if c.terrain.len() > n || c.terrain.iter().any(|r| r.len() > n) || !level_shape || !shape(&c.areas) || !shape(&c.zones) {
+        out.push(format!("{at}: chunk {name} has rows past {n} cells"));
+    }
+    if c.terrain.iter().flatten().any(|&t| t as usize >= m.terrains.len()) {
+        out.push(format!("{at}: chunk {name} uses a terrain past the map's list of {}", m.terrains.len()));
+    }
+    if c.levels.iter().flatten().any(|&l| !world.cell_level_ok(l)) {
+        out.push(format!("{at}: chunk {name}: levels must be {} to {}, or the Abyss ({ABYSS})", world.min_level, world.max_level));
+    }
+    if c.areas.iter().flatten().any(|&a| a as usize > m.tree_areas.len()) {
+        out.push(format!("{at}: chunk {name} names a tree area the map doesn't have"));
+    }
+    if c.zones.iter().flatten().any(|&z| z as usize > m.zones.len()) {
+        out.push(format!("{at}: chunk {name} names a zone the map doesn't have"));
+    }
+    for v in c.voids.iter().filter(|v| !(0..n as i32).contains(&v[0]) || !(0..n as i32).contains(&v[1])) {
+        out.push(format!("{at}: chunk {name}: the void at {}, {} is outside its square of {n} cells: it's dropped", v[0], v[1]));
+    }
+    if c.voids.iter().any(|v| Level::try_from(v[2]).is_err() || Level::try_from(v[3]).is_err()) {
+        out.push(format!("{at}: chunk {name}: a void's levels are past what a level holds: it's dropped"));
+    }
+    if !c.voids.is_sorted_by_key(|v| (v[1], v[0], v[2])) {
+        out.push(format!("{at}: chunk {name}: the voids aren't in order (row by row, then by floor): a save puts them in order"));
+    }
+    // the solver's lists: each record the square's own, in order
+    let (ox, oz) = (cx * n as i32, cz * n as i32);
+    for b in c.blocks.iter().filter(|b| !(0..n as i32).contains(&b.at[0]) || !(0..n as i32).contains(&b.at[1])) {
+        out.push(format!("{at}: chunk {name}: the block at {}, {} is outside its square of {n} cells: it's dropped", b.at[0], b.at[1]));
+    }
+    for p in &c.modules {
+        let (mx, mz) = (ox + p.at[0], oz + p.at[1]);
+        let own = node_square(mx, m.width, m.chunk) == cx && node_square(mz, m.height, m.chunk) == cz;
+        if !own || mx > m.width as i32 || mz > m.height as i32 || p.at[0] < 0 || p.at[1] < 0 {
+            out.push(format!("{at}: chunk {name}: modules: {} node [{}, {}] isn't one of its square's nodes: it's dropped", p.layer.name(), p.at[0], p.at[1]));
+        }
+    }
+    for s in c.strokes.iter().filter(|s| m.stroke_square(s) != Some((cx, cz))) {
+        let first = s.points.first().map(|p| format!("{p:?}")).unwrap_or_else(|| "nowhere".into());
+        out.push(format!("{at}: chunk {name}: the stroke \"{}\" from {first} doesn't start in its square: it's dropped", s.style));
+    }
+    out.extend(solver_order(&c.blocks, &c.strokes, &c.modules).into_iter().map(|p| format!("{at}: chunk {name}: {p}")));
+    out.extend(under_order(&c.under, (n as i32, n as i32)).into_iter().map(|p| format!("{at}: chunk {name}: {p}")));
+    out
+}
+
 fn parse<T: Record>(path: &str, value: serde_json::Value) -> Result<T, String> {
     let record: T = serde_json::from_value(value).map_err(|e| format!("{path}: {e}"))?;
     let stem = path.rsplit('/').next().unwrap_or(path).trim_end_matches(".json");
@@ -1269,7 +1327,9 @@ impl Content {
         out
     }
 
-    fn check_map(&self, m: &Map, world: &Settings) -> Vec<String> {
+    /// What's wrong with one map's record (the check's own lines for it; a chunked map's
+    /// squares are `check_chunk`).
+    pub fn check_map(&self, m: &Map, world: &Settings) -> Vec<String> {
         let at = format!("maps/{}", m.id);
         let mut out = vec![];
         if let Some(r) = &m.region {
@@ -1904,58 +1964,11 @@ pub mod disk {
                         continue;
                     }
                 };
-                if c.map != m.id || c.chunk != [cx, cz] {
-                    out.push(format!("{at}: chunk {name} says it's {} {:?}", c.map, c.chunk));
-                }
-                let n = m.chunk as usize;
-                let shape = |rows: &[Vec<u8>]| rows.len() <= n && rows.iter().all(|r| r.len() <= n);
-                let level_shape = c.levels.len() <= n && c.levels.iter().all(|r| r.len() <= n);
-                if c.terrain.len() > n || c.terrain.iter().any(|r| r.len() > n) || !level_shape || !shape(&c.areas) || !shape(&c.zones) {
-                    out.push(format!("{at}: chunk {name} has rows past {n} cells"));
-                }
-                if c.terrain.iter().flatten().any(|&t| t as usize >= m.terrains.len()) {
-                    out.push(format!("{at}: chunk {name} uses a terrain past the map's list of {}", m.terrains.len()));
-                }
-                if c.levels.iter().flatten().any(|&l| !world.cell_level_ok(l)) {
-                    out.push(format!("{at}: chunk {name}: levels must be {} to {}, or the Abyss ({ABYSS})", world.min_level, world.max_level));
-                }
-                if c.areas.iter().flatten().any(|&a| a as usize > m.tree_areas.len()) {
-                    out.push(format!("{at}: chunk {name} names a tree area the map doesn't have"));
-                }
-                if c.zones.iter().flatten().any(|&z| z as usize > m.zones.len()) {
-                    out.push(format!("{at}: chunk {name} names a zone the map doesn't have"));
-                }
-                for v in c.voids.iter().filter(|v| !(0..n as i32).contains(&v[0]) || !(0..n as i32).contains(&v[1])) {
-                    out.push(format!("{at}: chunk {name}: the void at {}, {} is outside its square of {n} cells: it's dropped", v[0], v[1]));
-                }
-                if c.voids.iter().any(|v| Level::try_from(v[2]).is_err() || Level::try_from(v[3]).is_err()) {
-                    out.push(format!("{at}: chunk {name}: a void's levels are past what a level holds: it's dropped"));
-                }
-                if !c.voids.is_sorted_by_key(|v| (v[1], v[0], v[2])) {
-                    out.push(format!("{at}: chunk {name}: the voids aren't in order (row by row, then by floor): a save puts them in order"));
-                }
+                out.extend(check_chunk(m, &c, (cx, cz), &world));
                 dug |= !c.voids.is_empty();
-                // the solver's lists: each record the square's own, in order
-                let (ox, oz) = (cx * n as i32, cz * n as i32);
-                for b in c.blocks.iter().filter(|b| !(0..n as i32).contains(&b.at[0]) || !(0..n as i32).contains(&b.at[1])) {
-                    out.push(format!("{at}: chunk {name}: the block at {}, {} is outside its square of {n} cells: it's dropped", b.at[0], b.at[1]));
-                }
-                for p in &c.modules {
-                    let (mx, mz) = (ox + p.at[0], oz + p.at[1]);
-                    let own = node_square(mx, m.width, m.chunk) == cx && node_square(mz, m.height, m.chunk) == cz;
-                    if !own || mx > m.width as i32 || mz > m.height as i32 || p.at[0] < 0 || p.at[1] < 0 {
-                        out.push(format!("{at}: chunk {name}: modules: {} node [{}, {}] isn't one of its square's nodes: it's dropped", p.layer.name(), p.at[0], p.at[1]));
-                    }
-                }
-                for s in c.strokes.iter().filter(|s| m.stroke_square(s) != Some((cx, cz))) {
-                    let first = s.points.first().map(|p| format!("{p:?}")).unwrap_or_else(|| "nowhere".into());
-                    out.push(format!("{at}: chunk {name}: the stroke \"{}\" from {first} doesn't start in its square: it's dropped", s.style));
-                }
-                out.extend(solver_order(&c.blocks, &c.strokes, &c.modules).into_iter().map(|p| format!("{at}: chunk {name}: {p}")));
                 solved[0] |= !c.blocks.is_empty();
                 solved[1] |= !c.strokes.is_empty();
                 solved[2] |= !c.modules.is_empty();
-                out.extend(under_order(&c.under, (n as i32, n as i32)).into_iter().map(|p| format!("{at}: chunk {name}: {p}")));
                 undercut |= !c.under.is_empty();
             }
             if undercut && m.format < CURVE_FORMAT {

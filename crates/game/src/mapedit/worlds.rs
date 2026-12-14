@@ -38,6 +38,16 @@ pub(super) struct Worlds {
     pictures: BTreeMap<String, Picture>,
 }
 
+impl Worlds {
+    /// A world edited somewhere else (the JSON panel): the one shown now, kept as the
+    /// draft, to be saved.
+    pub(super) fn put_draft(&mut self, w: World) {
+        self.world = Some(w.id.clone());
+        self.draft = Some(w);
+        self.dirty = true;
+    }
+}
+
 /// A map's cells in their terrains' colours, one texel each, as uploaded; with what it was
 /// made from, so it's made again only when that changes (an edit, a terrain's colour).
 pub(super) struct Picture {

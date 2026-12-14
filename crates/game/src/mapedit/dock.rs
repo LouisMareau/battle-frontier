@@ -43,6 +43,7 @@ pub(super) enum Pane {
     Post,
     Abilities,
     Builds,
+    Json,
 }
 
 /// Where a docked panel goes.
@@ -84,7 +85,7 @@ impl Default for PaneState {
 }
 
 impl Pane {
-    pub const ALL: [Pane; 9] = [Pane::Toolbox, Pane::Inspector, Pane::Assets, Pane::World, Pane::Timeline, Pane::Requests, Pane::Post, Pane::Abilities, Pane::Builds];
+    pub const ALL: [Pane; 10] = [Pane::Toolbox, Pane::Inspector, Pane::Assets, Pane::World, Pane::Timeline, Pane::Requests, Pane::Post, Pane::Abilities, Pane::Builds, Pane::Json];
 
     pub fn title(self) -> &'static str {
         match self {
@@ -97,6 +98,7 @@ impl Pane {
             Pane::Post => "Post-processing",
             Pane::Abilities => "Abilities",
             Pane::Builds => "Builds",
+            Pane::Json => "JSON",
         }
     }
 
@@ -112,6 +114,7 @@ impl Pane {
             Pane::Post => "post",
             Pane::Abilities => "abilities",
             Pane::Builds => "builds",
+            Pane::Json => "json",
         }
     }
 
@@ -127,6 +130,7 @@ impl Pane {
             Pane::Post => "uiPost",
             Pane::Abilities => "uiAbilities",
             Pane::Builds => "uiBuilds",
+            Pane::Json => "uiJson",
         }
     }
 
@@ -142,6 +146,7 @@ impl Pane {
             Pane::Post => "The toon look: how what's toon is lit, and its ink lines; the clouds, the wind",
             Pane::Abilities => "Every ability: make one, change what it does, how it grows and what it becomes, and its timeline",
             Pane::Builds => "Build the game into a folder: the desktop program or the site, without the terminal",
+            Pane::Json => "The map's files as Save writes them: its record, each chunk square, its world",
         }
     }
 
@@ -156,6 +161,7 @@ impl Pane {
             Pane::Post => egui::include_image!("../../icons/post.svg"),
             Pane::Abilities => egui::include_image!("../../icons/abilities.svg"),
             Pane::Builds => egui::include_image!("../../icons/builds.svg"),
+            Pane::Json => egui::include_image!("../../icons/json.svg"),
         }
     }
 
@@ -176,6 +182,7 @@ impl Pane {
             Pane::Post => floating(Side::Right, [880.0, 70.0, 340.0, 620.0]),
             Pane::Abilities => floating(Side::Bottom, [160.0, 60.0, 1000.0, 640.0]),
             Pane::Builds => floating(Side::Right, [700.0, 80.0, 440.0, 560.0]),
+            Pane::Json => floating(Side::Right, [620.0, 70.0, 560.0, 640.0]),
         }
     }
 
@@ -185,6 +192,7 @@ impl Pane {
             Pane::Requests => Vec2::new(620.0, 420.0),
             Pane::Abilities => Vec2::new(520.0, 320.0),
             Pane::Builds => Vec2::new(380.0, 300.0),
+            Pane::Json => Vec2::new(360.0, 240.0),
             _ => Vec2::new(220.0, 140.0),
         }
     }

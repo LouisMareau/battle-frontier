@@ -25,6 +25,7 @@ mod events;
 mod floors;
 mod growth;
 mod meadow;
+mod json;
 mod jumps;
 mod models;
 mod post;
@@ -338,6 +339,8 @@ pub struct MapEditor {
     requests: requests::Requests,
     /// the Builds panel: the game built into a folder
     builds: builds::Builds,
+    /// the JSON panel: the map's files as Save writes them
+    json: json::Json,
     /// the welcome (what the editor is, how to add to the game) on top of everything
     pub welcome: bool,
     /// its "Don't show this again"
@@ -951,6 +954,7 @@ impl MapEditor {
             assets: assets::Assets::default(),
             requests: requests::Requests::default(),
             builds: Default::default(),
+            json: Default::default(),
             welcome: false,
             welcome_hide: false,
             backdrop_t0: None,
@@ -2335,6 +2339,7 @@ impl MapEditor {
             dock::Pane::Post => self.post.open,
             dock::Pane::Abilities => self.abilities.open,
             dock::Pane::Builds => self.builds.open,
+            dock::Pane::Json => self.json.open,
             dock::Pane::Toolbox | dock::Pane::Inspector => return None,
         })
     }
@@ -2348,6 +2353,7 @@ impl MapEditor {
             dock::Pane::Post => self.post.open = open,
             dock::Pane::Abilities => self.abilities.open = open,
             dock::Pane::Builds => self.builds.open = open,
+            dock::Pane::Json => self.json.open = open,
             dock::Pane::Toolbox | dock::Pane::Inspector => {}
         }
     }
@@ -2377,6 +2383,7 @@ impl MapEditor {
             dock::Pane::Assets => self.pane(ui, p, "Assets", |ed, ui| ed.assets_panel(ui)),
             dock::Pane::World => self.pane(ui, p, "World", |ed, ui| ed.worlds_panel(ui)),
             dock::Pane::Timeline => self.pane(ui, p, "Timeline", |ed, ui| ed.timeline_panel(ui)),
+            dock::Pane::Json => self.pane(ui, p, "JSON", |ed, ui| ed.json_panel(ui)),
             dock::Pane::Toolbox => self.pane(ui, p, "Toolbox", |ed, ui| {
                 ed.toolbar(ui);
                 // painting, the brush pinned under what scrolls
