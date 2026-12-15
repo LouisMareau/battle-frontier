@@ -60,7 +60,7 @@ impl MapEditor {
     pub(super) fn dig_panel(&mut self, ui: &mut egui::Ui) {
         section(ui, "Dig");
         hint(ui, "Click the ground to take out the block under the pointer. The top of a cell lowers it a level; a block under the top (a cliff face, the wall, floor or ceiling of a hollow) opens a hollow there and leaves the ground above as a roof. Drag to take one block from each cell crossed. A stroke is one undo step.");
-        hint(ui, "To tunnel into a hill, click its face, then the wall at the back of the hole, and on. Water, ramps, buildings and the Abyss aren't dug; a top with something on it isn't lowered.");
+        hint(ui, "To tunnel into a hill, click its face, then the wall at the back of the hole, and on. The sea's floor is dug too: the cell stays water and the sea gets deeper there, but no hollow opens under water. A lake's water, ramps, buildings and the Abyss aren't dug; a top with something on it isn't lowered.");
     }
 
     /// The pointer on the map with the Dig tool.
@@ -132,7 +132,10 @@ impl MapEditor {
     /// The block under the pointer, outlined at its slab.
     pub(super) fn dig_shapes(&self, shapes: &mut Vec<Shape>) {
         let Some((x, z, s)) = self.dig.hit else { return };
-        let ok = self.map.solid(x, z, s) && self.map.diggable(x, z, &self.content).is_ok() && s >= self.min_level;
+        // the sea's floor is dug, but only its top: no hollows under water (`WorldMap::dig`)
+        let water = self.map.diggable(x, z, &self.content) == Err(world::NoDig::Water);
+        let top = self.map.level_at(x, z).unwrap_or(s + 1);
+        let ok = self.map.solid(x, z, s) && self.map.dig_floor(x, z, &self.content).is_ok() && s >= self.min_level && (!water || s == top - 1);
         let color = if ok { [1.0, 0.8, 0.4, 0.45] } else { [1.0, 0.35, 0.3, 0.45] };
         let (cx, cz, y, t) = (x as f32 + 0.5, z as f32 + 0.5, (s + 1) as f32 * self.level_height + 0.04, 0.08);
         for (ox, oz, w, d) in [(0.0, -0.5, 1.0 + t, t), (0.0, 0.5, 1.0 + t, t), (-0.5, 0.0, t, 1.0 - t), (0.5, 0.0, t, 1.0 - t)] {
@@ -192,13 +195,50 @@ mod tests {
     }
 
     /// A cell the stroke never dug still says why it wasn't: dragged from a cell it lowered
-    /// onto water.
+    /// onto a lake (water above the sea, whose surface digging would lower).
     #[test]
     fn a_cell_the_stroke_did_not_dig_says_why() {
         let mut ed = editor();
         stroke(&mut ed, &[(7, 2), (8, 2)]);
         assert_eq!((ed.map.level_at(7, 2), ed.map.level_at(8, 2), ed.undo.len()), (Some(0), Some(1), 1));
-        assert!(ed.status.ends_with("8, 2 not dug, water can't be dug"), "{}", ed.status);
+        assert!(ed.status.ends_with("8, 2 not dug, a lake's water isn't dug, only the sea's"), "{}", ed.status);
+    }
+
+    /// The sea's floor digs as dry ground does: a stroke over seabed at -3 and -8 lowers each
+    /// a level in one undo step, the cells stay water and the sea's surface stays 0; undo
+    /// brings the floor back and redo digs it again. The pointer's outline says so, and is red
+    /// on a slab under the seabed's top (no hollows under water).
+    #[test]
+    fn a_stroke_over_the_sea_digs_its_floor() {
+        let mut ed = editor();
+        let pond = ed.map.terrain_index("pond");
+        for (x, l) in [(8, -3), (9, -8)] {
+            ed.map.level[2 * 12 + x] = l;
+            ed.map.terrain[2 * 12 + x] = pond;
+        }
+        let surfaces = ed.map.water_surfaces(&ed.content);
+        assert_eq!((ed.map.surface_at(&ed.content, 8, 2), ed.map.surface_at(&ed.content, 9, 2)), (Some(0), Some(0)));
+        // the outline over the seabed's top: dug (orange); a slab under it: red
+        let (o, d) = down(8, 2);
+        ed.dig_input(o, d, true, false, false);
+        assert_eq!(ed.dig.hit, Some((8, 2, -4)));
+        let color = |ed: &MapEditor| {
+            let mut shapes = vec![];
+            ed.dig_shapes(&mut shapes);
+            shapes[0].color
+        };
+        assert_eq!(color(&ed), [1.0, 0.8, 0.4, 0.45]);
+        ed.dig.hit = Some((8, 2, -6));
+        assert_eq!(color(&ed), [1.0, 0.35, 0.3, 0.45]);
+        stroke(&mut ed, &[(8, 2), (9, 2)]);
+        assert_eq!((ed.map.level_at(8, 2), ed.map.level_at(9, 2), ed.undo.len()), (Some(-4), Some(-9), 1));
+        assert_eq!((ed.map.terrain_at(8, 2), ed.map.terrain_at(9, 2)), (Some("pond"), Some("pond")));
+        assert_eq!(ed.map.water_surfaces(&ed.content), surfaces, "the sea's surface doesn't move");
+        assert!(ed.status.ends_with("9, 2 lowered a level"), "{}", ed.status);
+        ed.undo();
+        assert_eq!((ed.map.level_at(8, 2), ed.map.level_at(9, 2)), (Some(-3), Some(-8)));
+        ed.redo();
+        assert_eq!((ed.map.level_at(8, 2), ed.map.level_at(9, 2)), (Some(-4), Some(-9)));
     }
 
     /// The pointer finds the top's tile, a cliff face's, a hollow's floor and ceiling.
@@ -256,7 +296,7 @@ mod tests {
         assert_eq!(ed.map.level_at(7, 0), Some(4));
         assert_eq!([6, 5, 4, 3].map(|x| ed.map.level_at(x, 0)), [Some(0), Some(-1), Some(0), Some(0)]);
         assert_eq!(ed.undo.len(), 5);
-        // water isn't dug: no undo step
+        // a lake's water isn't dug: no undo step
         stroke(&mut ed, &[(8, 2)]);
         assert_eq!(ed.undo.len(), 5);
         assert!(ed.status.contains("water"), "{}", ed.status);

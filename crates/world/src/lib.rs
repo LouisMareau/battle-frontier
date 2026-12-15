@@ -835,15 +835,37 @@ impl WorldMap {
         self.voids.splice(range, cell);
     }
 
-    /// Whether a cell can be dug into at all: on the map, not the Abyss nor water, not on a
-    /// ramp nor under a building.
+    /// Whether a cell can take a block or a curve stroke at all: on the map, not the Abyss
+    /// nor water, not on a ramp nor under a building. (Digging has its own rule, which lets
+    /// the sea's floor be dug: `dig_floor`.)
     pub fn diggable(&self, x: i32, z: i32, content: &Content) -> Result<(), NoDig> {
+        self.cell_diggable(x, z, content, false)
+    }
+
+    /// Whether `dig` can dig a cell at all: as `diggable`, but water under the sea's surface
+    /// (0) is dug too, its floor going deeper and its terrain staying water. Water above the
+    /// sea is a lake, whose surface is its lowest edge cell's: it isn't dug.
+    pub fn dig_floor(&self, x: i32, z: i32, content: &Content) -> Result<(), NoDig> {
+        self.cell_diggable(x, z, content, true)
+    }
+
+    fn is_water(&self, x: i32, z: i32, content: &Content) -> bool {
+        self.terrain_at(x, z).and_then(|t| content.terrains.get(t)).is_some_and(|t| t.walk == "water")
+    }
+
+    /// `diggable`, or with `sea` `dig_floor`.
+    fn cell_diggable(&self, x: i32, z: i32, content: &Content, sea: bool) -> Result<(), NoDig> {
         let Some(top) = self.level_at(x, z) else { return Err(NoDig::Off) };
         if top == content::ABYSS {
             return Err(NoDig::Abyss);
         }
-        if self.terrain_at(x, z).and_then(|t| content.terrains.get(t)).is_some_and(|t| t.walk == "water") {
-            return Err(NoDig::Water);
+        if self.is_water(x, z, content) {
+            if !sea {
+                return Err(NoDig::Water);
+            }
+            if self.surface_at(content, x, z) != Some(water::SEA) {
+                return Err(NoDig::Lake);
+            }
         }
         // (any ramp: one dug under the top would lose its roof, or its floor)
         if self.ramps.iter().any(|r| r.has(x, z)) {
@@ -864,11 +886,12 @@ impl WorldMap {
 
     /// Digs out slab `s` of a cell (the ground between levels `s` and `s + 1`): the top slab
     /// lowers the cell a level, one under it opens a void there (or grows one it touches).
-    /// Nothing changes when the cell can't be dug (`diggable`), the slab is open already,
-    /// above the top or under `min_level`, or the cell would go down from under something
-    /// standing on it.
+    /// Nothing changes when the cell can't be dug (`dig_floor`), the slab is open already,
+    /// above the top or under `min_level`, the cell would go down from under something
+    /// standing on it, or it's the sea's floor and the slab is under its top (no hollows
+    /// under water yet).
     pub fn dig(&mut self, x: i32, z: i32, s: Level, min_level: Level, content: &Content) -> Result<Dug, NoDig> {
-        self.diggable(x, z, content)?;
+        self.dig_floor(x, z, content)?;
         let i = self.index(x, z).ok_or(NoDig::Off)?;
         let top = self.level[i];
         if s < min_level {
@@ -879,6 +902,9 @@ impl WorldMap {
         }
         if !self.solid(x, z, s) {
             return Err(NoDig::Open);
+        }
+        if s < top - 1 && self.is_water(x, z, content) {
+            return Err(NoDig::UnderWater);
         }
         let dug = if s == top - 1 {
             if self.stood_on(x, z, content) {
@@ -1089,7 +1115,12 @@ pub enum Dug {
 pub enum NoDig {
     Off,
     Abyss,
+    /// water, for a block or a curve stroke (`diggable`)
     Water,
+    /// water above the sea: a lake, whose surface digging could lower (`dig_floor`)
+    Lake,
+    /// a slab under the sea's floor: no hollows under water yet
+    UnderWater,
     Ramp,
     Building,
     /// the slab is dug out already
@@ -1109,6 +1140,8 @@ impl NoDig {
             NoDig::Off => "off the map",
             NoDig::Abyss => "the Abyss has nothing to dig",
             NoDig::Water => "water can't be dug",
+            NoDig::Lake => "a lake's water isn't dug, only the sea's",
+            NoDig::UnderWater => "no hollows under water, only its floor goes down",
             NoDig::Ramp => "a ramp is there",
             NoDig::Building => "a building stands there",
             NoDig::Open => "open already",
@@ -1544,10 +1577,12 @@ mod tests {
         m.terrain[1] = pond;
         m.ramps.push(Ramp { at: [2, 0], ..Default::default() });
         m.buildings.push(Building { id: "hut".into(), at: [3, 0], level: 4, cells: vec!["#".into()], floors: vec![content::Floor::default()], ..Default::default() });
-        for (x, why) in [(0, NoDig::Abyss), (1, NoDig::Water), (2, NoDig::Ramp), (3, NoDig::Building)] {
+        // (the pond is a lake: water above the sea isn't dug; blocks and strokes refuse any water)
+        for (x, why, dig_why) in [(0, NoDig::Abyss, NoDig::Abyss), (1, NoDig::Water, NoDig::Lake), (2, NoDig::Ramp, NoDig::Ramp), (3, NoDig::Building, NoDig::Building)] {
             for s in [3, 1] {
-                assert_eq!(m.dig(x, 0, s, -20, &c), Err(why), "{x}, slab {s}");
+                assert_eq!(m.dig(x, 0, s, -20, &c), Err(dig_why), "{x}, slab {s}");
             }
+            assert_eq!(m.dig_floor(x, 0, &c), Err(dig_why));
             assert_eq!(m.diggable(x, 0, &c), Err(why));
         }
         assert_eq!(m.diggable(-1, 0, &c), Err(NoDig::Off));
@@ -1566,6 +1601,51 @@ mod tests {
         assert_eq!(m.dig(6, 2, 3, -20, &c), Ok(Dug::Lowered));
         assert_ne!(m.level, before.0);
         assert_eq!(m.voids, before.1);
+    }
+
+    #[test]
+    fn the_seabed_goes_deeper_and_stays_water() {
+        let c = dig_content();
+        let mut m = WorldMap::new("t", "Test", 8, 4, "grass");
+        m.level.fill(2);
+        // the sea: a pond at -3 along the west, opening onto it; a lake: a pond at 2 inland
+        let pond = m.terrain_index("pond");
+        for z in 0..4 {
+            for x in 0..4 {
+                let i = m.index(x, z).unwrap();
+                (m.terrain[i], m.level[i]) = (pond, -3);
+            }
+        }
+        let lake = m.index(6, 1).unwrap();
+        m.terrain[lake] = pond;
+        let surfaces = m.water_surfaces(&c);
+        assert_eq!((surfaces[m.index(1, 1).unwrap()], surfaces[lake]), (Some(0), Some(2)));
+        // a sea cell inside, and one on its edge by the bank: a level deeper, still water,
+        // and no surface moves
+        for (x, z) in [(1, 1), (3, 2)] {
+            assert_eq!(m.dig_floor(x, z, &c), Ok(()));
+            assert_eq!(m.dig(x, z, -4, -20, &c), Ok(Dug::Lowered), "{x}, {z}");
+            assert_eq!((m.level_at(x, z), m.terrain_at(x, z)), (Some(-4), Some("pond")));
+            assert_eq!(m.surface_at(&c, x, z), Some(0));
+        }
+        assert_eq!(m.water_surfaces(&c), surfaces);
+        let before = (m.level.clone(), m.voids.clone());
+        // what stays refused: a hollow under the seabed, under the lowest level, a lake
+        assert_eq!(m.dig(1, 1, -6, -20, &c), Err(NoDig::UnderWater));
+        assert_eq!(m.dig(2, 1, -21, -20, &c), Err(NoDig::BelowMin));
+        let i = m.index(0, 3).unwrap();
+        m.level[i] = -20;
+        assert_eq!(m.dig(0, 3, -21, -20, &c), Err(NoDig::BelowMin), "the lowest level is the floor");
+        m.level[i] = -3;
+        for s in [1, 0] {
+            assert_eq!(m.dig(6, 1, s, -20, &c), Err(NoDig::Lake), "slab {s}");
+        }
+        assert_eq!((&m.level, &m.voids), (&before.0, &before.1), "refused: nothing changed");
+        assert_eq!(NoDig::Lake.why(), "a lake's water isn't dug, only the sea's");
+        assert_eq!(NoDig::UnderWater.why(), "no hollows under water, only its floor goes down");
+        // blocks and curve strokes still refuse the sea
+        assert_eq!(m.diggable(1, 1, &c), Err(NoDig::Water));
+        assert_eq!(m.add_block(block(1, 1, -4), -20, 9, &c), Err(NoBlock::Cell(NoDig::Water)));
     }
 
     fn block(x: i32, z: i32, slab: Level) -> content::Block {

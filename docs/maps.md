@@ -116,10 +116,20 @@ that touch merge. A drag takes one block from each cell the pointer crosses, the
 when it gets there; the ground is read as it was when the stroke began, so a cell is never dug
 twice in one stroke. To make a tunnel, click a cliff's face to open a hole, then click the back
 wall of that hole, and so on, a cell deeper each time. The bottom bar says what was dug ("lowered
-a level", "hollowed at level N") or why a cell wasn't. Water, ramps, buildings and the Abyss
+a level", "hollowed at level N") or why a cell wasn't. Ramps, buildings and the Abyss
 aren't dug, and a top with a prop, an actor, a flooring or a jump's end on it isn't lowered (a
 tunnel may still pass under it). A click or a drag stroke is one undo step; one that digs
 nothing leaves none.
+
+**The seabed can be dug.** A cell of the sea (water whose surface is 0) is lowered a level like
+dry ground: it stays water, so the sea just gets deeper there, and its surface stays at 0. Two
+things about water are still refused, each with its own message in the bottom bar. A lake's or
+river's water (a surface above 0) isn't dug, because a lake's surface is that of its lowest rim
+cell, so digging that cell would lower the whole lake ("a lake's water isn't dug, only the
+sea's"). And no hollow opens under water: only the top of a water cell goes down ("no hollows
+under water, only its floor goes down"); this may change when sealed caves come. The lowest
+level still stops a dig, as on dry ground. The pointer's outline is red where a dig would be
+refused. The Blocks and the curve strokes (river, path) don't change: they still refuse water.
 
 A column is stored as before, its top level, plus a sparse sorted list of voids (`at`, `from`,
 `to`: the floor and ceiling of the open space, in levels). Everything on the surface (grass,
@@ -263,7 +273,7 @@ only the files that change.
 
 **Saved form.** A map can keep what the editor's solver (wave function collapse) laid on a grid of nodes, a node being the corner where four cells meet (see `docs/modules.md`). It is saved in five parts, each left out when empty, after `floors`, in this order:
 
-- `blocks`, the volume layer's input: `{ "at": [4, 7], "slab": 3 }`, a cell and the slab on it, with an optional `style`. One block to a place, kept in order: row by row (z, then x), then up. A block fills open space only (above the cell's top or in a void, never its ground); adding one is the inverse of digging a slab, refused where a dig would be (water, a ramp, a building, the Abyss) or where something stands in that slab (more in a later section).
+- `blocks`, the volume layer's input: `{ "at": [4, 7], "slab": 3 }`, a cell and the slab on it, with an optional `style`. One block to a place, kept in order: row by row (z, then x), then up. A block fills open space only (above the cell's top or in a void, never its ground); adding one is the inverse of digging a slab, refused where a dig would be (a ramp, a building, the Abyss) and on any water, the sea included (the Dig tool alone may dig the seabed), or where something stands in that slab (more in a later section).
 - `strokes`, the curve input: `{ "style": "path", "points": [[8, 14], [10, 14]], "width": 2, "seed_salt": 0 }`. `points` are in half cells from the map's north-west corner (`width` 1 and `seed_salt` 0 are left out), two or more of them. A path may also have `anchors`, `["cell:2,16", "actor:mira", "start"]`, the places it must join (left out when empty). Kept in order by style, then points.
 - `modules`, what was laid: `{ "layer": "volume", "at": [5, 8], "slab": 0, "module": "wall_outer_corner", "turn": 1 }` (the detail layer's records read `at` in half cells: **Detail layer**, below). `at` is the node, from `[0, 0]` to the map's width and height; `slab` is the low slab of the node's two. `turn` (0 to 3, quarter turns clockwise), `flip` (mirrored first) and `by_hand` (put by hand, and kept as it is whenever the solver runs again) are left out when they are 0 or false. Kept in order by layer (its name), then row by row, then up.
 - `under`, what lay on a cell before a path or river first changed it: `{ "at": [12, 9], "terrain": "grass", "level": 2, "voids": [[-2, 0]] }`, its terrain, its top and its voids (`voids` left out when it has none). One a cell, kept row by row, and only while some path or river still covers the cell.
@@ -345,7 +355,7 @@ The content check also reports a block outside the world's levels; a stroke with
 
 **Re-roll detail.** The editor's button sets `wfc.detail.seed` to the next number (never 0 again), keeps pieces put by hand, and lays every group whole from the new seed. Blocks, strokes, the volume and stroke pieces and their seeds don't change. It is its own undo step. A group that can't be laid keeps its old pieces.
 
-<!-- checked: f028de9+work | crates/world/src/detail_layer.rs, crates/world/src/bake.rs, crates/world/src/railings.rs, crates/content/src/building.rs, crates/content/src/model.rs, crates/content/src/lib.rs, crates/game/src/mapedit/detail.rs, crates/game/src/mapedit/build.rs, crates/game/src/mapedit/dig.rs, crates/game/src/mapedit/templates.rs, crates/game/src/mapedit.rs -->
+<!-- checked: f028de9+work | crates/world/src/detail_layer.rs, crates/world/src/bake.rs, crates/world/src/railings.rs, crates/content/src/building.rs, crates/content/src/model.rs, crates/content/src/lib.rs, crates/game/src/mapedit/detail.rs, crates/game/src/mapedit/build.rs, crates/game/src/mapedit/dig.rs, crates/world/src/lib.rs, crates/game/src/mapedit/templates.rs, crates/game/src/mapedit.rs -->
 
 ## Solving, feedback and re-rolling
 
