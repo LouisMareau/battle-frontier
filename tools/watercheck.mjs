@@ -16,7 +16,7 @@
 // shore's broken foam line going out and back slowly (never jittering), the water's edge drawn
 // back down the beach and coming up it, wetting the sand well up it (water-shore-swash-*.png); the
 // sea's waves and the inland ripples bigger where a gust goes by, near the world's middle and 180
-// cells off, barely changing with no gusts, the waves no faster for it (water-gusts-*.png); water at its surface: its sand bevelled down to deeper water, its edge seen once (no light band across its face), and on the map's edge bevelled down as the land beside it, with no step at their seam (water-shore-bevel.png, water-shore-face.png, water-shore-seam.png); the sea's crests no further apart 5 to 8 cells from the shore than out at sea (water-sea-crests.png); the sea mirroring the sky with no line where water at its surface meets deeper water seen slanting (water-floor-sea-slant.png), the sun's streak on it in steps and wider in the wind (water-sun-streak-*.png, the old glint's water-sun-glint.png), no sky on its foam (water-mirror-foam*.png); foam on the open sea where its waves squeeze the water, staying a moment after a crest has gone by (water-open-foam*.png); the sea's surface moved by its waves, no sky showing through it on the stair of shallows seen low, rising and falling against a cliff (water-waves-sky*.png, water-waves-cliff*.png). With --webgl, the page without WebGPU (WebGL 2; the menu waited for
+// cells off, barely changing with no gusts, the waves no faster for it (water-gusts-*.png); water at its surface: its sand bevelled down to deeper water, its edge seen once (no light band across its face), and on the map's edge bevelled down as the land beside it, with no step at their seam (water-shore-bevel.png, water-shore-face.png, water-shore-seam.png); the sea's crests no further apart 5 to 8 cells from the shore than out at sea (water-sea-crests.png); the sea mirroring the sky with no line where water at its surface meets deeper water seen slanting (water-floor-sea-slant.png), the sun's streak on it in steps and wider in the wind (water-sun-streak-*.png, the old glint's water-sun-glint.png), no sky on its foam (water-mirror-foam*.png); foam on the open sea where its waves squeeze the water, staying a moment after a crest has gone by (water-open-foam*.png); the sea's surface moved by its waves, no sky showing through it on the stair of shallows seen low, rising and falling against a cliff (water-waves-sky*.png, water-waves-cliff*.png); at a river's mouth, the river's water turning into the sea's with no line where they meet (water-mouth.png). With --webgl, the page without WebGPU (WebGL 2; the menu waited for
 // longer). Screenshots to screenshots/water-*.png (the pick's water-pick-*.png,
 // water-webgl-pick-*.png). Exits 1 when something fails. ANGLE=vulkan in the environment runs
 // WebGL 2 on ANGLE's Vulkan (on a machine where its D3D11 hangs the page before the menu).
@@ -123,6 +123,18 @@ for (let z = 0; z < waveMap.height; z++) {
   waveMap.terrain.push('o'.repeat(40) + 'g'.repeat(20));
   waveMap.levels.push('('.repeat(40) + '3'.repeat(20));
 }
+// for a river's mouth (5k): sand x 0-1, the river (inland, at level 0) north of a staircase
+// (z < 26 + x / 3, a step every 3 cells, as rivers are painted), the sea (oceanic, 2 down) south
+// of it; down x 12.5 the river is z 0-29, the sea from z 30 (the map's middle, where opening it
+// clicks, 10 cells up the river: out of the blend's reach)
+const MOUTH_X = 12.5;
+const MOUTH_Z = 30;
+const mouthMap = { id: 'mouth_test', name: 'Mouth test', width: 24, height: 40, legend: { s: 'sand', w: 'water', o: 'ocean' }, terrain: [], levels: [] };
+for (let z = 0; z < mouthMap.height; z++) {
+  const cells = Array.from({ length: mouthMap.width }, (_, x) => (x < 2 ? 's0' : z < 26 + Math.floor(x / 3) ? 'w0' : 'o#'));
+  mouthMap.terrain.push(cells.map((c) => c[0]).join(''));
+  mouthMap.levels.push(cells.map((c) => c[1]).join(''));
+}
 // the views of the waves' part (5j): the stair of shallows slanting low, the cliff from the sea
 const STAIR_VIEW = 'view:12,6,14,90,15';
 const CLIFF_VIEW = 'view:38,20,4,270,15';
@@ -139,6 +151,7 @@ const rewrite = (path, body) => {
   bundle.files['maps/ripple_test.json'] = rippleMap;
   bundle.files['maps/gust_test.json'] = gustMap;
   bundle.files['maps/wave_test.json'] = waveMap;
+  bundle.files['maps/mouth_test.json'] = mouthMap;
   bundle.files['props/leaf_sheet.json'] = leafSheet;
   const world = bundle.files['settings/world.json'];
   // a level of ground: half a floor (a character and room above it)
@@ -1264,6 +1277,36 @@ try {
     const flat = await tops('waves-cliff-flat');
     await cmd('waves:4');
     check('  the sea against a cliff rises and falls', moving >= RISES && moving > flat + 1, `its top moves ${moving.toFixed(1)} px up and down a column over 8 moments (at least ${RISES}), ${flat.toFixed(1)} flat`);
+  }
+
+  // 5k. a river's mouth (mouth_test, seen from straight above, at noon, in the calm): the river's
+  // water turns into the sea's gradually (`shore::sea_share_texels`, `mouth_at`), no line where
+  // they meet: down x 12.5 from 3 cells up the river to 3 out to sea, a sample every quarter
+  // of a cell (a box round it, over 4 moments), no step between two neighbours over MOUTH_STEP
+  // a channel (the cells' edge across the river's staircase used to step half the way from
+  // its colour to the dark of its cells' sides seen through the sea)
+  {
+    const MOUTH_STEP = 45;
+    await open({ direction: 90, strength: 0, gusts: 0 }, { cloud_shadow: 0 }, 'mouth_test');
+    await cmd('period:12:00');
+    await browser.move(1200, 650);
+    await cmd(`view:${MOUTH_X},${MOUTH_Z},16,0,89`);
+    await sleep(2500);
+    const imgs = [];
+    for (let k = 0; k < 4; k++) {
+      imgs.push(await browser.pixels(k === 0 ? join(shots, `water-${webgl ? 'webgl-' : ''}mouth.png`) : undefined));
+      await sleep(250);
+    }
+    const samples = [];
+    for (let z = MOUTH_Z - 3; z <= MOUTH_Z + 3; z += 0.25) samples.push({ z, rgb: box(imgs, await screen(MOUTH_X, z, 0), 3) });
+    let worst = { step: -1 };
+    for (let k = 1; k < samples.length; k++) {
+      const step = Math.max(...samples[k].rgb.map((v, j) => Math.abs(v - samples[k - 1].rgb[j])));
+      if (step > worst.step) worst = { step, from: samples[k - 1], to: samples[k] };
+    }
+    // (both the river and the sea drawn: a view left dark steps nowhere)
+    const drawn = [samples[0], samples[samples.length - 1]].every((s) => light(s.rgb) > 60);
+    check('a river\'s mouth: no line where the river meets the sea', drawn && worst.step <= MOUTH_STEP, `${drawn ? '' : 'not drawn (dark), '}the biggest step ${worst.step} (at most ${MOUTH_STEP}), (${worst.from.rgb}) at z ${worst.from.z} to (${worst.to.rgb}) at ${worst.to.z}; up the river (${samples[0].rgb}), out at sea (${samples[samples.length - 1].rgb})`);
   }
 
   // 6. the Post-processing window's Wind: its way, strength and gusts; calm at the strength's

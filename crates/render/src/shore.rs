@@ -598,6 +598,186 @@ fn texels_under(cells: &[u8], width: usize, height: usize, kinds: &[u8], sea: Op
         .collect()
 }
 
+/// How far the sea's share ramps either way from where inland water meets the sea, in cells
+/// (the shader reads the share it makes, `mouth_at`): from none `SHARE_BAND` into the inland
+/// water to all of it as far into the sea, half on the line between them.
+pub const SHARE_BAND: f32 = 2.0;
+
+/// How much of the sea a point `x` cells out from where inland water meets it is (negative
+/// into the inland water): 0 to 1 across `SHARE_BAND` either way, smoothly.
+pub fn sea_share(x: f32) -> f32 {
+    let t = ((x + SHARE_BAND) / (2.0 * SHARE_BAND)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// How much of the sea each cell's water is, where inland water meets the sea (`cells`,
+/// `width`, `height` and `kinds` as `shore_texels` has them): each cell's [share, inland, sea,
+/// 0]. `share` is 1 on the sea (oceanic water, and every other cell under level 0) and 0 on inland
+/// water, ramping between them (`sea_share`) as far as `SHARE_BAND` either way from where the
+/// two touch: by the distance through the water (whose surface is on one level; never across
+/// land, a diagonal step only where both cells beside it are water too) to the nearest cell
+/// of the other kind, the line between them half a cell from each. `inland` is one more than
+/// the terrain of the inland water the share blends from: a cell's own, else the nearest one
+/// in reach on the sea's side (0 none). `sea`, in the band only (0 elsewhere), is the water of
+/// the sea it blends to as the shore field's fourth says it (`shore_texels`: an oceanic cell's
+/// terrain, plus one; under level 0 the map's sea's, `sea_terrain`, plus one; 0 the sea with
+/// none to say it): a sea cell's own, else the nearest one in reach on the inland side. Land
+/// takes the nearest water's on its level within three cells (so a shore's texels don't pull
+/// the water's share to the land's), else [1, 0, 0, 0] where the map has sea and [0; 4] where
+/// it hasn't.
+pub fn sea_share_texels(cells: &[u8], width: usize, height: usize, kinds: &[u8]) -> Vec<[f32; 4]> {
+    share_under(cells, width, height, kinds, sea_terrain(cells, kinds), has_sea(cells, kinds))
+}
+
+/// Whether a cell (its four bytes, as `shore_texels` has them) is the sea's, as the shader
+/// draws it: an oceanic terrain, under level 0 too, or any cell under level 0 that is no
+/// water of its own (`sea_share_texels`).
+fn sea_cell(c: &[u8], kinds: &[u8]) -> bool {
+    let kind = kinds.get(c[0] as usize).copied().unwrap_or(0);
+    kind == 2 || (kind == 0 && signed(c[1]) < 0)
+}
+
+/// Whether any of a map's cells is the sea's (`sea_cell`).
+fn has_sea(cells: &[u8], kinds: &[u8]) -> bool {
+    cells.as_chunks::<4>().0.iter().any(|c| sea_cell(c, kinds))
+}
+
+/// `sea_share_texels` with the sea over the cells under level 0 given, and whether there is
+/// any sea (the whole map's, so a window of it says what the whole map would: land far from
+/// any water is all the sea's where the map has some).
+fn share_under(cells: &[u8], width: usize, height: usize, kinds: &[u8], sea_over: Option<usize>, any_sea: bool) -> Vec<[f32; 4]> {
+    let n = width * height;
+    if cells.len() != n * 4 || n == 0 {
+        return vec![[0.0; 4]; n];
+    }
+    let terrain = |i: usize| cells[i * 4] as usize;
+    let level = |i: usize| surface(cells[i * 4 + 1]);
+    let kind = |i: usize| kinds.get(terrain(i)).copied().unwrap_or(0);
+    // (as the shader draws them: a water terrain is its own kind, under level 0 too; any other
+    // cell under level 0 is under the sea)
+    let sea: Vec<bool> = (0..n).map(|i| sea_cell(&cells[i * 4..i * 4 + 4], kinds)).collect();
+    let inland: Vec<bool> = (0..n).map(|i| kind(i) == 1).collect();
+    let wet = |i: usize| sea[i] || inland[i];
+    // a sea cell's water, as the shore field's fourth says it (plus one; 0: none to say it)
+    let sea_water = |i: usize| if kind(i) == 2 { terrain(i) + 1 } else { sea_over.map_or(0, |s| s + 1) };
+    // the distance through the water to the other kind, and the other kind's water it came
+    // from (plus one: an inland cell's sea's, a sea cell's inland terrain's; a cell further
+    // than the band's reach, plus a step, is as good as none)
+    let reach = SHARE_BAND + 1.5;
+    let mut dist = vec![f32::INFINITY; n];
+    let mut from = vec![0usize; n];
+    let mut queue: Vec<usize> = Vec::new();
+    let near = |i: usize| -> Vec<(usize, f32)> {
+        let (x, z) = ((i % width) as i64, (i / width) as i64);
+        let mut out = Vec::with_capacity(8);
+        for dz in -1i64..=1 {
+            for dx in -1i64..=1 {
+                let (xx, zz) = (x + dx, z + dz);
+                if (dx, dz) == (0, 0) || xx < 0 || zz < 0 || xx >= width as i64 || zz >= height as i64 {
+                    continue;
+                }
+                let j = zz as usize * width + xx as usize;
+                if !wet(j) || level(j) != level(i) {
+                    continue;
+                }
+                if dx != 0 && dz != 0 {
+                    let (a, b) = (z as usize * width + xx as usize, zz as usize * width + x as usize);
+                    if !wet(a) || !wet(b) || level(a) != level(i) || level(b) != level(i) {
+                        continue;
+                    }
+                    out.push((j, std::f32::consts::SQRT_2));
+                } else {
+                    out.push((j, 1.0));
+                }
+            }
+        }
+        out
+    };
+    // the seeds: each cell touching the other kind, one step away
+    for i in 0..n {
+        if !wet(i) {
+            continue;
+        }
+        for (j, step) in near(i) {
+            if sea[j] != sea[i] && step < dist[i] {
+                dist[i] = step;
+                from[i] = if inland[i] { sea_water(j) } else { terrain(j) + 1 };
+                if !queue.contains(&i) {
+                    queue.push(i);
+                }
+            }
+        }
+    }
+    // then out through each kind's own water, the nearest first (few cells: a plain search)
+    while let Some(k) = (0..queue.len()).min_by(|&a, &b| dist[queue[a]].total_cmp(&dist[queue[b]])) {
+        let i = queue.swap_remove(k);
+        for (j, step) in near(i) {
+            let d = dist[i] + step;
+            if sea[j] == sea[i] && d < dist[j] && d <= reach {
+                dist[j] = d;
+                from[j] = from[i];
+                queue.push(j);
+            }
+        }
+    }
+    let water: Vec<[f32; 4]> = (0..n)
+        .map(|i| {
+            if !wet(i) {
+                return [0.0; 4];
+            }
+            let out = dist[i] - 0.5;
+            let share = if !dist[i].is_finite() { if sea[i] { 1.0 } else { 0.0 } } else { sea_share(if sea[i] { out } else { -out }) };
+            let band = share > 0.0 && share < 1.0;
+            let blends = if inland[i] { terrain(i) + 1 } else if band { from[i] } else { 0 };
+            let to = if !band { 0 } else if sea[i] { sea_water(i) } else { from[i] };
+            [share, blends as f32, to as f32, 0.0]
+        })
+        .collect();
+    (0..n)
+        .map(|i| {
+            if wet(i) {
+                return water[i];
+            }
+            let (x, z) = ((i % width) as i64, (i / width) as i64);
+            let mut best: Option<(i64, usize)> = None;
+            for dz in -NEAR..=NEAR {
+                for dx in -NEAR..=NEAR {
+                    let (xx, zz) = (x + dx, z + dz);
+                    if xx < 0 || zz < 0 || xx >= width as i64 || zz >= height as i64 {
+                        continue;
+                    }
+                    let j = zz as usize * width + xx as usize;
+                    if wet(j) && level(j) == level(i) && best.is_none_or(|(b, _)| dx * dx + dz * dz < b) {
+                        best = Some((dx * dx + dz * dz, j));
+                    }
+                }
+            }
+            best.map_or([if any_sea { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0], |(_, j)| water[j])
+        })
+        .collect()
+}
+
+/// `sea_share_texels` in the rectangle `r` (x0, z0, x1, z1, out) of a world map's cells only:
+/// worked out from the cells round it as far as the share can reach (as the whole map's
+/// would be), for what `shore_window` says changed.
+pub fn sea_share_window(cells: &[u8], width: usize, height: usize, kinds: &[u8], r: [usize; 4]) -> Vec<[f32; 4]> {
+    let by = SHARE_BAND as usize + NEAR as usize + 4;
+    let read = [r[0].saturating_sub(by), r[1].saturating_sub(by), (r[2] + by).min(width), (r[3] + by).min(height)];
+    let (rw, rh) = (read[2] - read[0], read[3] - read[1]);
+    let mut part = Vec::with_capacity(rw * rh * 4);
+    for z in read[1]..read[3] {
+        part.extend_from_slice(&cells[(z * width + read[0]) * 4..(z * width + read[2]) * 4]);
+    }
+    let field = share_under(&part, rw, rh, kinds, sea_terrain(cells, kinds), has_sea(cells, kinds));
+    let ww = r[2] - r[0];
+    let mut out = Vec::with_capacity(ww * (r[3] - r[1]));
+    for z in r[1]..r[3] {
+        let row = (z - read[1]) * rw + (r[0] - read[0]);
+        out.extend_from_slice(&field[row..row + ww]);
+    }
+    out
+}
+
 /// How far round a change in the cells the field can change: as far as it reaches, and the
 /// way's smoothing and the land's look round for its water.
 const WINDOW: usize = SHORE_FAR as usize + 6;
@@ -1134,6 +1314,118 @@ mod tests {
         assert!(shore_window(&new, &grass, w, h, &kinds, [0, 0, w, h]).is_none());
         // and looked for only where the cells changed: the same
         assert_eq!(shore_window(&old, &new, w, h, &kinds, [40, 120, 47, 124]), Some((r, texels)));
+    }
+
+    /// Where a river meets the sea, the sea's share ramps from none to all of it across
+    /// SHARE_BAND either way, half on the line between them, and says which inland water it
+    /// blends from; past the band each is all itself.
+    #[test]
+    fn a_river_fades_into_the_sea_across_the_band() {
+        let (w, h) = (12, 3);
+        // the river (1: inland) west of x 6, the sea (2: oceanic) from it
+        let terrain = [1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2].repeat(h);
+        let t = sea_share_texels(&cells_of(&terrain, &vec![0; w * h]), w, h, &[0, 1, 2]);
+        let share: Vec<f32> = (0..w).map(|x| t[w + x][0]).collect();
+        assert!(share[..4].iter().all(|&s| s == 0.0), "the river past the band: {share:?}");
+        assert!(share[8..].iter().all(|&s| s == 1.0), "the sea past the band: {share:?}");
+        assert!(share.windows(2).all(|p| p[1] >= p[0]) && share[4..8].iter().all(|&s| s > 0.0 && s < 1.0), "a ramp: {share:?}");
+        assert!((share[5] + share[6] - 1.0).abs() < 1e-6, "half on the line: {share:?}");
+        assert!((share[5] - sea_share(-0.5)).abs() < 1e-6 && (share[7] - sea_share(1.5)).abs() < 1e-6, "{share:?}");
+        // the river's terrain (1, plus one) as far as the band goes into the sea
+        let inland: Vec<f32> = (0..w).map(|x| t[w + x][1]).collect();
+        assert_eq!(inland, [2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 0.0, 0.0, 0.0, 0.0]);
+        // and the sea's (2, plus one) across the band, into the river too
+        let sea: Vec<f32> = (0..w).map(|x| t[w + x][2]).collect();
+        assert_eq!(sea, [0.0, 0.0, 0.0, 0.0, 3.0, 3.0, 3.0, 3.0, 0.0, 0.0, 0.0, 0.0]);
+        // every row alike (the line runs straight down the map)
+        assert!((0..h).all(|z| (0..w).all(|x| t[z * w + x] == t[w + x])));
+    }
+
+    /// With one kind of water only, the share is all the sea's (or none of it) everywhere, the
+    /// land's too: nothing to blend.
+    #[test]
+    fn one_kind_of_water_is_all_itself() {
+        let (w, h) = (6, 4);
+        // sand (0) on the west, the water east of it
+        let terrain: Vec<u8> = (0..w * h).map(|i| if i % w < 2 { 0 } else { 1 }).collect();
+        let cells = cells_of(&terrain, &vec![0; w * h]);
+        assert!(sea_share_texels(&cells, w, h, &[0, 2]).iter().all(|t| *t == [1.0, 0.0, 0.0, 0.0]), "only the sea");
+        let lake = sea_share_texels(&cells, w, h, &[0, 1]);
+        assert!(lake.iter().all(|t| *t == [0.0, 2.0, 0.0, 0.0]), "only a lake (the sand by it takes its): {lake:?}");
+        assert!(sea_share_texels(&cells, w, h, &[0, 0]).iter().all(|t| *t == [0.0; 4]), "no water");
+    }
+
+    /// Water doesn't blend across land, nor down a step to water on another level; land next
+    /// to water takes that water's share (so the field doesn't sag towards it at a shore).
+    #[test]
+    fn the_share_never_crosses_land_or_a_step() {
+        let (w, h) = (9, 3);
+        // a lake (1) west of a strip of sand (0) at x 4, the sea (2) east of it
+        let terrain = [1, 1, 1, 1, 0, 2, 2, 2, 2].repeat(h);
+        let t = sea_share_texels(&cells_of(&terrain, &vec![0; w * h]), w, h, &[0, 1, 2]);
+        let share: Vec<f32> = (0..w).map(|x| t[w + x][0]).collect();
+        assert_eq!(share[..4], [0.0; 4], "the lake: {share:?}");
+        assert_eq!(share[5..], [1.0; 4], "the sea: {share:?}");
+        assert!(share[4] == 0.0 || share[4] == 1.0, "the sand takes a water's: {share:?}");
+        // a river up on level 1 next to the sea on 0: no blend
+        let terrain = [1, 1, 1, 1, 2, 2, 2, 2, 2].repeat(h);
+        let level = [1, 1, 1, 1, 0, 0, 0, 0, 0].repeat(h);
+        let t = sea_share_texels(&cells_of(&terrain, &level), w, h, &[0, 1, 2]);
+        assert!((0..w).all(|x| t[w + x][0] == if x < 4 { 0.0 } else { 1.0 }), "{t:?}");
+        // and no sea to blend to on either side (the shader blends only beside a band's texel,
+        // `in_mouth`: a bilinear read across this bank, between 0 and 1, is no band)
+        assert!(t.iter().all(|t| t[2] == 0.0), "{t:?}");
+        // land under level 0 is the sea's floor: a river at 0 meets it as the sea
+        let terrain = [1, 1, 1, 1, 0, 0, 0, 0, 0].repeat(h);
+        let level = [0, 0, 0, 0, 254, 254, 254, 254, 254].repeat(h);
+        let t = sea_share_texels(&cells_of(&terrain, &level), w, h, &[0, 1]);
+        assert!((t[w + 3][0] - sea_share(-0.5)).abs() < 1e-6 && (t[w + 4][0] - sea_share(0.5)).abs() < 1e-6, "{t:?}");
+        // its water the shore field's (`sea_terrain`: no ocean, so the river's own, plus one)
+        assert!(t[w + 3][2] == 2.0 && t[w + 4][2] == 2.0, "{t:?}");
+        // and with an ocean somewhere on the map, that
+        let mut terrain = terrain.clone();
+        terrain[0] = 2;
+        let t = sea_share_texels(&cells_of(&terrain, &level), w, h, &[0, 1, 2]);
+        assert!(t[w + 3][2] == 3.0 && t[w + 4][2] == 3.0, "{t:?}");
+    }
+
+    /// The share worked out in a window of the map alone is the whole map's there.
+    #[test]
+    fn the_share_in_a_window_is_the_whole_maps() {
+        let (w, h) = (40, 30);
+        // a river winding south into the sea at z 18 and below
+        let terrain: Vec<u8> = (0..w * h).map(|i| if i / w >= 18 { 2 } else { (((i % w) as i64 - 20 - (i / w) as i64 / 3).abs() < 3) as u8 }).collect();
+        let kinds = [0, 1, 2];
+        let r = [15, 14, 30, 22];
+        let same = |cells: &[u8]| {
+            let whole = sea_share_texels(cells, w, h, &kinds);
+            assert!(whole.iter().any(|t| t[0] > 0.0 && t[0] < 1.0), "a band to look at");
+            let part = sea_share_window(cells, w, h, &kinds, r);
+            for z in r[1]..r[3] {
+                for x in r[0]..r[2] {
+                    assert_eq!(part[(z - r[1]) * (r[2] - r[0]) + x - r[0]], whole[z * w + x], "{x},{z}");
+                }
+            }
+        };
+        same(&cells_of(&terrain, &vec![0; w * h]));
+        // the sea there a floor under level 0, its water the map's ocean's, far off in a corner
+        let mut floor: Vec<u8> = terrain.iter().map(|&t| if t == 2 { 0 } else { t }).collect();
+        floor[29 * w] = 2;
+        let level: Vec<u8> = (0..w * h).map(|i| if i / w >= 18 { 254 } else { 0 }).collect();
+        same(&cells_of(&floor, &level));
+        // the sea a column on the map's west edge, far out of the window's reach: the land in
+        // the window far from any water is still the sea's, as the whole map has it
+        let terrain: Vec<u8> = (0..w * h).map(|i| if i % w == 0 { 2 } else if i % w >= 31 && i % w <= 33 && i / w <= 2 { 1 } else { 0 }).collect();
+        let cells = cells_of(&terrain, &vec![0; w * h]);
+        let whole = sea_share_texels(&cells, w, h, &kinds);
+        let r = [28, 10, 38, 20];
+        let part = sea_share_window(&cells, w, h, &kinds, r);
+        assert_eq!(whole[15 * w + 33], [1.0, 0.0, 0.0, 0.0], "land far from water, on a map with sea");
+        for z in r[1]..r[3] {
+            for x in r[0]..r[2] {
+                assert_eq!(part[(z - r[1]) * (r[2] - r[0]) + x - r[0]], whole[z * w + x], "{x},{z}");
+            }
+        }
     }
 
     /// The floor shows through the water whole to three levels down, half of it at five, a

@@ -691,6 +691,10 @@ fn fs_map_fade(i: MapOut) -> @location(0) vec4<f32> {
 @group(1) @binding(2) var cells: texture_2d<f32>;
 @group(1) @binding(3) var palette: texture_2d<f32>;
 @group(1) @binding(4) var shore: texture_2d<f32>;
+// where inland water meets the sea, how much of the sea each cell's water is
+// (`shore::sea_share_texels`: r the share, g the inland water's terrain plus one, b the sea's
+// as the shore field's fourth says it; laid out as `shore`)
+@group(1) @binding(5) var share: texture_2d<f32>;
 
 fn hash2(p: vec2<f32>) -> f32 {
     let q = fract(p * vec2<f32>(0.1031, 0.1030));
@@ -1313,6 +1317,52 @@ fn shore_at(p: vec2<f32>) -> Shore {
     return s;
 }
 
+// where inland water meets the sea at a point of the map (its own cells): how much of the sea
+// its water is (0 inland, 1 the sea's, between them across the band where the two meet,
+// `shore::SHARE_BAND`), from the four nearest cells' centres as `shore_at` reads them, so it
+// has no cell's edge; and the two waters it blends, the inland one's terrain and the sea's
+// (`water_color`'s), from whichever of the four says. Only the band's texels say the sea's (b
+// over 0: in a band there is always a water to say, `shore::sea_share_texels`), so -1 there
+// means none of the four is in a band: a share between 0 and 1 is then only the bilinear read
+// across a bank (a lake a level up, or past land, beside the sea), nothing to blend (`in_mouth`)
+struct Mouth {
+    s: f32,
+    inland: i32,
+    sea: i32,
+};
+
+fn mouth_at(p: vec2<f32>) -> Mouth {
+    let size = vec2<i32>(textureDimensions(share)) - vec2<i32>(1, 1);
+    let q = p + 0.5;
+    let b = vec2<i32>(floor(q));
+    let f = q - floor(q);
+    let v00 = textureLoad(share, clamp(b, vec2<i32>(0, 0), size), 0);
+    let v10 = textureLoad(share, clamp(b + vec2<i32>(1, 0), vec2<i32>(0, 0), size), 0);
+    let v01 = textureLoad(share, clamp(b + vec2<i32>(0, 1), vec2<i32>(0, 0), size), 0);
+    let v11 = textureLoad(share, clamp(b + vec2<i32>(1, 1), vec2<i32>(0, 0), size), 0);
+    var m: Mouth;
+    m.s = mix(mix(v00.r, v10.r, f.x), mix(v01.r, v11.r, f.x), f.y);
+    m.inland = i32(round(max(max(v00.g, v10.g), max(v01.g, v11.g)))) - 1;
+    m.sea = i32(round(max(max(v00.b, v10.b), max(v01.b, v11.b)))) - 1;
+    return m;
+}
+
+// whether a point is where inland water meets the sea, its two waters blended (`mouth_at`)
+fn in_mouth(m: Mouth) -> bool {
+    return m.s > 0.0 && m.s < 1.0 && m.inland >= 0 && m.sea >= 0;
+}
+
+// a water's painted colour, before its grain and what's under it: deep out there, lighter in
+// the shallows (`shoal` levels), in soft painted bands, the sea's darker the deeper it is
+// (`depth` levels)
+fn water_paint(kind: i32, c1: vec3<f32>, c2: vec3<f32>, shoal: f32, depth: f32) -> vec3<f32> {
+    var col = mix(c2 * 0.9, c1, washes(smoothstep(0.0, select(2.2, 4.5, kind == 2), shoal)));
+    if (kind == 2) {
+        col = mix(col, c1 * 0.72, smoothstep(5.0, 16.0, depth));
+    }
+    return col;
+}
+
 // how far off the field's own line the water's edge runs, wavering, so coasts come out
 // organic (within half a cell: the four nearest cells always hold both); and, `waves:3`, a
 // slower meander, MEANDER either way some 1 / MEANDER_CELL cells long, so a straight coast
@@ -1580,6 +1630,134 @@ fn onshore(land: vec2<f32>) -> f32 {
     return clamp(dot(g.wind.xy, land), 0.0, 1.0) * g.wind.z;
 }
 
+// a water's waves on its painted colour `col` (`c2` its shallows'): the colour with them, the
+// slope they give its surface, the foam they make, and how much their marks (crests,
+// ripples, glints) hide the floor under it, as its colour does
+struct WaterMarks {
+    col: vec3<f32>,
+    slope: vec2<f32>,
+    foam: f32,
+    marks: f32,
+};
+
+// the sea's waves at `pg`, `d` from its edge (`depth` out on it), the land that way, `floor`
+// cells over its floor: always rolling in to the land, shorter and steeper as it shoals,
+// breaking near the shore in foam
+fn sea_marks(paint: vec3<f32>, c2: vec3<f32>, pg: vec2<f32>, d: f32, depth: f32, land: vec2<f32>, floor: f32, time: f32) -> WaterMarks {
+    var col = paint;
+    var slope = vec2<f32>(0.0, 0.0);
+    var foam = 0.0;
+    // (the waves' period never changes from place to place: only how big they are and how
+    // far apart, `sea_phase`)
+    let sea = sea_phase(d);
+    let strong = swell(land);
+    // bigger under a gust (its crests no faster: the phase never sees it)
+    let gust = gust_swell(gust_at(pg));
+    let ph = shore_phase(pg, d);
+    var wave = 0.5 + 0.5 * sin(ph * TAU);
+    slope = land * cos(ph * TAU) * 0.22 * strong * gust;
+    // the waves summed: the paint's crests on theirs, its normal theirs (`waves:0`: the
+    // shore's wave painted alone, as it was)
+    if (g.wind_c.w > 0.5) {
+        let w = waves(pg, ph, depth, land, strong * gust, time);
+        wave = 0.5 + 0.5 * clamp(w.h / max(w.main, 0.0001), -1.0, 1.0);
+        slope = w.grad;
+        // foam where they squeeze the water, out on the open sea too, and its trail behind
+        // them (`fold_foam`; `waves:1`: none, the shore's alone as it was), broken up
+        // with the same cut edge as the shore's
+        if (g.wind_c.w > 1.5) {
+            var folds = fold_foam(folding(w), 0.0);
+            for (var k = 1; k < FOAM_TAPS; k = k + 1) {
+                let back = f32(k) * FOAM_TAP;
+                let was = waves(pg, ph + back * 0.38, depth, land, strong * gust, time - back);
+                folds = max(folds, fold_foam(folding(was), back));
+            }
+            foam = foam + folds * (0.55 + 0.45 * noise(pg * 3.1 + vec2<f32>(time * 0.3, 0.0)));
+        }
+    }
+    let crest = smoothstep(0.8, 0.97, wave);
+    col = col * (1.0 - 0.12 * strong * gust * (1.0 - wave));
+    // its crest a stroke of the shallows' colour, a dab of light on its top
+    let crests = smoothstep(0.84, 0.9, wave) * 0.3 * min(strong, 1.2) * gust;
+    col = mix(col, c2 * STROKE_LIGHT, crests);
+    let dab = smoothstep(0.95, 0.99, wave) * DAB * min(strong, 1.2) * gust;
+    col = mix(col, vec3<f32>(1.0), dab);
+    // breaking where the waves are as high as BREAK_INDEX of the water's depth (`waves:2`;
+    // else up to 2.6 cells out, as it was)
+    var breaking = smoothstep(2.6, 0.3, depth) * strong * gust;
+    if (g.wind_c.w > 1.5) {
+        breaking = breaking_at(depth, floor, strong) * strong * gust;
+    }
+    foam = foam + crest * breaking * (0.5 + 0.5 * noise(pg * 2.6 + vec2<f32>(time * 0.4, 0.0)));
+    let wash = 0.5 + 0.5 * sin((time * 0.38 - sea) * TAU);
+    foam = foam + smoothstep((0.22 + 0.25 * strong * wash) * edge_foam(pg), 0.0, depth) * (0.6 + 0.4 * wash);
+    var m: WaterMarks;
+    m.col = col;
+    m.slope = slope;
+    m.foam = foam;
+    m.marks = 1.0 - (1.0 - crests) * (1.0 - dab);
+    return m;
+}
+
+// inland water's waves at `pg`, `depth` out on it, the land that way, the wind `way` and its
+// strength `s`: ripples going with the wind (barely any when it's calm), the calm water's slow
+// glints, small waves landing on the shore the wind blows to, foam along it
+fn inland_marks(paint: vec3<f32>, c2: vec3<f32>, pg: vec2<f32>, depth: f32, land: vec2<f32>, way: vec2<f32>, s: f32, time: f32) -> WaterMarks {
+    var col = paint;
+    var foam = 0.0;
+    // the ripples: long soft strokes (some 3 cells long), across the way they go, with the
+    // wind out on the water and, within a few cells of the shore, running along it and
+    // landing on it: two sets, the one fading into the other. Each set's phase is a field
+    // whose slope never hangs on where in the world it is (the wind's a plane, its way the
+    // same everywhere; the shore's the distance to it, unwobbled), so the strokes keep their
+    // spacing however far from the world's middle the map lies (a phase along a way that
+    // turns packs them the tighter the further out)
+    let near = 1.0 - smoothstep(3.0, 5.0, depth);
+    let go = normalize(way + vec2<f32>(0.0001, 0.0));
+    let across = vec2<f32>(-go.y, go.x);
+    let u = dot(pg, go);
+    let v = dot(pg, across);
+    let shore_d = depth + shore_wobble(pg);
+    // the ripples and the glints a cell off the shore, at least: there the shore's own
+    // waves and foam have it
+    let off = smoothstep(1.0, 1.6, depth);
+    let ph = u * STROKES - g.wind_c.x + fbm(vec2<f32>(u * 0.3, v * 0.5)) * 1.6;
+    let ph_shore = -shore_d * STROKES - g.wind_c.x + fbm(pg * 0.35 + 5.3) * 1.2;
+    let wave = 0.5 + 0.5 * sin(ph * TAU);
+    let wave_shore = 0.5 + 0.5 * sin(ph_shore * TAU);
+    let lines = mix(smoothstep(0.8, 0.93, wave), smoothstep(0.8, 0.93, wave_shore), near);
+    let broken = mix(smoothstep(0.35, 0.6, noise(vec2<f32>(u * 0.9 - time * 0.4, v * 0.35))), smoothstep(0.35, 0.6, noise(vec2<f32>(-shore_d * 0.9 - time * 0.4, 0.0) + pg * 0.35)), near);
+    // faint in the calm, bold in the wind, bolder and steeper under a gust
+    let gust = gust_at(pg);
+    let bold = (0.25 + 0.75 * s) * gust * off;
+    let ripples = lines * broken * bold * 0.5;
+    col = mix(col, c2 * STROKE_LIGHT, ripples);
+    // a dab of light along each stroke's middle
+    let dab = mix(smoothstep(0.97, 0.995, wave), smoothstep(0.97, 0.995, wave_shore), near) * broken * bold * DAB;
+    col = mix(col, vec3<f32>(1.0), dab);
+    let slope = mix(go * cos(ph * TAU), land * cos(ph_shore * TAU), near) * 0.12 * (0.15 + 0.85 * s) * gust_swell(gust) * off;
+    let w = noise(pg * 1.2 + vec2<f32>(time * 0.25, time * 0.1)) + noise(pg * 2.1 - vec2<f32>(time * 0.15, time * 0.3));
+    let glints = smoothstep(1.3, 1.4, w) * 0.4 * (1.0 - 0.6 * s) * off;
+    col = mix(col, c2, glints);
+    // the shore's lines: one along its edge, and one broken (some 40% of it gone) further
+    // out, both coming and going slowly with the swash (`swash_cycle`, the same time as up
+    // the beach), the gaps' noise on the world's grid (no way along the shore to shear it)
+    // and drifting slowly
+    let on = onshore(land);
+    let cycle = swash_cycle(pg, SWASH_INLAND);
+    let up = swash_up(cycle);
+    foam = foam + smoothstep(0.1 + 0.1 * (0.4 + on) * up, 0.0, depth) * (0.6 + 0.4 * on);
+    let out_at = 0.6 + 0.12 * sin(cycle * TAU);
+    let gaps = smoothstep(0.38, 0.42, noise(pg * 1.1 + vec2<f32>(time * 0.05, 0.0)));
+    foam = foam + smoothstep(0.07, 0.025, abs(depth - out_at)) * gaps * (0.6 + 0.4 * on);
+    var m: WaterMarks;
+    m.col = col;
+    m.slope = slope;
+    m.foam = foam;
+    m.marks = 1.0 - (1.0 - ripples) * (1.0 - dab) * (1.0 - glints);
+    return m;
+}
+
 // the water of terrain `t` (its kind: 1 inland, 2 oceanic) at `pg` (the world's grid), `d`
 // from its edge (cells, negative out on it), the land that way. Inland: ripples going with
 // the wind (barely any when it's calm), the calm water's slow glints, small waves landing on
@@ -1588,11 +1766,13 @@ fn onshore(land: vec2<f32>) -> f32 {
 // how deep it is (`deep`, `depth_shade`; 0: as it always was), and the Abyss's dark as much as
 // `abyss` says (0: none), `floor` cells over its floor (where the sea's waves break). (Its
 // floor isn't in it: drawn as it is, under it, and the water over
-// it see-through, `fs_water_absorb` and `fs_water_add`.)
-fn water(kind: i32, t: i32, pg: vec2<f32>, d: f32, land_way: vec2<f32>, deep: f32, abyss: f32, floor: f32) -> Ground {
+// it see-through, `fs_water_absorb` and `fs_water_add`.) Where inland water meets the sea
+// (`mouth`, `mouth_at`), its colour and its waves are the two waters' blended by the sea's
+// share, whichever it is here.
+fn water(kind: i32, t: i32, pg: vec2<f32>, d: f32, land_way: vec2<f32>, deep: f32, abyss: f32, floor: f32, mouth: Mouth) -> Ground {
     let time = g.world.w;
-    let c1 = water_color(t, 0);
-    let c2 = water_color(t, 1);
+    var c1 = water_color(t, 0);
+    var c2 = water_color(t, 1);
     let s = g.wind.z;
     let way = g.wind.xy;
     // far from any land the field has no slope: there the waves go with the wind
@@ -1606,9 +1786,17 @@ fn water(kind: i32, t: i32, pg: vec2<f32>, d: f32, land_way: vec2<f32>, deep: f3
     if (g.wind_c.w > 2.5) {
         shoal = max(depth + (noise(pg * SHOAL_CELL + 6.1) * 2.0 - 1.0) * SHOAL_WANDER * smoothstep(0.0, 1.5, depth), 0.0);
     }
-    var col = mix(c2 * 0.9, c1, washes(smoothstep(0.0, select(2.2, 4.5, kind == 2), shoal)));
-    if (kind == 2) {
-        col = mix(col, c1 * 0.72, smoothstep(5.0, 16.0, depth));
+    var col = water_paint(kind, c1, c2, shoal, depth);
+    if (in_mouth(mouth)) {
+        let i1 = water_color(mouth.inland, 0);
+        let i2 = water_color(mouth.inland, 1);
+        let s1 = water_color(mouth.sea, 0);
+        let s2 = water_color(mouth.sea, 1);
+        let inland = water_paint(water_kind_of(mouth.inland), i1, i2, shoal, depth);
+        let sea = water_paint(water_kind_of(mouth.sea), s1, s2, shoal, depth);
+        col = mix(inland, sea, mouth.s);
+        c1 = mix(i1, s1, mouth.s);
+        c2 = mix(i2, s2, mouth.s);
     }
     col = col * (0.94 + 0.12 * fbm((pg - g.wind_b.xy * 0.04) * 0.18));
     // darker and bluer the deeper it goes down to its floor
@@ -1619,104 +1807,26 @@ fn water(kind: i32, t: i32, pg: vec2<f32>, d: f32, land_way: vec2<f32>, deep: f3
     if (abyss > 0.0) {
         col = mix(col, c1 * ABYSS_DARK, abyss);
     }
-    var slope = vec2<f32>(0.0, 0.0);
-    var foam = 0.0;
-    // how much its marks (crests, ripples, glints) hide the floor under it, as its colour does
-    var marks = 0.0;
-    if (kind == 2) {
-        // (the waves' period never changes from place to place: only how big they are and how
-        // far apart, `sea_phase`)
-        let sea = sea_phase(d);
-        let strong = swell(land);
-        // bigger under a gust (its crests no faster: the phase never sees it)
-        let gust = gust_swell(gust_at(pg));
-        let ph = shore_phase(pg, d);
-        var wave = 0.5 + 0.5 * sin(ph * TAU);
-        slope = land * cos(ph * TAU) * 0.22 * strong * gust;
-        // the waves summed: the paint's crests on theirs, its normal theirs (`waves:0`: the
-        // shore's wave painted alone, as it was)
-        if (g.wind_c.w > 0.5) {
-            let w = waves(pg, ph, depth, land, strong * gust, time);
-            wave = 0.5 + 0.5 * clamp(w.h / max(w.main, 0.0001), -1.0, 1.0);
-            slope = w.grad;
-            // foam where they squeeze the water, out on the open sea too, and its trail behind
-            // them (`fold_foam`; `waves:1`: none, the shore's alone as it was), broken up
-            // with the same cut edge as the shore's
-            if (g.wind_c.w > 1.5) {
-                var folds = fold_foam(folding(w), 0.0);
-                for (var k = 1; k < FOAM_TAPS; k = k + 1) {
-                    let back = f32(k) * FOAM_TAP;
-                    let was = waves(pg, ph + back * 0.38, depth, land, strong * gust, time - back);
-                    folds = max(folds, fold_foam(folding(was), back));
-                }
-                foam = foam + folds * (0.55 + 0.45 * noise(pg * 3.1 + vec2<f32>(time * 0.3, 0.0)));
-            }
-        }
-        let crest = smoothstep(0.8, 0.97, wave);
-        col = col * (1.0 - 0.12 * strong * gust * (1.0 - wave));
-        // its crest a stroke of the shallows' colour, a dab of light on its top
-        let crests = smoothstep(0.84, 0.9, wave) * 0.3 * min(strong, 1.2) * gust;
-        col = mix(col, c2 * STROKE_LIGHT, crests);
-        let dab = smoothstep(0.95, 0.99, wave) * DAB * min(strong, 1.2) * gust;
-        col = mix(col, vec3<f32>(1.0), dab);
-        marks = 1.0 - (1.0 - crests) * (1.0 - dab);
-        // breaking where the waves are as high as BREAK_INDEX of the water's depth (`waves:2`;
-        // else up to 2.6 cells out, as it was)
-        var breaking = smoothstep(2.6, 0.3, depth) * strong * gust;
-        if (g.wind_c.w > 1.5) {
-            breaking = breaking_at(depth, floor, strong) * strong * gust;
-        }
-        foam = foam + crest * breaking * (0.5 + 0.5 * noise(pg * 2.6 + vec2<f32>(time * 0.4, 0.0)));
-        let wash = 0.5 + 0.5 * sin((time * 0.38 - sea) * TAU);
-        foam = foam + smoothstep((0.22 + 0.25 * strong * wash) * edge_foam(pg), 0.0, depth) * (0.6 + 0.4 * wash);
+    // its waves, its own kind's; where inland water meets the sea (`mouth`) both kinds', the
+    // sea's fading out up the river mouth and the ripples in, by the sea's share (only there:
+    // anywhere else one kind's alone, as it always was)
+    var m: WaterMarks;
+    if (in_mouth(mouth)) {
+        let sea = sea_marks(col, c2, pg, d, depth, land, floor, time);
+        let inland = inland_marks(col, c2, pg, depth, land, way, s, time);
+        m.col = mix(inland.col, sea.col, mouth.s);
+        m.slope = mix(inland.slope, sea.slope, mouth.s);
+        m.foam = mix(inland.foam, sea.foam, mouth.s);
+        m.marks = mix(inland.marks, sea.marks, mouth.s);
+    } else if (kind == 2) {
+        m = sea_marks(col, c2, pg, d, depth, land, floor, time);
     } else {
-        // the ripples: long soft strokes (some 3 cells long), across the way they go, with the
-        // wind out on the water and, within a few cells of the shore, running along it and
-        // landing on it: two sets, the one fading into the other. Each set's phase is a field
-        // whose slope never hangs on where in the world it is (the wind's a plane, its way the
-        // same everywhere; the shore's the distance to it, unwobbled), so the strokes keep their
-        // spacing however far from the world's middle the map lies (a phase along a way that
-        // turns packs them the tighter the further out)
-        let near = 1.0 - smoothstep(3.0, 5.0, depth);
-        let go = normalize(way + vec2<f32>(0.0001, 0.0));
-        let across = vec2<f32>(-go.y, go.x);
-        let u = dot(pg, go);
-        let v = dot(pg, across);
-        let shore_d = depth + shore_wobble(pg);
-        // the ripples and the glints a cell off the shore, at least: there the shore's own
-        // waves and foam have it
-        let off = smoothstep(1.0, 1.6, depth);
-        let ph = u * STROKES - g.wind_c.x + fbm(vec2<f32>(u * 0.3, v * 0.5)) * 1.6;
-        let ph_shore = -shore_d * STROKES - g.wind_c.x + fbm(pg * 0.35 + 5.3) * 1.2;
-        let wave = 0.5 + 0.5 * sin(ph * TAU);
-        let wave_shore = 0.5 + 0.5 * sin(ph_shore * TAU);
-        let lines = mix(smoothstep(0.8, 0.93, wave), smoothstep(0.8, 0.93, wave_shore), near);
-        let broken = mix(smoothstep(0.35, 0.6, noise(vec2<f32>(u * 0.9 - time * 0.4, v * 0.35))), smoothstep(0.35, 0.6, noise(vec2<f32>(-shore_d * 0.9 - time * 0.4, 0.0) + pg * 0.35)), near);
-        // faint in the calm, bold in the wind, bolder and steeper under a gust
-        let gust = gust_at(pg);
-        let bold = (0.25 + 0.75 * s) * gust * off;
-        let ripples = lines * broken * bold * 0.5;
-        col = mix(col, c2 * STROKE_LIGHT, ripples);
-        // a dab of light along each stroke's middle
-        let dab = mix(smoothstep(0.97, 0.995, wave), smoothstep(0.97, 0.995, wave_shore), near) * broken * bold * DAB;
-        col = mix(col, vec3<f32>(1.0), dab);
-        slope = mix(go * cos(ph * TAU), land * cos(ph_shore * TAU), near) * 0.12 * (0.15 + 0.85 * s) * gust_swell(gust) * off;
-        let w = noise(pg * 1.2 + vec2<f32>(time * 0.25, time * 0.1)) + noise(pg * 2.1 - vec2<f32>(time * 0.15, time * 0.3));
-        let glints = smoothstep(1.3, 1.4, w) * 0.4 * (1.0 - 0.6 * s) * off;
-        col = mix(col, c2, glints);
-        marks = 1.0 - (1.0 - ripples) * (1.0 - dab) * (1.0 - glints);
-        // the shore's lines: one along its edge, and one broken (some 40% of it gone) further
-        // out, both coming and going slowly with the swash (`swash_cycle`, the same time as up
-        // the beach), the gaps' noise on the world's grid (no way along the shore to shear it)
-        // and drifting slowly
-        let on = onshore(land);
-        let cycle = swash_cycle(pg, SWASH_INLAND);
-        let up = swash_up(cycle);
-        foam = foam + smoothstep(0.1 + 0.1 * (0.4 + on) * up, 0.0, depth) * (0.6 + 0.4 * on);
-        let out_at = 0.6 + 0.12 * sin(cycle * TAU);
-        let gaps = smoothstep(0.38, 0.42, noise(pg * 1.1 + vec2<f32>(time * 0.05, 0.0)));
-        foam = foam + smoothstep(0.07, 0.025, abs(depth - out_at)) * gaps * (0.6 + 0.4 * on);
+        m = inland_marks(col, c2, pg, depth, land, way, s, time);
     }
+    col = m.col;
+    var slope = m.slope;
+    let foam = m.foam;
+    let marks = m.marks;
     // its grain: light by the shore, stronger out on the open water (`waves:3`)
     if (g.wind_c.w > 2.5) {
         let grain = water_grain(pg, way * (time * GRAIN_DRIFT)) * grain_amount(depth);
@@ -2050,6 +2160,15 @@ fn ground_shaded(i: MapOut) -> Solid {
         // (the water thinned: a water cell's faces are the seabed's rock, not the sea's colour)
         if (water_thinned() && water_kind(own.x) > 0) {
             face = mix(face, SEABED, water_gone());
+        }
+        // (an inland water's cell down under an oceanic sea where it meets it, `mouth_at`: its
+        // faces are the sea's floor, not a line of the inland water's colour through the sea;
+        // a sea of the inland water's own, on a map with no ocean, keeps its rim as it is)
+        if (water_kind(own.x) == 1 && i.world.y < place.offset.y - 0.001) {
+            let m = mouth_at(p);
+            if (m.sea >= 0 && water_kind_of(m.sea) == 2) {
+                face = mix(face, SEABED, smoothstep(0.0, 0.25, m.s));
+            }
         }
         let r = rock(to_linear(face), q);
         // on a bevel the rock shows through the ground raggedly, more of it further down
@@ -2400,7 +2519,7 @@ fn water_layer(i: MapOut) -> WaterLayer {
     let sea = water_over(own_cell, own);
     let sh = shore_at(p);
     let under = depth_under(p, i.rest.y);
-    let gr = water(water_kind_of(sea), sea, pg, min(sh.d + shore_wobble(pg), 0.0), sh.land, depth_shade(painted_depth(under, shore_wobble(pg))), smoothstep(0.0, 1.0, sh.abyss), under * g.world.z);
+    let gr = water(water_kind_of(sea), sea, pg, min(sh.d + shore_wobble(pg), 0.0), sh.land, depth_shade(painted_depth(under, shore_wobble(pg))), smoothstep(0.0, 1.0, sh.abyss), under * g.world.z, mouth_at(p));
     let floor = floor_through(i.world, i.rest.y);
     return thinned(layered(i, gr, floor.through, vec3<f32>(0.0), under, sh.abyss, own_cell, fc, vec3<f32>(floor.xz, select(under, floor.depth, floor.depth > 0.0))));
 }
@@ -2684,7 +2803,7 @@ fn ground_color(own_cell: vec2<i32>, own: vec2<i32>, p: vec2<f32>, pg: vec2<f32>
         }
         if (!dry || d < edge) {
             // (water right at its surface: as deep as it's drawn, `surface_depth`)
-            out = water(kind, wt, pg, min(d - edge, 0.0), sh.land, deep, smoothstep(0.0, 1.0, sh.abyss), SURFACE_DEPTH * g.world.z);
+            out = water(kind, wt, pg, min(d - edge, 0.0), sh.land, deep, smoothstep(0.0, 1.0, sh.abyss), SURFACE_DEPTH * g.world.z, mouth_at(p));
         } else {
             out = shaded(out, voted_shade(v, pg));
             if (is_beach(v.bt)) {

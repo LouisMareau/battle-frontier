@@ -791,6 +791,9 @@ struct WorldGpu {
     /// how far each cell is from the shore (`shore::shore_texels`), and each terrain's
     /// water (the palette's columns: 0 none, 1 inland, 2 oceanic)
     shore: wgpu::Texture,
+    /// how much of the sea each cell's water is where inland water meets it
+    /// (`shore::sea_share_texels`)
+    share: wgpu::Texture,
     water: Vec<u8>,
     /// the cells the shore's field was last worked out from (`shore::shore_window` finds what
     /// changed)
@@ -1198,7 +1201,7 @@ impl SceneRenderer {
         };
         let ground_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("ground"),
-            entries: &[data_texture(2), data_texture(3), data_texture(4)],
+            entries: &[data_texture(2), data_texture(3), data_texture(4), data_texture(5)],
         });
         let ground_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("ground"),
@@ -1503,7 +1506,7 @@ impl SceneRenderer {
     /// which compile shaders on first use do it now and not in the middle of a battle.
     fn warm_up(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
         let target = self.make_target(device, [4, 4]);
-        let ground = self.data_bind(device, queue, &WorldGround { cells: &[0, 0, 0, 255], size: [1, 1], palette: &[255; 16], palette_width: 1, level_height: 1.0 }, &[[0.0; 4]]);
+        let ground = self.data_bind(device, queue, &WorldGround { cells: &[0, 0, 0, 255], size: [1, 1], palette: &[255; 16], palette_width: 1, level_height: 1.0 }, &[[0.0; 4]], &[[0.0; 4]]);
         let zeros = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("warm-up"),
             contents: &[0u8; 3 * 96],
@@ -1554,7 +1557,7 @@ impl SceneRenderer {
             pass.set_bind_group(3, &self.bones.bind, &[0]);
             pass.set_pipeline(&self.skinned_pipeline);
             pass.draw(0..3, 0..1);
-            pass.set_bind_group(1, &ground.2, &[]);
+            pass.set_bind_group(1, &ground.3, &[]);
             pass.set_pipeline(&self.ground_pipeline);
             pass.draw(0..3, 0..1);
             pass.set_pipeline(&self.ground_cut_pipeline);
@@ -1574,7 +1577,7 @@ impl SceneRenderer {
                 pass.set_pipeline(p);
                 pass.draw(0..3, 0..1);
             }
-            pass.set_bind_group(1, &ground.2, &[]);
+            pass.set_bind_group(1, &ground.3, &[]);
             for p in [&self.water_depth_pipeline, &self.water_depth_cut_pipeline, &self.water_absorb_pipeline, &self.water_add_pipeline, &self.water_absorb_cut_pipeline, &self.water_add_cut_pipeline] {
                 pass.set_pipeline(p);
                 pass.draw(0..3, 0..1);
@@ -1791,14 +1794,16 @@ impl SceneRenderer {
         )
     }
 
-    /// The cells' and the palette's textures, bound for the ground shader.
-    fn data_bind(&self, device: &wgpu::Device, queue: &wgpu::Queue, g: &WorldGround, shore: &[[f32; 4]]) -> (wgpu::Texture, wgpu::Texture, wgpu::BindGroup) {
+    /// The cells' and the palette's textures, and the shore's and the sea's share's fields,
+    /// bound for the ground shader.
+    fn data_bind(&self, device: &wgpu::Device, queue: &wgpu::Queue, g: &WorldGround, shore: &[[f32; 4]], share: &[[f32; 4]]) -> (wgpu::Texture, wgpu::Texture, wgpu::Texture, wgpu::BindGroup) {
         let cells = Self::data_texture(device, queue, "cells", g.cells, g.size);
         // (as many rows as it has: a terrain's own, then its look's)
         let width = g.palette_width.max(1);
         let palette = Self::data_texture(device, queue, "palette", g.palette, [width, (g.palette.len() as u32 / (4 * width)).max(1)]);
         let shore = Self::field_texture(device, queue, "shore", shore, g.size);
-        let (cv, pv, sv) = (cells.create_view(&Default::default()), palette.create_view(&Default::default()), shore.create_view(&Default::default()));
+        let share = Self::field_texture(device, queue, "sea share", share, g.size);
+        let (cv, pv, sv, hv) = (cells.create_view(&Default::default()), palette.create_view(&Default::default()), shore.create_view(&Default::default()), share.create_view(&Default::default()));
         let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("ground"),
             layout: &self.ground_layout,
@@ -1806,9 +1811,10 @@ impl SceneRenderer {
                 wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&cv) },
                 wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&pv) },
                 wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&sv) },
+                wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&hv) },
             ],
         });
-        (cells, shore, bind)
+        (cells, shore, share, bind)
     }
 
     /// A field of four floats a texel as a texture the shaders load from.
@@ -1858,7 +1864,8 @@ impl SceneRenderer {
     pub fn set_world_ground(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, map: &str, g: &WorldGround) {
         let water = Self::waters(g.palette, g.palette_width);
         let shore = Self::shore_of(g.cells, g.size, &water);
-        let (cells, shore, bind) = self.data_bind(device, queue, g, &shore);
+        let share = crate::shore::sea_share_texels(g.cells, g.size[0] as usize, g.size[1] as usize, &water);
+        let (cells, shore, share, bind) = self.data_bind(device, queue, g, &shore, &share);
         let (tops, water_surface, layers, place) = match self.worlds.remove(map) {
             Some(w) if w.size == g.size => (w.tops, w.water_surface, w.layers, w.place),
             Some(w) => {
@@ -1868,7 +1875,7 @@ impl SceneRenderer {
             }
             None => (BTreeMap::new(), BTreeMap::new(), BTreeMap::new(), Place::default()),
         };
-        self.worlds.insert(map.to_string(), WorldGpu { tops, water_surface, layers, cells, shore, water, shore_cells: g.cells.to_vec(), size: g.size, bind, level_height: g.level_height, place });
+        self.worlds.insert(map.to_string(), WorldGpu { tops, water_surface, layers, cells, shore, share, water, shore_cells: g.cells.to_vec(), size: g.size, bind, level_height: g.level_height, place });
     }
 
     /// Repaints a world map's cells only (the same size): what painting terrain changes; the
@@ -1894,6 +1901,14 @@ impl SceneRenderer {
             queue.write_texture(
                 wgpu::TexelCopyTextureInfo { texture: &w.shore, mip_level: 0, origin: wgpu::Origin3d { x: r[0] as u32, y: r[1] as u32, z: 0 }, aspect: wgpu::TextureAspect::All },
                 bytemuck::cast_slice(&texels),
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(width * 16), rows_per_image: Some(height) },
+                wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            );
+            // the sea's share there too (it reaches less far than the field)
+            let share = crate::shore::sea_share_window(cells, w.size[0] as usize, w.size[1] as usize, &w.water, r);
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo { texture: &w.share, mip_level: 0, origin: wgpu::Origin3d { x: r[0] as u32, y: r[1] as u32, z: 0 }, aspect: wgpu::TextureAspect::All },
+                bytemuck::cast_slice(&share),
                 wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(width * 16), rows_per_image: Some(height) },
                 wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
             );
