@@ -58,7 +58,9 @@ Otherwise, and always on foot (Walk), Auto leaves the water normal. Normal, See-
 
 A change fades in over about a third of a second instead of popping. With the water thinned or hidden, the shore's wet band and swash draw as their own terrain (sand on a beach), and a shallow cell is see-through like a deep one. The pointer already picks the floor cell under the water, so painting, digging, placing, selecting, undo and redo work the same as on land; the tools' marks and selection outlines show through the water, and in Hidden at full strength. The choice is kept between runs (the browser's storage, or `build/save/` on the desktop) and is not written into the map. There is no hotkey.
 
-Two limits: with the water hidden, the Abyss's top and the underwater cliff faces still show in the sea's blue instead of as a dark void; and the Dig tool still refuses water floors ("water can't be dug"), which limits digging under the sea. The first is card B-44, the second E-373.
+With the water thinned or hidden, what was under it reads as ground and void instead of sea: the cliff faces of water cells are drawn as rock in the seabed's sandy tone instead of their terrain's blue, and the Abyss (its walls and the top closing it far down) is a dark void. Both fade in with the water, fully by See-through; in Normal and in the game nothing changes.
+
+One limit: the Dig tool still refuses water floors ("water can't be dug"), which limits digging under the sea (card E-373).
 
 ## Ground
 

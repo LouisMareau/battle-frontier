@@ -166,6 +166,15 @@ mod tests {
         assert_eq!(Auto.target(true, true), 1.0);
     }
 
+    /// The shader's See-through (where its `water_gone` is whole: the Abyss a void, the sea's
+    /// faces the seabed's rock) is the editor's, so See-through shows them as Hidden does.
+    #[test]
+    fn the_shader_s_see_through_is_the_editor_s() {
+        let shader = include_str!("../../../render/src/shader.wgsl");
+        let line = format!("const WATER_SEE_THROUGH: f32 = {WATER_SEE_THROUGH:?};");
+        assert!(shader.contains(&line), "shader.wgsl has no `{line}`");
+    }
+
     /// The choice is kept by name; anything else, or nothing, is Auto.
     #[test]
     fn the_water_mode_is_kept_by_name() {

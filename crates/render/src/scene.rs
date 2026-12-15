@@ -4117,6 +4117,107 @@ mod tests {
         }
     }
 
+    /// With the water hidden for an editor, what was under it reads as ground and void, not
+    /// sea: a 12 x 12 sea of a terrain whose cliff colour is blue, its floor at -10, a shelf at
+    /// -6 along its north (its face down to the floor, facing the eye), and an Abyss 4 x 4 in
+    /// the middle (its walls down to -14, its top closing it there). Hidden, the shelf's face is
+    /// the seabed's rock (no blue lead) and the Abyss, walls and top, is dark; at 1 the face is
+    /// the terrain's blue, as the game draws it.
+    #[test]
+    fn an_editor_hiding_the_water_shows_its_cliffs_as_rock_and_the_abyss_dark() {
+        let _turn = turn();
+        let devices: Vec<_> = [gpu(), webgl_limits(), gl()].into_iter().flatten().collect();
+        if devices.is_empty() {
+            eprintln!("no GPU here: the Abyss with the water hidden not checked");
+        }
+        let n = 12i32;
+        let (floor, shelf, foot) = (-10i8, -6i8, -14.0f32);
+        let pit = |x: i32, z: i32| (4..8).contains(&x) && (4..8).contains(&z);
+        // (the Abyss's level: `content::ABYSS`, the shader's ABYSS_LEVEL)
+        let level = |x: i32, z: i32| if pit(x, z) { i8::MIN } else if z < 3 { shelf } else { floor };
+        let mut cells = vec![];
+        for z in -1..=n {
+            for x in -1..=n {
+                cells.extend_from_slice(&[0, level(x.clamp(0, n - 1), z.clamp(0, n - 1)) as u8, 255, 255]);
+            }
+        }
+        // one terrain: water 1, its cliff colour blue
+        let mut palette = vec![0u8; 19 * 4];
+        palette[..16].copy_from_slice(&[180, 160, 120, 255, 170, 150, 110, 255, 1, 128, 1, 0, 40, 90, 150, 255]);
+        let (mut tops, mut tops_i) = (vec![], vec![]);
+        let (mut faces, mut faces_i) = (vec![], vec![]);
+        // a quad, both ways round
+        let quad = |v: &mut Vec<MapVertex>, i: &mut Vec<u32>, corners: [[f32; 3]; 4], normal: [f32; 3], uv: [f32; 2], rocky: f32| {
+            let base = v.len() as u32;
+            for pos in corners {
+                v.push(MapVertex { pos, normal, uv, color: [1.0, 1.0, 1.0, rocky], toon: 0.0, wind: [0; 4] });
+            }
+            i.extend([base, base + 1, base + 2, base, base + 2, base + 3, base, base + 2, base + 1, base, base + 3, base + 2]);
+        };
+        for z in 0..n {
+            for x in 0..n {
+                let (fx, fz) = (x as f32, z as f32);
+                let y = if pit(x, z) { foot } else { f32::from(level(x, z)) };
+                quad(&mut tops, &mut tops_i, [[fx, y, fz], [fx + 1.0, y, fz], [fx + 1.0, y, fz + 1.0], [fx, y, fz + 1.0]], [0.0, 1.0, 0.0], [fx + 0.5, fz + 0.5], 0.0);
+            }
+        }
+        // the shelf's face (cells z 2, facing +z), and the Abyss's north wall (cells z 3)
+        let (s, f) = (f32::from(shelf), f32::from(floor));
+        for x in 0..n {
+            let fx = x as f32;
+            quad(&mut faces, &mut faces_i, [[fx, s, 3.0], [fx + 1.0, s, 3.0], [fx + 1.0, f, 3.0], [fx, f, 3.0]], [0.0, 0.0, 1.0], [fx + 0.5, 2.5], 1.0);
+        }
+        for x in 4..8 {
+            let fx = x as f32;
+            quad(&mut faces, &mut faces_i, [[fx, f, 4.0], [fx + 1.0, f, 4.0], [fx + 1.0, foot, 4.0], [fx, foot, 4.0]], [0.0, 0.0, 1.0], [fx + 0.5, 3.5], 1.0);
+        }
+        let mut frame = frame_of(vec![]);
+        let eye = Vec3::new(6.0, 10.0, 20.0);
+        let view_proj = Mat4::perspective_rh(0.9, 1.0, 0.1, 100.0) * Mat4::look_at_rh(eye, Vec3::new(6.0, -10.0, 5.0), Vec3::Y);
+        frame.view_proj = view_proj;
+        frame.camera_pos = eye;
+        frame.radiance = Radiance { bloom: 0.0, gi: 0.0, ..Radiance::default() };
+        let size = 128u32;
+        // the mean colour round where a point of the world is drawn
+        let mean_at = |px: &[u8], at: Vec3| {
+            let c = view_proj.project_point3(at);
+            let (cx, cy) = (((c.x * 0.5 + 0.5) * size as f32) as i32, ((0.5 - c.y * 0.5) * size as f32) as i32);
+            let mut sum = [0f32; 3];
+            for y in cy - 2..=cy + 2 {
+                for x in cx - 2..=cx + 2 {
+                    let i = (y as usize * size as usize + x as usize) * 4;
+                    for (k, s) in sum.iter_mut().enumerate() {
+                        *s += f32::from(px[i + k]) / 25.0;
+                    }
+                }
+            }
+            sum
+        };
+        let luminance = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+        let blue_lead = |c: [f32; 3]| c[2] - (c[0] + c[1]) / 2.0;
+        for (device, queue) in devices {
+            let mut r = SceneRenderer::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
+            r.set_world_ground(&device, &queue, "sea", &WorldGround { cells: &cells, size: [(n + 2) as u32, (n + 2) as u32], palette: &palette, palette_width: 1, level_height: 1.0 });
+            r.set_world_place("sea", Place::default());
+            r.set_chunk(&device, "sea", "tops", (0, 0), &[(WHITE.to_string(), tops.clone(), tops_i.clone())]);
+            r.set_chunk(&device, "sea", CLIFFS, (0, 0), &[(WHITE.to_string(), faces.clone(), faces_i.clone())]);
+            let mut at = |opacity: f32| {
+                frame.water_opacity = opacity;
+                pixels_of(&mut r, &device, &queue, &frame, size)
+            };
+            let (full, hidden) = (at(1.0), at(0.0));
+            let (cliff, wall, top) = (Vec3::new(9.5, -8.0, 3.0), Vec3::new(6.0, -11.0, 4.0), Vec3::new(6.0, foot, 5.0));
+            for (name, px) in [("at 1", &full), ("hidden", &hidden)] {
+                eprintln!("{name}: cliff {:?}, the Abyss's wall {:?}, its top {:?}", mean_at(px, cliff), mean_at(px, wall), mean_at(px, top));
+            }
+            assert!(blue_lead(mean_at(&full, cliff)) > 15.0, "at 1 the face is the terrain's blue: {:?}", mean_at(&full, cliff));
+            assert!(blue_lead(mean_at(&hidden, cliff)) <= 15.0, "hidden, the face is the seabed's rock: {:?}", mean_at(&hidden, cliff));
+            assert!(luminance(mean_at(&hidden, wall)) <= 30.0, "hidden, the Abyss's wall is dark: {:?}", mean_at(&hidden, wall));
+            assert!(luminance(mean_at(&hidden, top)) <= 30.0, "hidden, the Abyss's top is dark: {:?}", mean_at(&hidden, top));
+            assert!(blue_lead(mean_at(&full, wall)) > 15.0, "at 1 the Abyss's wall is the terrain's own colour, as the game draws it: {:?}", mean_at(&full, wall));
+        }
+    }
+
     #[test]
     fn what_lies_under_the_water_shows_through_it_dimmed_red_first() {
         let _turn = turn();

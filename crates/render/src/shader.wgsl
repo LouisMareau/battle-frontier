@@ -1058,6 +1058,9 @@ const SEABED: vec3<f32> = vec3<f32>(0.659, 0.604, 0.471);
 // with the four nearest cells (`Shore.abyss`): no line where it meets a floor.
 const ABYSS_LEVEL: i32 = -128;
 const ABYSS_DARK: f32 = 0.22;
+// with the water thinned for an editor (`water_gone`), the Abyss drawn as a void in its place:
+// this of the deep sea's colour, unlit (darker than ABYSS_DARK: no water over it to dim it more)
+const ABYSS_VOID: f32 = 0.1;
 
 // the bed under the water at `pg` (the world's grid), linear: SEABED, mottled
 fn seabed(pg: vec2<f32>) -> vec3<f32> {
@@ -2043,7 +2046,12 @@ fn ground_shaded(i: MapOut) -> Solid {
         let h = select(vec2<f32>(1.0, 0.0), normalize(level_n), length(level_n) > 0.01);
         let along = vec2<f32>(-h.y, h.x);
         let q = vec2<f32>(dot(pg, along), i.world.y);
-        let r = rock(to_linear(pal(own.x, 3).rgb), q);
+        var face = pal(own.x, 3).rgb;
+        // (the water thinned: a water cell's faces are the seabed's rock, not the sea's colour)
+        if (water_thinned() && water_kind(own.x) > 0) {
+            face = mix(face, SEABED, water_gone());
+        }
+        let r = rock(to_linear(face), q);
         // on a bevel the rock shows through the ground raggedly, more of it further down
         let k = select(1.0, smoothstep(0.3, 0.7, rocky + (fbm(q * 2.7) - 0.5) * 0.6), rocky < 0.999);
         col = mix(col, r.color * i.color.rgb, k);
@@ -2063,7 +2071,24 @@ fn ground_shaded(i: MapOut) -> Solid {
         let under = depth_under(p, i.rest.y);
         o.color = vec4<f32>(layered(i, wet, vec3<f32>(0.0), bed_through(i, under), surface_depth(under), shore_at(p).abyss, own_cell, fc, vec3<f32>(p, surface_depth(under))).add, 1.0);
     }
+    // the water thinned: the Abyss, its top and the faces down into it, a dark void of itself
+    // (no water over it to darken it)
+    if (water_thinned() && (own.y == ABYSS_LEVEL || (rocky >= 0.999 && into_abyss(own_cell, i.normal)))) {
+        let hollow = fog(edited(SEA_DEEP * ABYSS_VOID, own_cell, fc, false), i.world);
+        o.color = vec4<f32>(mix(o.color.rgb, hollow, water_gone()), 1.0);
+        o.emit = vec4<f32>(o.emit.rgb * (1.0 - water_gone()), 1.0);
+    }
     return o;
+}
+
+// does the face of `own_cell` facing `normal` (its flat one, pointing out) go down into the Abyss?
+fn into_abyss(own_cell: vec2<i32>, normal: vec3<f32>) -> bool {
+    let level_n = vec2<f32>(normal.x, normal.z);
+    if (dot(level_n, level_n) < 0.25) {
+        return false;
+    }
+    let across = select(vec2<i32>(0, i32(sign(level_n.y))), vec2<i32>(i32(sign(level_n.x)), 0), abs(level_n.x) > abs(level_n.y));
+    return cell_at(own_cell + across).y == ABYSS_LEVEL;
 }
 
 // a colour as the editor shows it at a cell: dimmed outside its focus, its grid on it
@@ -2386,6 +2411,15 @@ fn water_layer(i: MapOut) -> WaterLayer {
 // at 0 it isn't drawn at all (the CPU skips it)
 fn water_thinned() -> bool {
     return g.editor.z < 0.999;
+}
+
+// how far the water is gone, for what's drawn in its place (the faces of its cells as the
+// seabed's rock, the Abyss as a void): 0 as the game draws it, 1 from the editor's See-through
+// (WATER_SEE_THROUGH) down, eased as the water is
+const WATER_SEE_THROUGH: f32 = 0.2;
+
+fn water_gone() -> f32 {
+    return 1.0 - smoothstep(WATER_SEE_THROUGH, 0.999, g.editor.z);
 }
 
 // the see-through water as much as `g.editor.z` says: lets more of its floor through, puts less
