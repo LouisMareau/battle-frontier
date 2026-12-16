@@ -1,0 +1,12 @@
+{
+  "id": "bug",
+  "name": "Insect",
+  "short": "INS",
+  "color": "#c2b83a",
+  "order": 5,
+  "against": {
+    "bug": 0.5,
+    "grass": 2.0,
+    "rock": 0.5
+  }
+}

@@ -1,0 +1,53 @@
+{
+  "id": "sprigget",
+  "name": "Sprigget",
+  "number": 40,
+  "types": ["grass"],
+  "base_stats": {
+    "hp": 50,
+    "attack": 45,
+    "defense": 45,
+    "speed": 50,
+    "sp_attack": 55,
+    "sp_defense": 55
+  },
+  "abilities": ["thick_leaf"],
+  "catch_rate": 190,
+  "exp_yield": 56,
+  "effort_yield": {
+    "hp": 0,
+    "attack": 0,
+    "defense": 0,
+    "speed": 0,
+    "sp_attack": 1,
+    "sp_defense": 0
+  },
+  "growth_rate": "medium_fast",
+  "female_ratio": 0.5,
+  "egg_groups": ["plant"],
+  "egg_cycles": 20,
+  "base_friendship": 70,
+  "held_items": {},
+  "body": {
+    "height_m": 0.35,
+    "weight_kg": 2.1,
+    "category": "Sapling",
+    "color": "green"
+  },
+  "description": "A small creature with a sprouting twig and two leaves on its head, which it always turns toward the sun.",
+  "learnset": {
+    "level": [
+      [1, "leaf_flick"],
+      [1, "nudge"],
+      [5, "sap_drain"],
+      [9, "drowsy_pollen"]
+    ]
+  },
+  "sprites": {
+    "front": "creatures/sprigget/front.png",
+    "back": "creatures/sprigget/back.png",
+    "icon": "creatures/sprigget/icon.png",
+    "front_box": [16, 6, 49, 64],
+    "back_box": [15, 6, 48, 64]
+  }
+}

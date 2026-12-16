@@ -1,0 +1,7 @@
+{
+  "id": "stout_heart",
+  "name": "Stout Heart",
+  "number": 3,
+  "effect": "no_flinch",
+  "description": "Cannot be made to flinch."
+}

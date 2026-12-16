@@ -1,0 +1,7 @@
+{
+  "id": "guarded",
+  "name": "Guarded",
+  "number": 13,
+  "raises": "defense",
+  "lowers": "attack"
+}

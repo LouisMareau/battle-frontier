@@ -1,0 +1,7 @@
+{
+  "id": "flutter_rush",
+  "name": "Flutter Rush",
+  "number": 8,
+  "effect": "speed_up_each_round",
+  "description": "Its Speed rises a little every round."
+}

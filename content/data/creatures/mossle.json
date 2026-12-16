@@ -1,0 +1,53 @@
+{
+  "id": "mossle",
+  "name": "Mossle",
+  "number": 50,
+  "types": ["grass"],
+  "base_stats": {
+    "hp": 70,
+    "attack": 35,
+    "defense": 55,
+    "speed": 25,
+    "sp_attack": 50,
+    "sp_defense": 65
+  },
+  "abilities": ["mossy_coat"],
+  "catch_rate": 120,
+  "exp_yield": 64,
+  "effort_yield": {
+    "hp": 0,
+    "attack": 0,
+    "defense": 0,
+    "speed": 0,
+    "sp_attack": 0,
+    "sp_defense": 1
+  },
+  "growth_rate": "slow",
+  "female_ratio": 0.5,
+  "egg_groups": ["plant", "field"],
+  "egg_cycles": 20,
+  "base_friendship": 70,
+  "held_items": {},
+  "body": {
+    "height_m": 0.7,
+    "weight_kg": 18.0,
+    "category": "Moss Sloth",
+    "color": "green"
+  },
+  "description": "A slow, sloth-like creature with a mossy back and small mushrooms growing on its shoulders.",
+  "learnset": {
+    "level": [
+      [1, "nudge"],
+      [1, "leaf_flick"],
+      [1, "brace"],
+      [5, "sap_drain"]
+    ]
+  },
+  "sprites": {
+    "front": "creatures/mossle/front.png",
+    "back": "creatures/mossle/back.png",
+    "icon": "creatures/mossle/icon.png",
+    "front_box": [6, 21, 59, 64],
+    "back_box": [5, 21, 58, 64]
+  }
+}

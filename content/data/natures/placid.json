@@ -1,0 +1,7 @@
+{
+  "id": "placid",
+  "name": "Placid",
+  "number": 23,
+  "raises": "sp_defense",
+  "lowers": "speed"
+}

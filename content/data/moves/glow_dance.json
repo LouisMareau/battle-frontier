@@ -1,0 +1,13 @@
+{
+  "id": "glow_dance",
+  "name": "Glow Dance",
+  "number": 17,
+  "type": "bug",
+  "category": "status",
+  "power": 0,
+  "accuracy": 0,
+  "pp": 20,
+  "target": "user",
+  "effect": "special_attack_up",
+  "description": "A glowing dance that raises its Sp. Attack."
+}

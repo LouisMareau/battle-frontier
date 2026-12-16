@@ -1,0 +1,40 @@
+{
+  "id": "route_1_wild",
+  "name": "Route 1 wild",
+  "region": "frontier",
+  "order": 1,
+  "kind": "wild",
+  "size": 1,
+  "level": 5,
+  "note": "The seven starters, to try in battle. They don't roam Route 1 yet: its zones come with the map.",
+  "move_level": 1,
+  "pools": {
+    "day": [
+      ["tumbelin", 4],
+      ["cobbin", 4],
+      ["flintail", 5],
+      ["sprigget", 4],
+      ["mossle", 5],
+      ["dribbet", 4],
+      ["wickmoth", 4]
+    ],
+    "morning": [
+      ["tumbelin", 4],
+      ["cobbin", 4],
+      ["flintail", 5],
+      ["sprigget", 4],
+      ["mossle", 5],
+      ["dribbet", 4],
+      ["wickmoth", 4]
+    ],
+    "night": [
+      ["tumbelin", 4],
+      ["cobbin", 4],
+      ["flintail", 5],
+      ["sprigget", 4],
+      ["mossle", 5],
+      ["dribbet", 4],
+      ["wickmoth", 4]
+    ]
+  }
+}

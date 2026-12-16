@@ -1,0 +1,13 @@
+{
+  "id": "drowsy_pollen",
+  "name": "Drowsy Pollen",
+  "number": 11,
+  "type": "grass",
+  "category": "status",
+  "power": 0,
+  "accuracy": 75,
+  "pp": 15,
+  "target": "selected",
+  "effect": "drowsy",
+  "description": "Scatters a soft pollen that makes the foe drowsy."
+}

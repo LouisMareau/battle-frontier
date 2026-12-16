@@ -1,0 +1,7 @@
+{
+  "id": "mossy_coat",
+  "name": "Mossy Coat",
+  "number": 6,
+  "effect": "shed_status",
+  "description": "May shed a status condition each round."
+}

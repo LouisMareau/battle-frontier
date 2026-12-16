@@ -1,0 +1,53 @@
+{
+  "id": "wickmoth",
+  "name": "Wickmoth",
+  "number": 70,
+  "types": ["bug"],
+  "base_stats": {
+    "hp": 40,
+    "attack": 40,
+    "defense": 35,
+    "speed": 70,
+    "sp_attack": 65,
+    "sp_defense": 50
+  },
+  "abilities": ["flutter_rush"],
+  "catch_rate": 190,
+  "exp_yield": 56,
+  "effort_yield": {
+    "hp": 0,
+    "attack": 0,
+    "defense": 0,
+    "speed": 1,
+    "sp_attack": 0,
+    "sp_defense": 0
+  },
+  "growth_rate": "fast",
+  "female_ratio": 0.5,
+  "egg_groups": ["insect"],
+  "egg_cycles": 20,
+  "base_friendship": 70,
+  "held_items": {},
+  "body": {
+    "height_m": 0.3,
+    "weight_kg": 0.8,
+    "category": "Lamp Moth",
+    "color": "yellow"
+  },
+  "description": "A small moth whose wings glow softly like a lantern wick, out and about mostly by day.",
+  "learnset": {
+    "level": [
+      [1, "dust_wing"],
+      [1, "skitter"],
+      [5, "sting_jab"],
+      [9, "glow_dance"]
+    ]
+  },
+  "sprites": {
+    "front": "creatures/wickmoth/front.png",
+    "back": "creatures/wickmoth/back.png",
+    "icon": "creatures/wickmoth/icon.png",
+    "front_box": [4, 12, 61, 64],
+    "back_box": [3, 12, 60, 64]
+  }
+}

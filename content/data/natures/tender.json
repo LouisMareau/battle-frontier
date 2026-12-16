@@ -1,0 +1,7 @@
+{
+  "id": "tender",
+  "name": "Tender",
+  "number": 22,
+  "raises": "sp_defense",
+  "lowers": "defense"
+}

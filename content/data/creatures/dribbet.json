@@ -1,0 +1,53 @@
+{
+  "id": "dribbet",
+  "name": "Dribbet",
+  "number": 60,
+  "types": ["water"],
+  "base_stats": {
+    "hp": 52,
+    "attack": 48,
+    "defense": 48,
+    "speed": 55,
+    "sp_attack": 52,
+    "sp_defense": 45
+  },
+  "abilities": ["brimful"],
+  "catch_rate": 235,
+  "exp_yield": 54,
+  "effort_yield": {
+    "hp": 0,
+    "attack": 0,
+    "defense": 0,
+    "speed": 0,
+    "sp_attack": 1,
+    "sp_defense": 0
+  },
+  "growth_rate": "medium_fast",
+  "female_ratio": 0.5,
+  "egg_groups": ["water", "field"],
+  "egg_cycles": 20,
+  "base_friendship": 70,
+  "held_items": {},
+  "body": {
+    "height_m": 0.4,
+    "weight_kg": 3.0,
+    "category": "Tadpole",
+    "color": "blue"
+  },
+  "description": "A tadpole on its way to becoming a frog, with a big smiling mouth and a droplet balanced on its head.",
+  "learnset": {
+    "level": [
+      [1, "bubble_pop"],
+      [1, "nudge"],
+      [5, "splash_rush"],
+      [8, "lily_guard"]
+    ]
+  },
+  "sprites": {
+    "front": "creatures/dribbet/front.png",
+    "back": "creatures/dribbet/back.png",
+    "icon": "creatures/dribbet/icon.png",
+    "front_box": [2, 5, 53, 64],
+    "back_box": [11, 5, 62, 64]
+  }
+}

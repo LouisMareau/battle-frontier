@@ -1,0 +1,13 @@
+{
+  "id": "harden_shell",
+  "name": "Harden Shell",
+  "number": 7,
+  "type": "rock",
+  "category": "status",
+  "power": 0,
+  "accuracy": 0,
+  "pp": 30,
+  "target": "user",
+  "effect": "defense_up_2",
+  "description": "Sets its shell like stone, sharply raising its Defense."
+}

@@ -1,0 +1,12 @@
+{
+  "id": "water",
+  "name": "Water",
+  "short": "WAT",
+  "color": "#3f8fd8",
+  "order": 4,
+  "against": {
+    "grass": 0.5,
+    "rock": 2.0,
+    "water": 0.5
+  }
+}

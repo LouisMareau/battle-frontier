@@ -1,0 +1,13 @@
+{
+  "id": "rally_cry",
+  "name": "Rally Cry",
+  "number": 4,
+  "type": "normal",
+  "category": "status",
+  "power": 0,
+  "accuracy": 0,
+  "pp": 30,
+  "target": "user",
+  "effect": "attack_up_2",
+  "description": "A rousing cry that sharply raises its Attack."
+}

@@ -1,0 +1,53 @@
+{
+  "id": "flintail",
+  "name": "Flintail",
+  "number": 30,
+  "types": ["rock"],
+  "base_stats": {
+    "hp": 48,
+    "attack": 72,
+    "defense": 52,
+    "speed": 58,
+    "sp_attack": 28,
+    "sp_defense": 42
+  },
+  "abilities": ["sharp_scales"],
+  "catch_rate": 150,
+  "exp_yield": 62,
+  "effort_yield": {
+    "hp": 0,
+    "attack": 1,
+    "defense": 0,
+    "speed": 0,
+    "sp_attack": 0,
+    "sp_defense": 0
+  },
+  "growth_rate": "medium_fast",
+  "female_ratio": 0.5,
+  "egg_groups": ["mineral", "field"],
+  "egg_cycles": 20,
+  "base_friendship": 70,
+  "held_items": {},
+  "body": {
+    "height_m": 0.6,
+    "weight_kg": 6.5,
+    "category": "Flint Tail",
+    "color": "gray"
+  },
+  "description": "A lean lizard whose tail ends in a sharp flint blade, and quick on its feet for a creature of stone.",
+  "learnset": {
+    "level": [
+      [1, "pebble_toss"],
+      [1, "skitter"],
+      [6, "flint_edge"],
+      [10, "rally_cry"]
+    ]
+  },
+  "sprites": {
+    "front": "creatures/flintail/front.png",
+    "back": "creatures/flintail/back.png",
+    "icon": "creatures/flintail/icon.png",
+    "front_box": [12, 16, 62, 64],
+    "back_box": [2, 16, 52, 64]
+  }
+}

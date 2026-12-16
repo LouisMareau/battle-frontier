@@ -1,0 +1,14 @@
+{
+  "id": "leaf_flick",
+  "name": "Leaf Flick",
+  "number": 9,
+  "type": "grass",
+  "category": "physical",
+  "power": 45,
+  "accuracy": 100,
+  "pp": 25,
+  "target": "selected",
+  "effect": "hit",
+  "contact": true,
+  "description": "Flicks a stiff leaf at the foe."
+}

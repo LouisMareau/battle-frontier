@@ -1,0 +1,7 @@
+{
+  "id": "plodding",
+  "name": "Plodding",
+  "number": 7,
+  "raises": "attack",
+  "lowers": "speed"
+}

@@ -1,0 +1,13 @@
+{
+  "id": "grass",
+  "name": "Grass",
+  "short": "GRA",
+  "color": "#5fae4a",
+  "order": 3,
+  "against": {
+    "bug": 0.5,
+    "grass": 0.5,
+    "rock": 2.0,
+    "water": 2.0
+  }
+}

@@ -28,6 +28,8 @@ about particular types (weather and water/fire, ground against electric paralysi
 types by id and simply don't apply if the content has none. A brand new ability can use an
 existing mechanic under its own name.
 
+The game's own creatures, their types and type chart, moves and abilities, the numbers and stat totals kept for their evolutions, and how to add a creature are in [roster.md](roster.md).
+
 The browser loads each space as one `bundle.json` (`content bundle content`, which Trunk
 runs before every web build; the import writes temporary/'s). A deployed site only has
 `content/`; locally, `tools/serve.mjs` adds `temporary/` next to it.

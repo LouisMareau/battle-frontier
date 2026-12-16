@@ -1,0 +1,15 @@
+{
+  "id": "sting_jab",
+  "name": "Sting Jab",
+  "number": 16,
+  "type": "bug",
+  "category": "physical",
+  "power": 50,
+  "accuracy": 100,
+  "pp": 20,
+  "target": "selected",
+  "effect": "poison_hit",
+  "effect_chance": 20,
+  "contact": true,
+  "description": "Jabs with a tiny stinger. It may poison the foe."
+}

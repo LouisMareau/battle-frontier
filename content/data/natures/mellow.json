@@ -1,0 +1,7 @@
+{
+  "id": "mellow",
+  "name": "Mellow",
+  "number": 25,
+  "raises": "sp_defense",
+  "lowers": "attack"
+}

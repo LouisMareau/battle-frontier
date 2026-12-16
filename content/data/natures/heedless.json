@@ -1,0 +1,7 @@
+{
+  "id": "heedless",
+  "name": "Heedless",
+  "number": 9,
+  "raises": "attack",
+  "lowers": "sp_defense"
+}

@@ -1,0 +1,7 @@
+{
+  "id": "sharp_scales",
+  "name": "Sharp Scales",
+  "number": 4,
+  "effect": "contact_damage",
+  "description": "Hurts the attacker a little when hit by a contact move."
+}

@@ -1,0 +1,14 @@
+{
+  "id": "bubble_pop",
+  "name": "Bubble Pop",
+  "number": 12,
+  "type": "water",
+  "category": "special",
+  "power": 40,
+  "accuracy": 100,
+  "pp": 30,
+  "target": "selected",
+  "effect": "speed_down_hit",
+  "effect_chance": 10,
+  "description": "Bursts bubbles on the foe. It may lower the foe's Speed."
+}

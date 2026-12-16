@@ -1,0 +1,14 @@
+{
+  "id": "nudge",
+  "name": "Nudge",
+  "number": 1,
+  "type": "normal",
+  "category": "physical",
+  "power": 40,
+  "accuracy": 100,
+  "pp": 35,
+  "target": "selected",
+  "effect": "hit",
+  "contact": true,
+  "description": "A light shove with the body."
+}

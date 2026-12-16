@@ -1,0 +1,7 @@
+{
+  "id": "thick_leaf",
+  "name": "Thick Leaf",
+  "number": 5,
+  "effect": "pinch_grass",
+  "description": "Grass moves get stronger when its HP is low."
+}

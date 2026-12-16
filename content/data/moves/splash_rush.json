@@ -1,0 +1,14 @@
+{
+  "id": "splash_rush",
+  "name": "Splash Rush",
+  "number": 13,
+  "type": "water",
+  "category": "physical",
+  "power": 50,
+  "accuracy": 100,
+  "pp": 20,
+  "target": "selected",
+  "effect": "hit",
+  "contact": true,
+  "description": "Charges at the foe in a spray of water."
+}

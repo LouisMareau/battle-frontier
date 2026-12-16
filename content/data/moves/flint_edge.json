@@ -1,0 +1,14 @@
+{
+  "id": "flint_edge",
+  "name": "Flint Edge",
+  "number": 8,
+  "type": "rock",
+  "category": "physical",
+  "power": 55,
+  "accuracy": 95,
+  "pp": 15,
+  "target": "selected",
+  "effect": "high_critical",
+  "contact": true,
+  "description": "Slashes with a sharp flint edge. It lands critical hits more often."
+}

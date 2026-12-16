@@ -1,0 +1,7 @@
+{
+  "id": "brimful",
+  "name": "Brimful",
+  "number": 7,
+  "effect": "pinch_water",
+  "description": "Water moves get stronger when its HP is low."
+}

@@ -1,0 +1,15 @@
+{
+  "id": "skitter",
+  "name": "Skitter",
+  "number": 2,
+  "type": "normal",
+  "category": "physical",
+  "power": 40,
+  "accuracy": 100,
+  "pp": 30,
+  "priority": 1,
+  "target": "selected",
+  "effect": "priority_hit",
+  "contact": true,
+  "description": "A quick dart at the foe that almost always strikes first."
+}

@@ -1,0 +1,53 @@
+{
+  "id": "cobbin",
+  "name": "Cobbin",
+  "number": 20,
+  "types": ["rock"],
+  "base_stats": {
+    "hp": 60,
+    "attack": 58,
+    "defense": 80,
+    "speed": 25,
+    "sp_attack": 32,
+    "sp_defense": 45
+  },
+  "abilities": ["stout_heart"],
+  "catch_rate": 220,
+  "exp_yield": 58,
+  "effort_yield": {
+    "hp": 0,
+    "attack": 0,
+    "defense": 1,
+    "speed": 0,
+    "sp_attack": 0,
+    "sp_defense": 0
+  },
+  "growth_rate": "slow",
+  "female_ratio": 0.5,
+  "egg_groups": ["mineral"],
+  "egg_cycles": 20,
+  "base_friendship": 70,
+  "held_items": {},
+  "body": {
+    "height_m": 0.5,
+    "weight_kg": 14.0,
+    "category": "Cobble",
+    "color": "gray"
+  },
+  "description": "A squat, tortoise-like creature with a cobblestone shell that sits so still among the stones that it passes for one.",
+  "learnset": {
+    "level": [
+      [1, "pebble_toss"],
+      [1, "harden_shell"],
+      [1, "nudge"],
+      [7, "shale_slam"]
+    ]
+  },
+  "sprites": {
+    "front": "creatures/cobbin/front.png",
+    "back": "creatures/cobbin/back.png",
+    "icon": "creatures/cobbin/icon.png",
+    "front_box": [8, 21, 57, 64],
+    "back_box": [7, 31, 56, 64]
+  }
+}

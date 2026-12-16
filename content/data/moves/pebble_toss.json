@@ -1,0 +1,13 @@
+{
+  "id": "pebble_toss",
+  "name": "Pebble Toss",
+  "number": 5,
+  "type": "rock",
+  "category": "physical",
+  "power": 50,
+  "accuracy": 90,
+  "pp": 15,
+  "target": "selected",
+  "effect": "hit",
+  "description": "Flings a handful of pebbles at the foe."
+}

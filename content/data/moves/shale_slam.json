@@ -1,0 +1,15 @@
+{
+  "id": "shale_slam",
+  "name": "Shale Slam",
+  "number": 6,
+  "type": "rock",
+  "category": "physical",
+  "power": 65,
+  "accuracy": 85,
+  "pp": 15,
+  "target": "selected",
+  "effect": "defense_down_hit",
+  "effect_chance": 20,
+  "contact": true,
+  "description": "Slams into the foe with a stony body. It may lower the foe's Defense."
+}

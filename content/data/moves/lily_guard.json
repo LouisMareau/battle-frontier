@@ -1,0 +1,13 @@
+{
+  "id": "lily_guard",
+  "name": "Lily Guard",
+  "number": 14,
+  "type": "water",
+  "category": "status",
+  "power": 0,
+  "accuracy": 0,
+  "pp": 30,
+  "target": "user",
+  "effect": "special_defense_up",
+  "description": "Shelters under a wet leaf, raising its Sp. Defense."
+}

@@ -1,0 +1,10 @@
+{
+  "id": "normal",
+  "name": "Normal",
+  "short": "NOR",
+  "color": "#b5aa96",
+  "order": 1,
+  "against": {
+    "rock": 0.5
+  }
+}

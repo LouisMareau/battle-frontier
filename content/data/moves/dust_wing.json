@@ -1,0 +1,14 @@
+{
+  "id": "dust_wing",
+  "name": "Dust Wing",
+  "number": 15,
+  "type": "bug",
+  "category": "special",
+  "power": 40,
+  "accuracy": 100,
+  "pp": 25,
+  "target": "selected",
+  "effect": "accuracy_down_hit",
+  "effect_chance": 30,
+  "description": "Beats its dusty wings at the foe. It may lower the foe's accuracy."
+}

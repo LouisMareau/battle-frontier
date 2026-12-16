@@ -1,0 +1,11 @@
+{
+  "id": "rock",
+  "name": "Rock",
+  "short": "ROC",
+  "color": "#8c7b6b",
+  "order": 2,
+  "against": {
+    "bug": 2.0,
+    "rock": 0.5
+  }
+}

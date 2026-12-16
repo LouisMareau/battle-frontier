@@ -1,0 +1,53 @@
+{
+  "id": "tumbelin",
+  "name": "Tumbelin",
+  "number": 10,
+  "types": ["normal"],
+  "base_stats": {
+    "hp": 60,
+    "attack": 50,
+    "defense": 45,
+    "speed": 55,
+    "sp_attack": 40,
+    "sp_defense": 50
+  },
+  "abilities": ["springy_feet"],
+  "catch_rate": 255,
+  "exp_yield": 52,
+  "effort_yield": {
+    "hp": 0,
+    "attack": 0,
+    "defense": 0,
+    "speed": 1,
+    "sp_attack": 0,
+    "sp_defense": 0
+  },
+  "growth_rate": "medium_fast",
+  "female_ratio": 0.5,
+  "egg_groups": ["field"],
+  "egg_cycles": 20,
+  "base_friendship": 70,
+  "held_items": {},
+  "body": {
+    "height_m": 0.4,
+    "weight_kg": 4.2,
+    "category": "Tumbleweed",
+    "color": "brown"
+  },
+  "description": "A round, fluffy creature with tufted brown fur that rolls away like a tumbleweed when it is startled.",
+  "learnset": {
+    "level": [
+      [1, "nudge"],
+      [1, "brace"],
+      [5, "skitter"],
+      [9, "rally_cry"]
+    ]
+  },
+  "sprites": {
+    "front": "creatures/tumbelin/front.png",
+    "back": "creatures/tumbelin/back.png",
+    "icon": "creatures/tumbelin/icon.png",
+    "front_box": [12, 11, 53, 64],
+    "back_box": [11, 11, 52, 64]
+  }
+}

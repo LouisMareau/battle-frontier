@@ -1,0 +1,13 @@
+{
+  "id": "brace",
+  "name": "Brace",
+  "number": 3,
+  "type": "normal",
+  "category": "status",
+  "power": 0,
+  "accuracy": 0,
+  "pp": 30,
+  "target": "user",
+  "effect": "defense_up",
+  "description": "Plants its feet and raises its Defense."
+}

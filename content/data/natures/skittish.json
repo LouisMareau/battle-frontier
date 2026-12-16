@@ -1,0 +1,7 @@
+{
+  "id": "skittish",
+  "name": "Skittish",
+  "number": 14,
+  "raises": "speed",
+  "lowers": "defense"
+}
