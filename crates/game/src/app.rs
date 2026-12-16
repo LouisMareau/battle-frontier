@@ -1186,6 +1186,13 @@ impl GameApp {
                         }
                     }
                 }
+                // the checks: the walker plays a clip once (`pickup`, `kick`, `throw`), held
+                // still till it's over (`data-clip` names the clip playing)
+                "act" => {
+                    if let Some(ed) = self.editor_mut() {
+                        ed.act(arg.trim());
+                    }
+                }
                 "back" => {
                     if matches!(self.screen, Screen::Overworld(_)) {
                         self.leaving = true;

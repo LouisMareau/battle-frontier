@@ -86,7 +86,9 @@ def build_flag(collection):
             bone.rotation_euler = (0.0, 0.08 * math.sin(2 * math.pi * t * 2 + phase), swing * math.sin(2 * math.pi * t + phase))
             bone.keyframe_insert("rotation_euler", frame=k + 1)
     bpy.ops.object.mode_set(mode="OBJECT")
-    for fc in action.fcurves:
+    # (Blender 5 keeps an action's curves in its layers, under slots)
+    curves = action.fcurves if hasattr(action, "fcurves") else [fc for layer in action.layers for strip in layer.strips for bag in strip.channelbags for fc in bag.fcurves]
+    for fc in curves:
         for kp in fc.keyframe_points:
             kp.interpolation = "LINEAR"
     return [pole, flag, arm]

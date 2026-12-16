@@ -34,6 +34,7 @@ node tools/grasscheck.mjs --wind [--webgl]  # the engine's own blades keep their
 node tools/bladecheck.mjs [--webgl]    # a meadow made on the GPU: a field of grass, daisies and poppies, culled on the GPU, the finest templates up close and the simplest far off, only a few of a cell's blades from the farthest, its vertices within what the picture shows, the frame rate, no error; the blades swaying in the wind up close (the picture changing moment to moment), still when the wind is calm and when the plants are rigid, giving way round the walker's feet (the picture there differs with the trampling on and off, not further off); --webgl: on WebGL 2 (WebGPU hidden), culled on the CPU patch by patch
 node tools/jumpcheck.mjs               # jumps: two clicks two cells apart over a ditch, refused onto another level and into a pond (saying why), jumped over and back on foot in an arc, a ledge jumped down with Shift (not without, never back up), one way (there, never back) and turned round, an end's level kept under the brush, removed with Delete and back with an undo, saved
 node tools/divecheck.mjs               # diving: the water stops a walker with no diver; with one, out onto the sea, down a level at a time to the floor (sinking softly, the camera following, the depth beside the map's name), no deeper than the floor, not ashore under water, walled by a shallower floor, never into the Abyss, up to the surface and no higher, bobbing there with the sea's drawn waves (`walkerbob`; none ashore), ashore
+node tools/clipcheck.mjs               # the walker's clips (`clip`): standing, walking and running (each one unbroken run of its clip), a jump over a ditch and its landing (none when it walks straight on), down a ledge and its heavier landing, a clip played once (`act:pickup`) holding it still till it's over and one nobody knows refused, swimming at the surface and under it with nothing played once there; the stand-in walking without the hero's record, posing nothing (`animated` 0), then the hero's record given the flag pole's rigged model: posed every frame (`animated` 1), the flag's cloth drawn where the walker stands, wherever it goes; then the hero as committed: posed, walking, drawn where it stands and about 1.5 cells tall on the screen
 node tools/levelcheck.mjs              # painting levels: the brush on the cell under the pointer, on its own ground, whatever the level picked (raised from the lowland, sunk from a hill's top), a stroke held still painting its own cells and no more, ground raised to meet a hill's top joining it with no seam, a pit sunk below 0 and the Abyss painted in it (both found by the pointer), saved
 node tools/zonecheck.mjs               # creatures roaming, the debug view, a zone painted and linked to a treeline
 node tools/menucheck.mjs               # the main menu: Continue, New game (and its question), the Options kept, the Editor's welcome and Menu, where new games start ("Start new games here", picked on the map: clicked, dragged to face a way, turned, marked, in the World view), Publish in the browser against a stand-in GitHub (its sign-in starting with a token, signed in by a code instead, the start saved sent as a pull request from a fork, signed out; a code GitHub keeps turning away given up on, a token pasted), and what the editor saves kept in the browser (nothing downloaded: a cell painted saved by itself, all of it there when the page opens again, listed in "Saved in this browser", one zip of it, then forgotten)
@@ -78,7 +79,7 @@ writes `data-state`, `data-round`, `data-fps`, `data-maxgap`, `data-cpu`, `data-
 `data-draws`, `data-tris`, `data-shadowtris`, `data-culled`, `data-pending` (the timing
 read in progress), and in the map editor `data-map`, `data-mapsize`, `data-tool`, `data-level`,
 `data-props`, `data-areas`, `data-dirty`, `data-buildings`, `data-build`, `data-draft`,
-`data-selection`, `data-walker`, `data-zones`, `data-links`, `data-roamers`, `data-roaming`,
+`data-selection`, `data-walker`, `data-clip` (the clip the walker plays), `data-zones`, `data-links`, `data-roamers`, `data-roaming`,
 `data-pool`, `data-rooms` (a building's inside and outside while it's designed), `data-status`,
 `data-assets`, `data-folder`, `data-shown`, `data-dropped`, `data-models`, `data-requests`, `data-chunked`,
 `data-loading`, `data-squares` (the ground's squares held / in the map), `data-world`,
@@ -87,7 +88,7 @@ read in progress), and in the map editor `data-map`, `data-mapsize`, `data-tool`
 `data-startmark` (where it's marked on the map open), `data-startpick` and `data-worldstart`,
 and the places of the buttons the checks press (`data-ui-*`) on `<body>`;
 `view:x,z,distance,yaw,pitch` points the editor's camera and `point:x,y,z` reports where a
-world point is on the screen (`data-point`): that's what the checks drive.
+world point is on the screen (`data-point`): that's what the checks drive. `act:CLIP` has the walker play one of its clips once (`pickup`, `kick`, `throw`), held still till it's over.
 
 ## Checks and deployment
 

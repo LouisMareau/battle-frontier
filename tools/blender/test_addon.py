@@ -47,6 +47,13 @@ def clear():
         bpy.data.objects.remove(o, do_unlink=True)
 
 
+def layer_objects():
+    """The view layer's objects as they are now (Blender 5 syncs it lazily: until then it lists
+    objects removed as None and leaves out those just linked)."""
+    bpy.context.view_layer.update()
+    return list(bpy.context.view_layer.objects)
+
+
 # a scratch project: the markers and the props, nothing else
 if scratch.exists():
     shutil.rmtree(scratch)
@@ -196,7 +203,7 @@ camera.location = (base[0], base[1] - 6.0, 3.0)
 bpy.context.collection.objects.link(camera)
 parts = [ring, roof, post_a, post_b, plate]
 with_it = parts + [lamp, speaker, camera]
-for o in bpy.context.view_layer.objects:
+for o in layer_objects():
     o.select_set(o in with_it)
 bpy.context.view_layer.objects.active = ring
 before = [tuple(o.location) for o in with_it]
@@ -250,7 +257,7 @@ check("lays the record out as the project does", record_path.read_text(encoding=
 # 3b. a rigged asset: a flag that waves, its rig and its animation through the pipeline
 clear()
 rigged = make_flag.build_flag(bpy.context.collection)
-for o in bpy.context.view_layer.objects:
+for o in layer_objects():
     o.select_set(o in rigged)
 bpy.context.view_layer.objects.active = rigged[0]
 r = bpy.ops.battle_frontier.add_to_project(asset_id="test_flag", asset_name="Test flag", category="decoration")
@@ -264,6 +271,71 @@ clear()
 r = bpy.ops.battle_frontier.import_prop(prop_id="test_flag")
 check("comes back rigged, with its action", r == {"FINISHED"} and any(o.type == "ARMATURE" for o in bpy.data.objects) and len(bpy.data.actions) >= 1, f"{[o.type for o in bpy.data.objects]}, {len(bpy.data.actions)} actions")
 
+# 3b2. the hero (make_character.py): its 35 bones on one skin, its fourteen clips as long as the
+# game takes them, carrying over to other bodies (every bone only turned but the root, which
+# moves, and the face states, which scale), never two face states at once (at rest all three
+# show), on one cell as a character drawn toon; the engine reads it all; back with every clip
+clear()
+# (the flag's "idle" is still there, its object gone: the hero's would be named "idle.001")
+for a in list(bpy.data.actions):
+    bpy.data.actions.remove(a)
+import make_character  # noqa: E402
+hero_glb, hero_path, hero = make_character.add(scratch, "test_hero")
+hero_doc = glb_doc(hero_glb) if hero_glb.is_file() else {}
+hero_nodes = hero_doc.get("nodes", [])
+hero_skins = hero_doc.get("skins", [])
+on_skin = {hero_nodes[j].get("name") for j in hero_skins[0].get("joints", [])} if len(hero_skins) == 1 else set()
+hero_bones = {b[0] for b in make_character.bones()}
+check("the hero: its 35 bones, all on one skin", len(hero_bones) == 35 and len(hero_skins) == 1 and on_skin == hero_bones, f"{len(hero_skins)} skins; missing {sorted(hero_bones - on_skin)}, more {sorted(on_skin - hero_bones)}")
+clips = dict(make_character.CLIPS)
+made = {}
+for a in hero_doc.get("animations", []):
+    made[a.get("name")] = max((hero_doc["accessors"][s["input"]].get("max", [0.0])[0] for s in a.get("samplers", [])), default=0.0)
+check("  its fourteen clips, each as long as the game takes it", len(clips) == 14 and set(made) == set(clips) and all(abs(made[c] - s) < 0.005 for c, s in clips.items()),
+      ", ".join(f"{c} {made.get(c, 'none')} for {s}" for c, s in clips.items() if abs(made.get(c, -1) - s) >= 0.005) or f"{sorted(made)}")
+
+
+def sample(times, values, t):
+    """A channel's value at `t` seconds: straight between its keys, held past its ends."""
+    for (a,), (b,), u, v in zip(times, times[1:], values, values[1:]):
+        if t <= b:
+            k = min(max((t - a) / (b - a), 0.0), 1.0) if b > a else 1.0
+            return tuple(x + (y - x) * k for x, y in zip(u, v))
+    return values[-1]
+
+
+# (the exporter samples every bone's move, turn and scale, keeping only the keys that change
+# something: what each is, then the face states frame by frame as the clips were made)
+moved, scaled, faces_at_once = set(), set(), {}
+for a in hero_doc.get("animations", []):
+    faces = []
+    for c in a.get("channels", []):
+        node = hero_nodes[c["target"]["node"]]
+        sampler = a["samplers"][c["sampler"]]
+        values = glb_values(hero_glb, sampler["output"])
+        if c["target"]["path"] == "translation" and any(max(abs(v - r) for v, r in zip(value, node.get("translation", (0, 0, 0)))) > 1e-4 for value in values):
+            moved.add(node.get("name"))
+        if c["target"]["path"] == "scale" and any(max(abs(v - 1.0) for v in value) > 1e-4 for value in values):
+            scaled.add(node.get("name"))
+        if node.get("name") in make_character.FACES and c["target"]["path"] == "scale":
+            faces.append((glb_values(hero_glb, sampler["input"]), values))
+    frames = round(made.get(a.get("name"), 0.0) * make_character.FPS)
+    most = max((sum(sample(t, v, f / make_character.FPS)[0] > 0.5 for t, v in faces) for f in range(frames + 1)), default=0)
+    faces_at_once[a.get("name")] = (len(faces), most)
+check("  every bone only turned, but the root moving and the face states scaling", moved <= {"spine.1"} and scaled <= set(make_character.FACES), f"moved {sorted(moved)}, scaled {sorted(scaled)}")
+check("  never two face states at once", len(faces_at_once) == 14 and all(n == 3 and most <= 1 for n, most in faces_at_once.values()), str(faces_at_once))
+hero_record = json.loads(hero_path.read_text(encoding="utf-8")) if hero_path.is_file() else {}
+check("  a character on one cell, drawn toon, its model the .glb", hero_record.get("footprint") == [1, 1] and hero_record.get("category") == "character" and hero_record.get("toon") is True and hero_record.get("name") == "Hero" and hero_record.get("model") == "models/test_hero.glb" and abs(hero_record.get("height", 0) - 1.52) < 0.03, json.dumps(hero_record))
+run = subprocess.run(["cargo", "run", "-q", "-p", "engine-world", "--bin", "export-glb", "--", "check", str(hero_glb)], cwd=str(project), capture_output=True, text=True)
+check("  the engine reads its rig, every clip and its wind", "a rig of 35 joints" in run.stdout and "14 animations" in run.stdout and all(f" {c} (" in run.stdout for c in clips) and "painted for the wind" in run.stdout, (run.stdout.strip() or run.stderr.strip())[-300:])
+clear()
+# (the clips made above are still there, objects gone: only what the import brings counts)
+for a in list(bpy.data.actions):
+    bpy.data.actions.remove(a)
+r = bpy.ops.battle_frontier.import_prop(prop_id="test_hero")
+actions = [a.name for a in bpy.data.actions]
+check("  comes back rigged, with every clip", r == {"FINISHED"} and any(o.type == "ARMATURE" for o in bpy.data.objects) and all(any(n == c or n.startswith(c + "_") for n in actions) for c in clips), f"{[o.type for o in bpy.data.objects]}, actions {sorted(actions)}")
+
 # 3c. what lies along ramps: where it was made (its foot along Y -0.5, its top along Y 0.5, on
 # the origin), one cell deep whatever pokes out past its cell (a pool at its foot), and how
 def slide_shape(bm):
@@ -276,7 +348,7 @@ def slide_shape(bm):
 
 clear()
 slide = solid("test_slide", slide_shape, (0.42, 0.29, 0.18, 1.0))
-for o in bpy.context.view_layer.objects:
+for o in layer_objects():
     o.select_set(o is slide)
 bpy.context.view_layer.objects.active = slide
 r = bpy.ops.battle_frontier.add_to_project(asset_id="test_slide", asset_name="Test slide", category="ramp", blocks=False)
@@ -307,7 +379,7 @@ if objs:
     check("no camera came along", not any(o.type == "CAMERA" for o in bpy.data.objects))
 
 # 5. no overwriting by accident
-for o in bpy.context.view_layer.objects:
+for o in layer_objects():
     o.select_set(True)
 try:
     r = bpy.ops.battle_frontier.add_to_project(asset_id="test_well", category="decoration")
@@ -651,7 +723,7 @@ clear()
 clear()
 stem = solid("shrub stem", lambda bm: bmesh.ops.create_cone(bm, cap_ends=True, segments=8, radius1=0.08, radius2=0.05, depth=1.0, matrix=__import__("mathutils").Matrix.Translation((0, 0, 0.5))), colour=(0.4, 0.25, 0.1, 1))
 leaves = solid("shrub leaves", lambda bm: bmesh.ops.create_uvsphere(bm, u_segments=10, v_segments=6, radius=0.3, matrix=__import__("mathutils").Matrix.Translation((0, 0, 1.2))), colour=(0.2, 0.6, 0.2, 1))
-for o in bpy.context.view_layer.objects:
+for o in layer_objects():
     o.select_set(o in (stem, leaves))
 bpy.context.view_layer.objects.active = stem
 r = bpy.ops.battle_frontier.wind_from_height(flutter=0.5)
@@ -749,7 +821,7 @@ Matrix = __import__("mathutils").Matrix
 trunk = solid("tree trunk", lambda bm: bmesh.ops.create_cone(bm, cap_ends=True, segments=10, radius1=0.4, radius2=0.25, depth=6.0, matrix=Matrix.Translation((0, 0, 3.0))),
               colour=(0.35, 0.2, 0.1, 1), location=(3.0, 1.0, 0.0))
 crown = solid("tree crown", lambda bm: bmesh.ops.create_uvsphere(bm, u_segments=12, v_segments=8, radius=2.5), colour=(0.2, 0.5, 0.2, 1), location=(4.0, 1.0, 6.0))
-for o in bpy.context.view_layer.objects:
+for o in layer_objects():
     o.select_set(o in (trunk, crown))
 bpy.context.view_layer.objects.active = trunk
 r = bpy.ops.battle_frontier.add_to_project(asset_id="test_tree", asset_name="Test tree", category="tree")

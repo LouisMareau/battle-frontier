@@ -338,7 +338,8 @@ impl MapEditor {
     /// A container on `cell` opened: what it holds into the Bag (a bigger bag grows it), the
     /// container remembered as emptied in the save's flags, a line saying what was found and
     /// the pickup sound; emptied already, it says so; no room in the Bag, it says so and keeps
-    /// its item for a later visit. Whether there was a container.
+    /// its item for a later visit. The walker reaches into one not emptied yet (`pickup`,
+    /// holding it still till it's over). Whether there was a container.
     fn open_container(&mut self, cell: (i32, i32)) -> bool {
         let Some(i) = self.container_at(cell) else { return false };
         let flag = self.took_flag(i);
@@ -346,6 +347,7 @@ impl MapEditor {
             self.say("", "Nothing more in it.");
             return true;
         }
+        self.act("pickup");
         let item = self.map.props[i].item.clone().unwrap_or_default();
         if !matches!(self.receive_item(&item, "Found"), crate::bag::Received::NoRoom(_)) {
             self.story.flags.insert(flag, 1);
@@ -444,6 +446,8 @@ impl MapEditor {
                     }
                 }
             }
+            // (not while the walker plays a clip once: A waits, as the arrows do)
+            let a = a && !self.walker_busy(now);
             if self.story.machine.is_none() && a {
                 self.try_interact();
             }
@@ -1063,13 +1067,17 @@ mod tests {
     fn a_container_in_front_gives_its_item_once_and_keeps_it_while_the_bag_is_full() {
         let mut ed = with_chests();
         ed.walk_to(4, 3);
+        ed.now = 1000.0;
         assert_eq!((ed.bag.count("potion"), ed.look_of(&ed.map.props[0]).map(|q| q.id.as_str())), (0, Some("chest")));
         ed.try_interact();
         assert_eq!((ed.bag.count("potion"), ed.story.flags.get("took:field:4:4"), said(&ed).as_str()), (1, Some(&1), "Found Potion!"));
+        assert_eq!(ed.walker.as_ref().unwrap().anim.clip(), "pickup", "reached into it");
+        ed.now += 2000.0;
         assert_eq!((ed.look_of(&ed.map.props[0]).map(|q| q.id.as_str()), ed.look_of(&ed.map.props[1]).map(|q| q.id.as_str()), ed.need_props), (Some("chest_open"), Some("chest"), true), "drawn as its emptied look now; the others as they are");
         ed.story.dialog = None;
         ed.try_interact();
         assert_eq!((ed.bag.count("potion"), said(&ed).as_str()), (1, "Nothing more in it."));
+        assert!(!ed.walker_busy(ed.now), "nothing to reach for in an emptied one");
         // the key pocket (4 by 4) takes one map; the second chest's map has no room: kept
         // there, no flag
         ed.story.dialog = None;
@@ -1152,5 +1160,27 @@ mod tests {
         again.walk_to(4, 5);
         again.try_interact();
         assert_eq!((again.bag.count("potion"), said(&again).as_str(), again.story.shots.len()), (1, "Nothing more in it.", 0));
+    }
+
+    /// While the walker plays a clip once (picking something up), A waits as the arrows do:
+    /// the chest in front is opened only once it's over.
+    #[test]
+    fn a_waits_while_the_walker_plays_a_clip_once() {
+        let mut ed = with_chests();
+        ed.walk_to(4, 3);
+        let ctx = egui::Context::default();
+        let a = |ed: &mut MapEditor, now: f64| {
+            let event = |pressed| egui::Event::Key { key: egui::Key::Z, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+            let mut out = ctx.run_ui(egui::RawInput { events: vec![event(true)], ..Default::default() }, |ui| ed.step_story(ui.ctx(), now));
+            out.textures_delta.clear();
+            let mut out = ctx.run_ui(egui::RawInput { events: vec![event(false)], ..Default::default() }, |_| {});
+            out.textures_delta.clear();
+        };
+        ed.now = 1000.0;
+        assert!(ed.act("pickup"));
+        a(&mut ed, 1500.0);
+        assert_eq!((ed.bag.count("potion"), said(&ed).as_str()), (0, ""), "A waits");
+        a(&mut ed, 2000.0);
+        assert_eq!((ed.bag.count("potion"), said(&ed).as_str()), (1, "Found Potion!"));
     }
 }

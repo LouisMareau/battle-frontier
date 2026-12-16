@@ -186,6 +186,7 @@ floor set's laying and its recipe.
   `the_kits_meshes_load_inside_their_blocks` checks every piece stays in its blocks.
   `python tools/make_module_meshes.py` still makes a placeholder box mesh for a new module,
   and keeps a mesh it didn't write unless `--force`.
+- The hero, the player's character (`content/data/props/hero.json` and `models/hero.glb`): `blender --background --factory-startup --python-exit-code 1 --python tools/blender/make_character.py -- [PROJECT] [ID]` builds it from scratch, its skeleton of 35 bones and its fourteen clips named as the game plays them, the same bytes run after run (the design is the vault note "Player character design"). It stops rather than export a clip under another name when the file already has an action of that name (Blender would call the clip's "idle.001").
 - A model made elsewhere: put it in `content/assets/models/` and set `"model":
   "models/<file>.glb"` in the prop's record; or drop the `.glb` on the editor's asset
   browser, which writes the record (its size measured, its first light read from the file).
@@ -205,3 +206,4 @@ the wind (the strands swaying to their tips, the body still), and a shrub painte
 height going out and coming back with its "wind" layer; and a set of floor tiles laid out by
 the game's rules, added as floor props of the set where they were modelled, a tile the next
 run doesn't make taken away.
+It builds the hero there too (`make_character.py`): its 35 bones on one skin, its fourteen clips each as long as the game takes it, every bone only turned but the root (which moves) and the face states (which scale), never two face states at once, its record a character on one cell drawn toon, the engine reading its rig, clips and wind, and every clip back by name from its `.glb`.

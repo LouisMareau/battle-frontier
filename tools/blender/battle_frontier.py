@@ -1029,10 +1029,12 @@ def write_prop(context, root, space, aid, objects, facts, recentre=True, apply_m
     try:
         glb.parent.mkdir(parents=True, exist_ok=True)
         # materials, textures, vertex colours (the wind's paint too), rigs, animations and
-        # shape keys as Blender writes them; the lights in watts (1000 W = 1); never a camera
+        # shape keys as Blender writes them; the lights in watts (1000 W = 1); never a camera.
+        # (Blender 4.2 and newer write a layer no material uses after a blank COLOR_0 of their
+        # own, which would put the wind's paint third: "ACTIVE" keeps the colours first.)
         bpy.ops.export_scene.gltf(filepath=str(glb), export_format="GLB", use_selection=True, export_apply=apply_modifiers, export_yup=True,
                                   **gltf_options(bpy.ops.export_scene.gltf, export_cameras=False, export_lights=True, export_import_convert_lighting_mode="RAW",
-                                                 export_extras=True, export_colors=True, export_all_vertex_colors=True))
+                                                 export_extras=True, export_colors=True, export_vertex_color="ACTIVE", export_all_vertex_colors=True))
     finally:
         wind_unready(added)
         for o in tops:

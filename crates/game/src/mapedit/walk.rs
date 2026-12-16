@@ -9,12 +9,17 @@
 //! Stairs take it up: from in front of a flight's bottom step, walking the way it rises,
 //! it climbs to the floor above (or onto a flat roof), and back down the same way. A script
 //! can walk it too (`route`), and holds it still while a dialog is up.
+//! A character whose model has a rig plays its clips by what it does (`animate_walker`:
+//! standing, walking, running, jumping and landing, swimming), each fading into the next,
+//! and one it plays once (`act`: picking something up, a kick, a throw) holds it still.
 
 use std::collections::VecDeque;
 
 use content::Level;
 use glam::Vec3;
 use render::map::MapVertex;
+use render::scene::Animated;
+use world::anim::{Animator, Play};
 use world::buildings::{Cut, Sides};
 use world::mesh::{placement, prop_scene, Scene};
 
@@ -35,7 +40,31 @@ pub(super) const JUMP_MS: f64 = 430.0;
 pub(super) const JUMP_HIGH: f32 = 0.55;
 /// A dive or a rise, a level down or up, in milliseconds.
 const DIVE_MS: f64 = 300.0;
-const CHARACTER: &str = "stand_in_character";
+/// The player character (`tools/blender/make_character.py` makes its model), and who walks in
+/// its place when its record isn't there or its model can't be read: the stand-in's shapes.
+const CHARACTER: &str = "hero";
+const STAND_IN: &str = "stand_in_character";
+/// The character's clips by name, as its model has them, and how long each lasts when the
+/// model doesn't say (none, as the stand-in, or not loaded yet): how long a clip played once
+/// holds the walker still then (`act`), and how long a landing lasts.
+const CLIPS: [(&str, f32); 14] = [
+    ("idle", 2.0),
+    ("walk", 0.42),
+    ("run", 0.24),
+    ("swim", 1.0),
+    ("swim_under", 1.2),
+    ("crouch", 1.6),
+    ("jump", 0.8),
+    ("jump_forward", 0.43),
+    ("land", 0.25),
+    ("drop", 0.34),
+    ("land_hard", 0.35),
+    ("pickup", 0.9),
+    ("kick", 0.7),
+    ("throw", 0.9),
+];
+/// Cells a walk's or a run's clip takes to go round once: two strides, a stride a cell.
+const STRIDES: f32 = 2.0;
 /// Moving freely: cells a second, walking and running (the steps' pace), and how far from its
 /// middle a character keeps from what blocks (so it doesn't stand half in a wall).
 const FREE_SPEED: f32 = 1000.0 / STEP_MS as f32;
@@ -110,6 +139,15 @@ pub(super) struct Walker {
     cut_room: (f32, f32),
     /// the move eases in and out (a dive or a rise: it sinks and comes up softly)
     eased: bool,
+    /// what its model plays (`world::anim`), picked each frame from what it does
+    /// (`MapEditor::animate_walker`); kept for the stand-in too, which has no clips to show
+    pub anim: Animator,
+    /// held still until then (ms) by a clip it plays once (`MapEditor::act`)
+    busy_until: f64,
+    /// the move (its start, `t0`) its jump's or drop's clip was started for
+    anim_move: f64,
+    /// where it was last frame, and when (ms): how far it went since, and in how long
+    anim_at: (Vec3, f64),
 }
 
 impl Walker {
@@ -143,6 +181,7 @@ impl Walker {
     pub fn shift(&mut self, by: glam::Vec3) {
         self.from -= by;
         self.to -= by;
+        self.anim_at.0 -= by;
         self.cell = (self.cell.0 - by.x.round() as i32, self.cell.1 - by.z.round() as i32);
         self.inside = None;
         self.upstairs = None;
@@ -276,7 +315,8 @@ impl MapEditor {
     fn stand(&mut self, cell: (i32, i32), facing: f32) {
         let pos = self.walker_pos(cell, 0);
         let inside = self.walker.as_ref().and_then(|w| w.inside);
-        self.walker = Some(Walker { cell, from: pos, to: pos, t0: 0.0, dur: STEP_MS, hop: 0.0, upstairs: None, facing, inside, route: VecDeque::new(), free_moving: false, depth: 0, floor: self.top(cell), cut: 0.0, cut_t: 0.0, cut_room: (0.0, 0.0), eased: false });
+        let anim = Animator::new("idle", Play::Loop(1.0), self.clip_length("idle"));
+        self.walker = Some(Walker { cell, from: pos, to: pos, t0: 0.0, dur: STEP_MS, hop: 0.0, upstairs: None, facing, inside, route: VecDeque::new(), free_moving: false, depth: 0, floor: self.top(cell), cut: 0.0, cut_t: 0.0, cut_room: (0.0, 0.0), eased: false, anim, busy_until: 0.0, anim_move: 0.0, anim_at: (pos, self.now) });
         self.blocked = Some(self.foot_blocked());
         self.swimmable = None;
         self.sea_field = None;
@@ -484,8 +524,9 @@ impl MapEditor {
             self.walker.as_mut().unwrap().floor = self.top(cell);
         }
         let typing = ctx.egui_wants_keyboard_input();
-        // a script has the floor, or the HUD has the game's buttons: the arrows do nothing
-        let frozen = self.story.machine.is_some() || self.story.dialog.is_some() || self.hud_busy;
+        // a script has the floor, the HUD has the game's buttons, or the walker plays a clip
+        // once (picking something up): the arrows do nothing
+        let frozen = self.story.machine.is_some() || self.story.dialog.is_some() || self.hud_busy || self.walker_busy(now);
         // held, or tapped this frame (a tap can start and end between two frames)
         let held = |b: crate::input::Button| !typing && !frozen && crate::input::held(ctx, b);
         let (right, forward) = self.cam.ground_axes();
@@ -504,7 +545,7 @@ impl MapEditor {
         .map(|(_, v)| snap(v));
         // a character that moves freely: off the grid, the arrows combined, as far as the
         // cells allow (sliding along what blocks); the steps below do what it can't
-        let moved_freely = self.content.props.get(CHARACTER).is_some_and(|p| p.free_move) && {
+        let moved_freely = self.content.props.get(self.character()).is_some_and(|p| p.free_move) && {
             let dt = ctx.input(|i| i.stable_dt).clamp(0.0, 0.05);
             let mut v = Vec3::ZERO;
             for (b, d) in [(crate::input::Button::Up, forward), (crate::input::Button::Down, -forward), (crate::input::Button::Left, -right), (crate::input::Button::Right, right)] {
@@ -747,13 +788,101 @@ impl MapEditor {
         crate::platform::set_hook("depth", &self.depth().to_string());
         crate::platform::set_hook("depthlabel", &self.depth_label().unwrap_or_default());
         crate::platform::set_hook("walkerpos", &format!("{:.2},{:.2}", pos.x, pos.z));
-        crate::platform::set_hook("freemove", if moved_freely { "moving" } else if self.content.props.get(CHARACTER).is_some_and(|p| p.free_move) { "free" } else { "" });
+        crate::platform::set_hook("freemove", if moved_freely { "moving" } else if self.content.props.get(self.character()).is_some_and(|p| p.free_move) { "free" } else { "" });
         // (as it's drawn: up in the air through a jump; the camera stays level)
         crate::platform::set_hook("walkery", &format!("{:.2}", self.walker.as_ref().map_or(pos.y, |w| w.pos(now).y)));
         // how far the sea's waves lift it swimming at the surface (drawn, not where it is)
         let bob = self.walker.as_ref().filter(|w| w.depth == 0 && self.swimming()).map_or(0.0, |w| self.bob(w.pos(now), now));
         crate::platform::set_hook("walkerbob", &format!("{bob:.3}"));
         crate::platform::set_hook("floor", &upstairs.and_then(|(b, f)| self.map.buildings.get(b).map(|x| format!("{}:{f}", x.id))).unwrap_or_default());
+        self.animate_walker(now, running);
+    }
+
+    /// Who walks: the hero, else (no record of it, or its model unreadable) the stand-in.
+    pub(super) fn character(&self) -> &'static str {
+        if self.content.props.get(CHARACTER).is_some() && !self.model_failed.contains(CHARACTER) {
+            CHARACTER
+        } else {
+            STAND_IN
+        }
+    }
+
+    /// How long one of the walker's clips lasts: as its model has it, else as `CLIPS` says (0:
+    /// a clip neither knows).
+    fn clip_length(&self, clip: &str) -> f32 {
+        let made = self.models.get(self.character()).and_then(|m| m.animations.iter().find(|a| a.name == clip)).map(|a| a.duration);
+        made.or_else(|| CLIPS.iter().find(|(name, _)| *name == clip).map(|&(_, s)| s)).unwrap_or(0.0)
+    }
+
+    /// The walker's clip this frame, from what it does: in the water `swim` (at the surface)
+    /// or `swim_under`; a jump's `jump_forward` or a ledge's `drop`, spanning the move, then
+    /// `land` or `land_hard` once down (the next move cuts them short); `walk` or `run` by the
+    /// distance; `idle` standing; a clip played once (`act`) to its end. Each fades into the
+    /// next (`world::anim::FADE_S`); the `clip` hook names the one playing.
+    fn animate_walker(&mut self, now: f64, running: bool) {
+        let swimming = self.swimming();
+        let Some(w) = self.walker.as_mut() else { return };
+        let pos = w.pos(now);
+        // (along the ground: a jump's arc and a dive go no further)
+        let moved = Vec3::new(pos.x - w.anim_at.0.x, 0.0, pos.z - w.anim_at.0.z).length().min(1.0);
+        let dt = ((now - w.anim_at.1) / 1000.0).clamp(0.0, 0.1) as f32;
+        w.anim.advance(dt, moved);
+        w.anim_at = (pos, now);
+        let w = self.walker.as_ref().unwrap();
+        let stepping = w.stepping(now);
+        let playing = w.anim.clip();
+        // a jump or a drop down a ledge: its clip spans the move, from its start (a jump
+        // straight after another starts it again)
+        let leap = (stepping && w.hop > 0.0 && !w.eased).then_some(if w.dur == LEDGE_MS { "drop" } else { "jump_forward" });
+        // (the clip, how it plays, from its start)
+        let next = if now < w.busy_until {
+            None
+        } else if swimming {
+            Some((if w.depth < 0 { "swim_under" } else { "swim" }, Play::Loop(1.0), false))
+        } else if let Some(clip) = leap {
+            Some((clip, Play::Once(self.clip_length(clip) / (w.dur / 1000.0) as f32), w.anim_move != w.t0))
+        } else if stepping || w.free_moving {
+            // a run's pace (a step begun running, or moving freely with it held)
+            let run = if w.free_moving { running } else { w.dur == RUN_MS };
+            Some((if run { "run" } else { "walk" }, Play::Along(STRIDES), false))
+        } else if playing == "jump_forward" || playing == "drop" {
+            Some((if playing == "drop" { "land_hard" } else { "land" }, Play::Once(1.0), true))
+        } else if !w.anim.playing().play.looping() && !w.anim.done() {
+            // a landing, or a clip played once, plays on to its end
+            None
+        } else {
+            Some(("idle", Play::Loop(1.0), false))
+        };
+        let next = next.map(|(clip, play, again)| (clip, play, again, self.clip_length(clip)));
+        let w = self.walker.as_mut().unwrap();
+        if let Some((clip, play, again, length)) = next {
+            if again {
+                w.anim.start(clip, play, length);
+            } else {
+                w.anim.play(clip, play, length);
+            }
+        }
+        if leap.is_some() {
+            w.anim_move = w.t0;
+        }
+        crate::platform::set_hook("clip", w.anim.clip());
+    }
+
+    /// The walker plays `clip` once (picking something up, a kick, a throw), held still till
+    /// it's over: the arrows and A wait, as they do for a dialog. Not while it moves or swims,
+    /// nor a clip it doesn't know. Whether it does.
+    pub fn act(&mut self, clip: &str) -> bool {
+        let (now, length, swimming) = (self.now, self.clip_length(clip), self.swimming());
+        let Some(w) = self.walker.as_mut().filter(|w| length > 0.0 && !swimming && !w.stepping(now) && !w.free_moving) else { return false };
+        w.anim.start(clip, Play::Once(1.0), length);
+        w.busy_until = now + length as f64 * 1000.0;
+        crate::platform::set_hook("clip", clip);
+        true
+    }
+
+    /// Whether the walker is held still by a clip it plays once (`act`).
+    pub(super) fn walker_busy(&self, now: f64) -> bool {
+        self.walker.as_ref().is_some_and(|w| now < w.busy_until)
     }
 
     /// Moving freely `v`'s way (the arrows combined; nothing: still) at `speed` cells a second
@@ -950,22 +1079,44 @@ impl MapEditor {
         let mut out = self.actor_scene(now);
         self.creature_scene(&mut out);
         out.append(&self.timeline_scene(now), glam::Mat4::IDENTITY);
-        let Some(w) = &self.walker else { return out };
-        let Some(prop) = self.content.props.get(CHARACTER) else { return out };
+        // (a rigged model's still parts: its skinned ones are posed apart, `walker_animated`)
+        let Some((pos, facing, prop)) = self.walker_drawn(now) else { return out };
+        out.append(&prop_scene(prop, &self.models), placement(pos, facing, 1.0));
+        out
+    }
+
+    /// Where the walker is drawn, which way it faces, and its prop: up in the air through a
+    /// jump; swimming at the surface, up and down with the sea's waves drawn there; a stand-in
+    /// (no rigged model: no clips to show) bobbing a little while it walks (by the time, moving
+    /// freely), where a rigged one's clips carry it.
+    fn walker_drawn(&self, now: f64) -> Option<(Vec3, f32, &content::Prop)> {
+        let w = self.walker.as_ref()?;
+        let prop = self.content.props.get(self.character())?;
         let t = ((now - w.t0) / w.dur).clamp(0.0, 1.0) as f32;
-        // up in the air through a jump; a little bob while walking (by the time, moving freely)
         let mut pos = w.pos(now);
-        // swimming at the surface: up and down with the sea's waves drawn there
         if w.depth == 0 && self.swimming() {
             pos.y += self.bob(pos, now);
         }
-        if w.free_moving {
+        let rigged = self.models.get(self.character()).is_some_and(|m| m.rig.is_some());
+        if rigged {
+            // (its clips bob it)
+        } else if w.free_moving {
             pos.y += (((now / STEP_MS) as f32) * std::f32::consts::PI).sin().abs() * 0.05;
         } else if t < 1.0 && w.hop == 0.0 && !w.eased {
             pos.y += (t * std::f32::consts::PI).sin() * 0.06;
         }
-        out.append(&prop_scene(prop, &self.models), placement(pos, w.facing, 1.0));
-        out
+        Some((pos, w.facing, prop))
+    }
+
+    /// The walker's skinned parts in their pose this frame, when its prop's model has a rig
+    /// (its still parts go with the other moving things, `extra_mesh`). Always moving: the top
+    /// bar's Animate stills the props, not the walker.
+    pub(super) fn walker_animated(&self, now: f64) -> Option<Animated> {
+        let (pos, facing, _) = self.walker_drawn(now)?;
+        let m = self.models.get(self.character())?;
+        let rig = m.rig.as_ref()?;
+        let joints = self.walker.as_ref()?.anim.pose(rig, &m.animations);
+        Some(Animated { key: self.character().to_string(), model: placement(pos, facing, 1.0), joints })
     }
 }
 
@@ -979,8 +1130,15 @@ mod tests {
     /// A frame of walking at `now` (milliseconds; the frames' times tell the pace) with the
     /// arrows in `keys` held (pressed on the first frame they're in).
     fn frame(ed: &mut MapEditor, ctx: &egui::Context, keys: &[egui::Key], down: &mut Vec<egui::Key>, now: f64) {
-        let event = |key, pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
-        let mut events = vec![];
+        frame_running(ed, ctx, keys, false, down, now);
+    }
+
+    /// `frame`, running (Shift) held too when `running`.
+    fn frame_running(ed: &mut MapEditor, ctx: &egui::Context, keys: &[egui::Key], running: bool, down: &mut Vec<egui::Key>, now: f64) {
+        let modifiers = if running { egui::Modifiers::SHIFT } else { egui::Modifiers::NONE };
+        let event = |key, pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers };
+        // (held modifiers come as a change of them, as the window sends them)
+        let mut events = vec![egui::Event::ModifiersChanged(modifiers)];
         for k in down.iter().filter(|k| !keys.contains(k)) {
             events.push(event(*k, false));
         }
@@ -990,6 +1148,45 @@ mod tests {
         *down = keys.to_vec();
         let mut out = ctx.run_ui(egui::RawInput { events, time: Some(now / 1000.0), ..Default::default() }, |ui| ed.walk(ui.ctx(), now));
         out.textures_delta.clear();
+    }
+
+    /// Frames at 60 a second for `ms` after `now` with `keys` held (running too when
+    /// `running`): the walker's clips in the order they played, each once.
+    fn clips_for(ed: &mut MapEditor, ctx: &egui::Context, keys: &[egui::Key], running: bool, down: &mut Vec<egui::Key>, now: &mut f64, ms: f64) -> Vec<String> {
+        let mut out: Vec<String> = vec![];
+        let end = *now + ms;
+        while *now < end {
+            *now += 1000.0 / 60.0;
+            frame_running(ed, ctx, keys, running, down, *now);
+            let clip = ed.walker.as_ref().unwrap().anim.clip().to_string();
+            if out.last() != Some(&clip) {
+                out.push(clip);
+            }
+        }
+        out
+    }
+
+    /// The editor's walker as a rigged character: the hero's record, its model the arm of
+    /// `world::anim`'s tests (two joints) with every clip of `CLIPS`, each holding the elbow at
+    /// an angle of its own (a tenth of a radian more each, down the list) for as long as
+    /// `CLIPS` says.
+    fn rigged(mut ed: MapEditor) -> MapEditor {
+        use world::anim::{Animation, Channel, Node, Path, Rig};
+        let mut c = (*ed.content).clone();
+        c.props.put(content::Prop { id: CHARACTER.into(), name: "Hero".into(), category: "character".into(), footprint: [1, 1], toon: true, ..Default::default() }, content::Space::Content);
+        ed.content = Arc::new(c);
+        let node = |parent, up: f32| Node { parent, translation: Vec3::Y * up, rotation: glam::Quat::IDENTITY, scale: Vec3::ONE };
+        let rig = Rig { nodes: vec![node(None, 0.0), node(Some(0), 1.0)], joints: vec![(0, glam::Mat4::IDENTITY), (1, glam::Mat4::from_translation(-Vec3::Y))], order: vec![0, 1] };
+        let animations = CLIPS
+            .iter()
+            .enumerate()
+            .map(|(i, &(name, length))| {
+                let turn = glam::Quat::from_rotation_z(0.1 * (i + 1) as f32).to_array();
+                Animation { name: name.into(), duration: length, channels: vec![Channel { node: 1, path: Path::Rotation, times: vec![0.0], values: vec![turn], step: false }] }
+            })
+            .collect();
+        ed.models.insert(CHARACTER.into(), world::gltf_in::Model { rig: Some(rig), animations, ..Default::default() });
+        ed
     }
 
     /// A shore (grass at 0, x 0 to 2) and a sea east of it: floors at -1 (x 3), -2 (x 4 and 5),
@@ -1421,5 +1618,195 @@ mod tests {
             assert_eq!(ed.walker.as_ref().unwrap().inside, Some((0, floor)), "the hut's cell at level {ground}");
             ed.stop_walk();
         }
+    }
+
+    /// A rigged walker on the jump tests' field plays a clip for what it does: standing;
+    /// walking, the clip going round with the distance (half a round a cell, whatever the
+    /// pace); running; a jump over the ditch and its landing (none when it walks straight on);
+    /// a ledge dropped down and its heavier landing. Each change fades from the clip before.
+    #[test]
+    fn a_walker_plays_a_clip_for_what_it_does() {
+        use egui::Key::{ArrowDown as S, ArrowRight as E};
+        let mut ed = rigged(editor());
+        ed.make_jump((4, 3), (6, 3)).unwrap();
+        let ctx = egui::Context::default();
+        let mut down = vec![];
+        let mut now = 1000.0;
+        let playing = |ed: &MapEditor| ed.walker.as_ref().unwrap().anim.playing().clone();
+        ed.walk_to(7, 3);
+        assert_eq!(clips_for(&mut ed, &ctx, &[], false, &mut down, &mut now, 100.0), ["idle"]);
+        assert_eq!(crate::platform::hook("clip").as_deref(), Some("idle"));
+        // a step south, held: walking, a quarter round half a cell on, half a round a cell on
+        frame(&mut ed, &ctx, &[S], &mut down, now);
+        assert_eq!((playing(&ed).clip.as_str(), playing(&ed).t), ("walk", 0.0));
+        assert!(ed.walker.as_ref().unwrap().anim.fading(), "fading from the idle");
+        frame(&mut ed, &ctx, &[S], &mut down, now + STEP_MS / 2.0);
+        assert!((playing(&ed).t - 0.105).abs() < 1e-4, "{}", playing(&ed).t);
+        frame(&mut ed, &ctx, &[S], &mut down, now + STEP_MS);
+        assert!((playing(&ed).t - 0.21).abs() < 1e-4 && ed.walker.as_ref().unwrap().cell == (7, 5), "{} at {:?}", playing(&ed).t, ed.walker.as_ref().unwrap().cell);
+        now += STEP_MS;
+        assert_eq!(clips_for(&mut ed, &ctx, &[], false, &mut down, &mut now, 400.0), ["walk", "idle"], "let go: on to the cell, then standing");
+        // running held: running, then standing
+        assert_eq!(clips_for(&mut ed, &ctx, &[S], true, &mut down, &mut now, 250.0), ["run"]);
+        assert_eq!(clips_for(&mut ed, &ctx, &[], false, &mut down, &mut now, 300.0), ["run", "idle"]);
+        assert_eq!(crate::platform::hook("clip").as_deref(), Some("idle"));
+        // over the ditch: the jump's clip spanning it, the landing, standing
+        ed.walk_to(4, 3);
+        clips_for(&mut ed, &ctx, &[], false, &mut down, &mut now, 50.0);
+        let mut seen = clips_for(&mut ed, &ctx, &[E], false, &mut down, &mut now, 1.0);
+        assert_eq!(ed.walker.as_ref().unwrap().cell, (6, 3));
+        assert_eq!(playing(&ed).play, world::anim::Play::Once(1.0), "a jump's clip as long as the jump");
+        seen.extend(clips_for(&mut ed, &ctx, &[], false, &mut down, &mut now, 800.0));
+        seen.dedup();
+        assert_eq!(seen, ["jump_forward", "land", "idle"]);
+        // over and walking straight on: no landing
+        ed.walk_to(4, 3);
+        clips_for(&mut ed, &ctx, &[], false, &mut down, &mut now, 50.0);
+        assert_eq!(clips_for(&mut ed, &ctx, &[E], false, &mut down, &mut now, 700.0), ["jump_forward", "walk"]);
+        // down a ledge into the ditch (facing it, its way pressed again, running): the drop,
+        // the heavier landing, standing
+        ed.walk_to(4, 5);
+        clips_for(&mut ed, &ctx, &[E], false, &mut down, &mut now, 1.0);
+        clips_for(&mut ed, &ctx, &[], false, &mut down, &mut now, 50.0);
+        let mut seen = clips_for(&mut ed, &ctx, &[E], true, &mut down, &mut now, 1.0);
+        assert_eq!(ed.walker.as_ref().unwrap().cell, (5, 5));
+        seen.extend(clips_for(&mut ed, &ctx, &[], false, &mut down, &mut now, 900.0));
+        seen.dedup();
+        assert_eq!(seen, ["drop", "land_hard", "idle"]);
+    }
+
+    /// In the water: swimming at the surface, under it a level down (and back up), standing
+    /// once ashore.
+    #[test]
+    fn a_walker_swims_at_the_surface_and_under_it() {
+        let mut ed = rigged(seaside());
+        ed.can_dive = true;
+        let ctx = egui::Context::default();
+        let clip = |ed: &MapEditor| ed.walker.as_ref().unwrap().anim.clip().to_string();
+        let mut now = 1000.0;
+        let mut go = |ed: &mut MapEditor, key| {
+            now += 1000.0;
+            press(ed, &ctx, key, now);
+            clip(ed)
+        };
+        assert_eq!(go(&mut ed, egui::Key::ArrowRight), "swim", "out on the water, at the surface");
+        assert_eq!(go(&mut ed, egui::Key::E), "swim_under");
+        assert_eq!(go(&mut ed, egui::Key::Q), "swim", "back at the surface");
+        assert_eq!(go(&mut ed, egui::Key::ArrowLeft), "idle", "ashore");
+    }
+
+    /// A clip played once (picking something up) holds the walker still till it's over: as
+    /// long as its model's clip lasts, else as `CLIPS` says (the stand-in, no model, too). Not
+    /// while it moves, nor a clip nobody knows.
+    #[test]
+    fn a_clip_played_once_holds_the_walker_still_till_it_s_over() {
+        use egui::Key::ArrowDown as S;
+        let mut ed = rigged(editor());
+        let ctx = egui::Context::default();
+        let mut down = vec![];
+        let mut now = 1000.0;
+        ed.walk_to(7, 3);
+        clips_for(&mut ed, &ctx, &[], false, &mut down, &mut now, 50.0);
+        ed.now = now;
+        assert!(ed.act("pickup"));
+        assert!(ed.walker_busy(now) && crate::platform::hook("clip").as_deref() == Some("pickup"));
+        // the arrows wait, the clip plays on
+        assert_eq!(clips_for(&mut ed, &ctx, &[S], false, &mut down, &mut now, 850.0), ["pickup"]);
+        assert_eq!(ed.walker.as_ref().unwrap().cell, (7, 3), "held still");
+        // over: on its way (the arrow pressed again)
+        clips_for(&mut ed, &ctx, &[], false, &mut down, &mut now, 100.0);
+        assert!(!ed.walker_busy(now));
+        assert_eq!(clips_for(&mut ed, &ctx, &[S], false, &mut down, &mut now, 300.0), ["walk"]);
+        assert_ne!(ed.walker.as_ref().unwrap().cell, (7, 3));
+        ed.now = now;
+        assert!(!ed.act("kick"), "not on its way");
+        clips_for(&mut ed, &ctx, &[], false, &mut down, &mut now, 300.0);
+        ed.now = now;
+        assert!(!ed.act("wave"), "a clip nobody knows");
+        // the stand-in, no model: held as long as `CLIPS` says
+        ed.models.clear();
+        assert!(ed.act("throw"));
+        assert!(ed.walker_busy(now + 899.0) && !ed.walker_busy(now + 900.0));
+    }
+
+    /// The walker drawn: a rigged character's skinned parts posed by its clip where it stands
+    /// (unbobbed: its clips carry it), and still moving with the top bar's Animate off; the
+    /// stand-in (no model) as its shapes, bobbing a little as it steps, nothing posed. The
+    /// walker is posed apart from the map's props (none rigged here): never twice.
+    #[test]
+    fn a_rigged_walker_is_drawn_posed_where_it_is() {
+        let mut ed = rigged(editor());
+        let ctx = egui::Context::default();
+        let mut down = vec![];
+        ed.animate = false;
+        ed.walk_to(7, 3);
+        frame(&mut ed, &ctx, &[], &mut down, 1000.0);
+        let a = ed.walker_animated(1000.0).expect("posed");
+        assert_eq!((a.key.as_str(), a.joints.len()), (CHARACTER, 2));
+        assert!((a.model.transform_point3(Vec3::ZERO) - ed.cell_pos((7, 3))).length() < 1e-5, "where it stands");
+        let m = &ed.models[CHARACTER];
+        let idle = world::anim::pose(m.rig.as_ref().unwrap(), m.animations.iter().find(|c| c.name == "idle"), 0.0);
+        assert!(a.joints.iter().zip(&idle).all(|(x, y)| x.abs_diff_eq(*y, 1e-5)), "posed by its idle, Animate off or not");
+        assert!(ed.animated_draws(1000.0).is_empty(), "not among the map's props");
+        // on its way: where the step has it, no bob
+        frame(&mut ed, &ctx, &[egui::Key::ArrowDown], &mut down, 2000.0);
+        let mid = 2000.0 + STEP_MS / 2.0;
+        let y = ed.walker.as_ref().unwrap().pos(mid).y;
+        assert!((ed.walker_animated(mid).unwrap().model.transform_point3(Vec3::ZERO).y - y).abs() < 1e-6);
+        // the stand-in: nothing posed, a bob
+        ed.models.clear();
+        assert!(ed.walker_animated(mid).is_none());
+        let (at, ..) = ed.walker_drawn(mid).unwrap();
+        assert!((at.y - y - 0.06).abs() < 1e-4, "{} over {y}", at.y);
+    }
+
+    /// Who walks: the hero once its record is there, the stand-in without it or when the
+    /// hero's model can't be read (it still has its shapes to show).
+    #[test]
+    fn the_hero_walks_and_the_stand_in_stands_in() {
+        let mut ed = editor();
+        assert_eq!(ed.character(), STAND_IN, "no hero yet");
+        ed = rigged(ed);
+        assert_eq!(ed.character(), CHARACTER);
+        ed.model_failed.insert(CHARACTER.into());
+        assert_eq!(ed.character(), STAND_IN, "its model unreadable");
+    }
+
+    /// The committed hero walking: its record and model from `content/` (as
+    /// `tools/blender/make_character.py` writes them), every clip of `CLIPS` in the model by
+    /// name, 1.5 cells tall (the world's character height, `settings/world.json`), and posed by
+    /// its whole skeleton where it stands, a walk once it steps.
+    #[test]
+    fn the_committed_hero_walks_posed_by_its_own_clips() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let game = content::disk::load(&root);
+        let prop = game.props.get(CHARACTER).expect("the hero's record").clone();
+        assert_eq!((prop.category.as_str(), prop.footprint, prop.toon), ("character", [1, 1], true));
+        let model = prop.model.as_deref().expect("its model");
+        let bytes = std::fs::read(root.join("content/assets").join(model)).unwrap();
+        let m = world::gltf_in::load_model(&bytes, model).unwrap();
+        for (clip, _) in CLIPS {
+            assert!(m.animations.iter().any(|a| a.name == clip), "the hero has no {clip}");
+        }
+        let tall = m.max.y - m.min.y;
+        assert!((tall - 1.5).abs() < 0.05 && m.min.y.abs() < 0.02, "{tall} tall from {}", m.min.y);
+        let joints = m.rig.as_ref().expect("rigged").joints.len();
+        let mut ed = editor();
+        let mut c = (*ed.content).clone();
+        c.props.put(prop, content::Space::Content);
+        ed.content = Arc::new(c);
+        ed.models.insert(CHARACTER.into(), m);
+        let ctx = egui::Context::default();
+        let mut down = vec![];
+        ed.walk_to(7, 3);
+        frame(&mut ed, &ctx, &[], &mut down, 1000.0);
+        let a = ed.walker_animated(1000.0).expect("posed");
+        assert_eq!((a.key.as_str(), a.joints.len()), (CHARACTER, joints));
+        assert!((a.model.transform_point3(Vec3::ZERO) - ed.cell_pos((7, 3))).length() < 1e-5, "where it stands");
+        assert_eq!(ed.walker.as_ref().unwrap().anim.clip(), "idle");
+        let mut now = 1000.0;
+        let got = clips_for(&mut ed, &ctx, &[egui::Key::ArrowDown], false, &mut down, &mut now, 400.0);
+        assert!(got.contains(&"walk".to_string()), "{got:?}");
+        assert!((ed.clip_length("jump_forward") - ed.models[CHARACTER].animations.iter().find(|a| a.name == "jump_forward").unwrap().duration).abs() < 1e-6, "its own lengths");
     }
 }

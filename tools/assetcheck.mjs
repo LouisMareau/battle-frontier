@@ -261,12 +261,12 @@ try {
   check('  its prop under Creatures/Models', (await shown()).includes('shrub_beast'), (await shown()).join(' '));
   await shot('10-creature');
 
-  // 11. the stand-in character's "free movement" (a character's toggle, under Does): walking,
+  // 11. the hero's "free movement" (a character's toggle, under Does): walking,
   // the arrow held carries it off the grid, between the cells' middles; the category picked
   // from the dropdown's hierarchy through its search (the barrel a creature: one made for it)
   await press('uiFolder_Characters');
-  check("a character's toggle: free movement, lit for none yet", (await data('uiFree_stand_in_character')) !== '' && (await data('uiFree_barrel')) === '', await data('uiFree_stand_in_character'));
-  await press('uiFree_stand_in_character');
+  check("a character's toggle: free movement, lit for none yet", (await data('uiFree_hero')) !== '' && (await data('uiFree_barrel')) === '', await data('uiFree_hero'));
+  await press('uiFree_hero');
   await sleep(200);
   await press('uiWalk');
   await sleep(400);
@@ -280,7 +280,7 @@ try {
   await shot('11-free');
   await browser.key('Escape');
   await sleep(300);
-  await press('uiFree_stand_in_character');
+  await press('uiFree_hero');
   // (the barrel found by the filter: Town's row may sit below the folder list's fold by now)
   await press('uiFolder_All');
   await press('uiAssetFilter');

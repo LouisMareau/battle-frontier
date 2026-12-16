@@ -100,7 +100,7 @@ impl Model {
 
     /// The animation to play when nothing says which: one called "idle", else the first.
     pub fn idle(&self) -> Option<&Animation> {
-        self.animations.iter().find(|a| a.name.eq_ignore_ascii_case("idle")).or(self.animations.first())
+        crate::anim::idle_of(&self.animations)
     }
 }
 

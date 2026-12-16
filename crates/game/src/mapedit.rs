@@ -3602,6 +3602,7 @@ impl MapEditor {
         self.timeline_frame(now, &mut billboards, &mut shapes, &mut glows);
         let mut animated = self.animated_draws(now);
         animated.extend(self.timeline_animated(now));
+        animated.extend(self.walker_animated(now));
         self.animated_n = animated.len();
         if let Some(b) = self.selected_building.and_then(|i| self.map.buildings.get(i)) {
             let y = b.level as f32 * lh + 0.05;
