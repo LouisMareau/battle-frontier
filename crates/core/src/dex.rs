@@ -88,6 +88,8 @@ pub struct Species {
     pub icon: Option<String>,
     /// a placeholder from the temporary space
     pub temporary: bool,
+    /// what it may leave when beaten (`crate::drops`)
+    pub drops: Vec<content::ItemDrop>,
 }
 
 #[derive(Clone, Debug)]
@@ -201,6 +203,7 @@ impl Dex {
                 back: path(&cr.sprites.back),
                 icon: path(&cr.sprites.icon),
                 temporary: e.space == Space::Temporary,
+                drops: cr.drops.clone(),
             });
         }
         let profiles = moves.iter().map(crate::moves::build_profile).collect();

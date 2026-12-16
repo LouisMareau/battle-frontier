@@ -417,7 +417,7 @@ pub(super) fn change_badge(ui: &mut egui::Ui, kind: Kind) -> egui::Response {
 /// The panes a collection's records show in: where their changes are marked.
 fn pane_of(collection: &str) -> Option<dock::Pane> {
     Some(match collection {
-        "props" | "creatures" => dock::Pane::Assets,
+        "props" | "creatures" | "items" => dock::Pane::Assets,
         "terrains" | "templates" | "spawns" => dock::Pane::Toolbox,
         "maps" | "worlds" => dock::Pane::World,
         "settings" => dock::Pane::Post,

@@ -118,6 +118,7 @@ for headings, Bold for titles).
   up as the creature strains (the harder, the nearer it came to breaking out), and go dark as
   it gives up (caught) or flare and burst as it forces its way out, the creature back where it
   was: no tilts.
+  **After a win**, every foe knocked out is rolled for its drops (`drops.rs`; a creature's `drops`, [content.md](content.md)): wild, trainer and gym creatures alike. A creature you caught drops nothing, and a battle you lose or flee drops nothing. The results screen lists them under **Drops**, one line an item with its count, and what dropped is already in the Bag. When a pocket has no room for one, a prompt says "No room in" that pocket and offers the things you could throw away to make room (only those whose removal makes room; a dispenser tube goes with everything in it, and says how many): Up and Down pick, A swaps, B throws the new item away instead, and clicking works too. A line says what was thrown away. **Fight again** and **Back** wait, with their A and B keys, until every prompt is settled; the press that settles the last one does not also leave the screen. A Test battle from the editor has no Bag, so its drops are shown marked "not kept". Items found in the world (gatherable items) are a separate, later card.
   **View all** is a board of cards on frosted glass, every creature, five a row: the list's
   five first (the main, then who fought most), then the others; sorted another way (the Sort
   dropdown: most used, level, name, HP or number; Reversed, the other way round) or only some
@@ -154,8 +155,8 @@ for headings, Bold for titles).
   `battle` does), actors and events don't know a building's floors yet; on stairs along a
   ramp the walker follows the ramp's slope, not each step; most props are still stand-in
   shapes (samples made in Blender: `stone_well`, `flag_pole`).
-- Items are content records (`data/items/`: each with its pocket, its cells in the Bag and its
-  stack), but what a battle does with one is still the `core` crate's fixed list, matched by
+- Items are content records (`data/items/`: each with its pocket, its cost, its cells in the Bag and its
+  stack, and whether it is dropped or gathered), but what a battle does with one is still the `core` crate's fixed list, matched by
   the record's `battle_use`.
 - The overworld (Explore) has no doors into interiors as separate maps: buildings are
   walked into in place; between levels outside, ramps only (no stairs); the save is one slot.

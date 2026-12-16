@@ -1460,7 +1460,7 @@ impl MapEditor {
             self.note_saved(&["spawns"]);
         }
         let parts = [
-            (self.assets.changed() > 0, Self::save_assets as fn(&mut Self), ["props", "creatures"].as_slice()),
+            (self.assets.changed() > 0, Self::save_assets as fn(&mut Self), ["props", "creatures", "items"].as_slice()),
             (self.post_changed(), Self::save_post, ["settings"].as_slice()),
             (!self.abilities.dirty.is_empty(), Self::save_abilities, ["moves"].as_slice()),
             (!self.tl.fx_dirty.is_empty(), Self::save_fx, ["fx"].as_slice()),
@@ -2167,6 +2167,7 @@ impl MapEditor {
             self.show_pane(ui, p);
         }
         self.light_window(ui);
+        self.drops_window(ui);
         self.terrain_window(&ctx);
         self.fx_windows(&ctx);
         self.rename_window(&ctx);

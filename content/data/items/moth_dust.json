@@ -1,0 +1,10 @@
+{
+  "id": "moth_dust",
+  "name": "Moth dust",
+  "number": 19,
+  "price": 50,
+  "pocket": "items",
+  "source": "drop",
+  "description": "A pinch of glittering dust from a moth's wings",
+  "size": [1, 1]
+}

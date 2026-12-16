@@ -4,6 +4,7 @@
   "number": 1,
   "price": 300,
   "pocket": "consumables",
+  "source": "gather",
   "description": "Restores 20 HP",
   "battle_use": "potion",
   "size": [

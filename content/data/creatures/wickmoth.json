@@ -28,6 +28,10 @@
   "egg_cycles": 20,
   "base_friendship": 70,
   "held_items": {},
+  "drops": [
+    { "item": "moth_dust", "rate": 40.0 },
+    { "item": "droplet_bead", "rate": 10.0 }
+  ],
   "body": {
     "height_m": 0.3,
     "weight_kg": 0.8,

@@ -1,0 +1,10 @@
+{
+  "id": "sap_drop",
+  "name": "Sap drop",
+  "number": 16,
+  "price": 150,
+  "pocket": "items",
+  "source": "drop",
+  "description": "A sticky drop of sap that smells of cut grass",
+  "size": [1, 1]
+}

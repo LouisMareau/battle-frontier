@@ -1,0 +1,10 @@
+{
+  "id": "stone_shard",
+  "name": "Stone shard",
+  "number": 13,
+  "price": 150,
+  "pocket": "items",
+  "source": "drop",
+  "description": "A heavy shard of stone with one sharp edge",
+  "size": [1, 1]
+}

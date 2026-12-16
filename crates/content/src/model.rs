@@ -26,6 +26,8 @@ macro_rules! as_default {
 as_default!(Growth: growth_density => density: f64, growth_scale => scale: [f64; 2], growth_patchy => patchy: f64, growth_turn => turn: bool);
 as_default!(Look: look_scale => scale: f64, look_sharpness => sharpness: f64, look_balance => balance: f64, look_grain => grain: f64);
 as_default!(Layer: layer_scale => scale: f64, layer_amount => amount: f64, layer_softness => softness: f64);
+as_default!(ItemDrop: drop_count => count: [u16; 2]);
+as_default!(Settings: settings_prospecting => base_prospecting: u16);
 as_default!(Meadow: meadow_density => density: f64, meadow_patchy => patchy: f64, meadow_clump => clump: f64, meadow_clumping => clumping: f64);
 as_default!(Plant:
     plant_weight => weight: f64,
@@ -81,6 +83,31 @@ pub struct HeldItems {
     pub common: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rare: Option<String>,
+}
+
+/// One of a creature's drops (`Creature::drops`): a droppable item (`Item::source` "drop"),
+/// its chance and how many come when it drops. Each is rolled on its own, so a beaten creature
+/// can leave nothing, one of its drops or several.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ItemDrop {
+    pub item: String,
+    /// its chance, a percent (more than 0, at most 100; 12.5 is fine), as written at the team's
+    /// prospecting of 100 (`Settings::base_prospecting`): more prospecting raises it in
+    /// proportion, never past 100
+    pub rate: f64,
+    /// how many come when it drops: the least and the most, both included (left out: one)
+    #[serde(skip_serializing_if = "drop_count")]
+    pub count: [u16; 2],
+    /// the team's prospecting it takes to drop at all, whatever its rate (0, left out: none)
+    #[serde(skip_serializing_if = "is_default")]
+    pub min_prospecting: u16,
+}
+
+impl Default for ItemDrop {
+    fn default() -> Self {
+        ItemDrop { item: String::new(), rate: 0.0, count: [1, 1], min_prospecting: 0 }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -162,6 +189,10 @@ pub struct Creature {
     pub egg_cycles: u16,
     pub base_friendship: u16,
     pub held_items: HeldItems,
+    /// what it may leave when it's beaten (never when it's caught): droppable items, each with
+    /// its own chance
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub drops: Vec<ItemDrop>,
     pub body: Body,
     pub description: String,
     pub learnset: Learnset,
@@ -501,9 +532,15 @@ pub struct Item {
     pub id: String,
     pub name: String,
     pub number: u16,
+    /// its cost
     pub price: u32,
-    /// "items", "balls", "machines", "berries", "key_items"
+    /// its category: the Bag's pocket it goes in (`Settings::bag`: "consumables", "items",
+    /// "idps", "key", "tools" to begin with)
     pub pocket: String,
+    /// where it comes from, one or the other, never both: "drop" (creatures leave it when
+    /// they're beaten: their `drops`), "gather" (found in the world), or none (neither)
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub source: String,
     pub description: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hold_effect: Option<String>,
@@ -555,7 +592,21 @@ impl Item {
     pub fn is_bag(&self) -> bool {
         !self.grows.is_empty()
     }
+
+    /// Creatures can drop it (its source is "drop"): a drop table may name it.
+    pub fn droppable(&self) -> bool {
+        self.source == "drop"
+    }
+
+    /// Found in the world (its source is "gather"): never in a drop table.
+    pub fn gatherable(&self) -> bool {
+        self.source == "gather"
+    }
 }
+
+/// Where an item comes from (`Item::source`) when it's one of them: dropped by creatures, or
+/// gathered in the world.
+pub const ITEM_SOURCES: [&str; 2] = ["drop", "gather"];
 
 /// The Bag's pockets (`Settings::bag`): each with its cells across and down.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -837,6 +888,10 @@ pub struct Settings {
     /// the most lifeforce a knock-out costs: a creature loses its level's worth, up to this
     /// (20: from level 20 on, 20 a knock-out)
     pub lifeforce_ko_cap: u8,
+    /// the team's prospecting to begin with, a percent (100: every drop's rate as written, 200:
+    /// twice it); what raises it (equipment, creatures' passives) comes on top
+    #[serde(skip_serializing_if = "settings_prospecting")]
+    pub base_prospecting: u16,
     /// the Bag's pockets and their room
     #[serde(skip_serializing_if = "is_default")]
     pub bag: BagSettings,
@@ -847,7 +902,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { id: "world".into(), character_height: 1.5, level_padding: 0.5, max_level: 20, min_level: -20, toon: Toon::default(), start: Start::default(), wind: Wind::default(), light: Radiance::default(), lifeforce: 100, lifeforce_ko_cap: 20, bag: BagSettings::default(), strokes: StrokeStyles::default() }
+        Settings { id: "world".into(), character_height: 1.5, level_padding: 0.5, max_level: 20, min_level: -20, toon: Toon::default(), start: Start::default(), wind: Wind::default(), light: Radiance::default(), lifeforce: 100, lifeforce_ko_cap: 20, base_prospecting: 100, bag: BagSettings::default(), strokes: StrokeStyles::default() }
     }
 }
 

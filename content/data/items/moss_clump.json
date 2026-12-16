@@ -1,0 +1,10 @@
+{
+  "id": "moss_clump",
+  "name": "Moss clump",
+  "number": 17,
+  "price": 40,
+  "pocket": "items",
+  "source": "drop",
+  "description": "A damp clump of moss, still green",
+  "size": [1, 1]
+}

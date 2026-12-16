@@ -1,0 +1,10 @@
+{
+  "id": "droplet_bead",
+  "name": "Droplet bead",
+  "number": 18,
+  "price": 50,
+  "pocket": "items",
+  "source": "drop",
+  "description": "A bead of water that holds its round shape",
+  "size": [1, 1]
+}

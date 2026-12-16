@@ -113,6 +113,8 @@ fn hex_rgb(hex: &str) -> [u8; 3] {
 
 /// A change to a prop, made once the list is drawn.
 type Change = Box<dyn FnOnce(&mut Prop)>;
+/// A change to an item, made once the list is drawn.
+type ItemChange = Box<dyn FnOnce(&mut content::Item)>;
 
 /// Where dropped files go when no folder is shown.
 const IMPORTED: &str = "Imported";
@@ -121,6 +123,27 @@ const IMPORTED: &str = "Imported";
 const CREATURES: &str = "Creatures";
 /// Where the creatures' models go (props of the creature category: each a creature's `prop`).
 const CREATURE_MODELS: &str = "Creatures/Models";
+
+/// The button in the asset browser's top line that shows the items (their category, cost and
+/// where they come from) instead of props: not a folder of props, nothing is dragged or
+/// dropped on it.
+const ITEMS: &str = "Items";
+
+/// The content check's words on items and drops (`Content::validate`, the same lines the
+/// `content` tool prints): every item, the world's Bag and only the creatures that drop
+/// something, so the maps aren't checked each time.
+fn drop_problems(content: &content::Content) -> Vec<String> {
+    let mut slim = content::Content { items: content.items.clone(), settings: content.settings.clone(), ..Default::default() };
+    for e in content.creatures.entries().iter().filter(|e| !e.value.drops.is_empty()) {
+        slim.creatures.put(e.value.clone(), e.space);
+    }
+    slim.validate().into_iter().filter(|p| p.starts_with("items/") || p.contains(": drops \"")).collect()
+}
+
+/// A problem as the content check says it, in red.
+fn problem(ui: &mut egui::Ui, text: &str) {
+    ui.label(RichText::new(text).size(11.0).color(Color32::from_rgb(255, 110, 100)));
+}
 
 /// The folder of what the pull request under review changes (a review's only).
 const REVIEWED: &str = "#review";
@@ -138,6 +161,12 @@ pub(super) struct Assets {
     pub dirty: BTreeSet<String>,
     /// creatures changed here and not saved yet
     pub creatures_dirty: BTreeSet<String>,
+    /// items changed here and not saved yet
+    pub items_dirty: BTreeSet<String>,
+    /// the creature whose drops are being edited (the Drops window)
+    pub drops_edit: Option<String>,
+    /// the content check's words on items and drops, and the content they're of
+    checked: Option<(Arc<content::Content>, Arc<Vec<String>>)>,
     /// a prop being renamed (the Rename dialog)
     pub renaming: Option<Renaming>,
     /// a prop being deleted (the Delete dialog)
@@ -173,7 +202,7 @@ pub(super) struct Assets {
 impl Assets {
     /// How many records wait to be saved.
     pub fn changed(&self) -> usize {
-        self.dirty.len() + self.creatures_dirty.len()
+        self.dirty.len() + self.creatures_dirty.len() + self.items_dirty.len()
     }
 }
 
@@ -319,6 +348,33 @@ impl MapEditor {
         c.creatures.put(cr, space);
         self.content = Arc::new(c);
         self.assets.creatures_dirty.insert(id.to_string());
+    }
+
+    /// Changes an item where it is (its space), to save later.
+    fn change_item(&mut self, id: &str, change: impl FnOnce(&mut content::Item)) {
+        let Some(e) = self.content.items.entry(id) else { return };
+        let (mut item, space) = (e.value.clone(), e.space);
+        change(&mut item);
+        if &item == self.content.items.get(id).unwrap() {
+            return;
+        }
+        let mut c = (*self.content).clone();
+        c.items.put(item, space);
+        self.content = Arc::new(c);
+        self.assets.items_dirty.insert(id.to_string());
+    }
+
+    /// The content check's words on items and drops, for the content as it is now (worked out
+    /// again only when it's changed).
+    fn drop_checked(&mut self) -> Arc<Vec<String>> {
+        match &self.assets.checked {
+            Some((at, lines)) if Arc::ptr_eq(at, &self.content) => lines.clone(),
+            _ => {
+                let lines = Arc::new(drop_problems(&self.content));
+                self.assets.checked = Some((self.content.clone(), lines.clone()));
+                lines
+            }
+        }
     }
 
     /// A creature record for every prop of the creature category that has none (a model made
@@ -848,6 +904,14 @@ impl MapEditor {
                 Some(Space::Content) => "game",
                 Some(Space::Temporary) => "temporary",
             });
+            // the items: not props, so no folder of theirs among the props' (nothing dragged or
+            // dropped on it), in this line where it's always in sight
+            ui.separator();
+            let items = ui.selectable_label(self.assets.folder.as_deref() == Some(ITEMS), format!("{ITEMS} ({})", content.items.len())).on_hover_text("Every item: its category (the Bag's pocket), its cost, and whether creatures drop it or it's gathered in the world");
+            mark("uiFolder_Items", &items);
+            if items.clicked() {
+                self.assets.folder = Some(ITEMS.into());
+            }
             // what files hovering would do: in this line, so nothing moves under them
             if self.assets.hovering {
                 let to = self.assets.folder.clone().unwrap_or_else(|| IMPORTED.into());
@@ -892,7 +956,7 @@ impl MapEditor {
                                 ui.add_space(14.0 * depth as f32);
                                 let r = ui.selectable_label(self.assets.folder.as_deref() == Some(f.as_str()), format!("{name} ({n})"));
                                 if f == CREATURES {
-                                    r.on_hover_text("Every creature: its model (under Models: a prop of the creature category, one made by a request of the creature variety or dropped here), whether it's drawn toon")
+                                    r.on_hover_text("Every creature: its model (under Models: a prop of the creature category, one made by a request of the creature variety or dropped here), whether it's drawn toon, what it drops")
                                 } else {
                                     r
                                 }
@@ -958,12 +1022,17 @@ impl MapEditor {
         crate::platform::set_hook("toonprops", &content.props.iter().filter(|p| p.toon).map(|p| p.id.as_str()).collect::<Vec<_>>().join(","));
         crate::platform::set_hook("assetsdirty", &self.assets.dirty.len().to_string());
         crate::platform::set_hook("creaturesdirty", &self.assets.creatures_dirty.len().to_string());
+        crate::platform::set_hook("itemsdirty", &self.assets.items_dirty.len().to_string());
         crate::platform::set_hook("folder", self.assets.folder.as_deref().unwrap_or(""));
     }
 
     fn asset_table(&mut self, ui: &mut egui::Ui) {
         if self.assets.folder.as_deref() == Some(CREATURES) {
             self.creature_table(ui);
+            return;
+        }
+        if self.assets.folder.as_deref() == Some(ITEMS) {
+            self.item_table(ui);
             return;
         }
         let content = self.content.clone();
@@ -1160,8 +1229,10 @@ impl MapEditor {
         }
         hint(ui, "Their models are under Models: a prop of the creature category stands for its creature on the map (a creature without one is drawn as its pictures).");
         let mut changes: Vec<(String, bool)> = vec![];
-        egui::Grid::new("creature-grid").striped(true).num_columns(6).spacing([14.0, 5.0]).show(ui, |ui| {
-            for h in ["Name", "Id", "", "Model", "Types", "Does"] {
+        let mut drops_edit = None;
+        let checked = self.drop_checked();
+        egui::Grid::new("creature-grid").striped(true).num_columns(7).spacing([14.0, 5.0]).show(ui, |ui| {
+            for h in ["Name", "Id", "", "Model", "Types", "Does", "Drops"] {
                 ui.label(RichText::new(h).strong().size(11.5));
             }
             ui.end_row();
@@ -1189,11 +1260,123 @@ impl MapEditor {
                         ui.label(RichText::new("sound").color(Color32::GRAY));
                     }
                 });
+                ui.horizontal(|ui| {
+                    let what = if c.drops.is_empty() {
+                        "none".to_string()
+                    } else {
+                        c.drops.iter().map(|d| format!("{} {}%", content.items.get(&d.item).map_or(d.item.as_str(), |i| i.name.as_str()), d.rate)).collect::<Vec<_>>().join(", ")
+                    };
+                    let r = ui.selectable_label(self.assets.drops_edit.as_deref() == Some(c.id.as_str()), what).on_hover_text("What it leaves when it's beaten: click to change it");
+                    mark(&format!("uiDrops_{}", c.id), &r);
+                    if r.clicked() {
+                        drops_edit = Some(c.id.clone());
+                    }
+                    let at = format!("creatures/{}: drops", c.id);
+                    if checked.iter().any(|p| p.starts_with(&at)) {
+                        ui.label(RichText::new("⚠").color(Color32::from_rgb(255, 110, 100))).on_hover_text("The content check finds a problem in its drops: click them to see it");
+                    }
+                    if let Some((kind, about)) = self.review_changes("creatures", &c.id, "drops") {
+                        review::dot(ui, kind, &about);
+                    }
+                });
                 ui.end_row();
             }
         });
         for (id, toon) in changes {
             self.change_creature(&id, |c| c.toon = toon);
+        }
+        if drops_edit.is_some() {
+            self.assets.drops_edit = drops_edit;
+        }
+    }
+
+    /// The items, under the folders' Items: each one's category (the Bag's pocket), its cost,
+    /// where it comes from (dropped by creatures, gathered in the world, or neither: never
+    /// both) and the creatures that drop it; under them, the content check's words on them.
+    fn item_table(&mut self, ui: &mut egui::Ui) {
+        let content = self.content.clone();
+        let filter = self.assets.filter.to_lowercase();
+        let rows: Vec<_> = content
+            .items
+            .entries()
+            .iter()
+            .filter(|e| self.assets.space.is_none_or(|s| e.space == s))
+            .filter(|e| filter.is_empty() || e.value.id.contains(&filter) || e.value.name.to_lowercase().contains(&filter) || e.value.pocket.contains(&filter))
+            .collect();
+        crate::platform::set_hook("shown", &rows.iter().map(|e| e.value.id.as_str()).collect::<Vec<_>>().join(","));
+        if rows.is_empty() {
+            hint(ui, if self.assets.space.is_some() { "No items of this space." } else { "No items yet." });
+            return;
+        }
+        hint(ui, "An item is dropped by creatures (their drops, under Creatures) or gathered in the world, never both. Its category is the Bag's pocket it goes in.");
+        let pockets: Vec<(String, String)> = content.world().bag.pockets.iter().map(|p| (p.id.clone(), p.name.clone())).collect();
+        let mut changes: Vec<(String, ItemChange)> = vec![];
+        egui::Grid::new("item-grid").striped(true).num_columns(7).spacing([14.0, 5.0]).show(ui, |ui| {
+            for h in ["Name", "Id", "", "Category", "Cost", "Comes from", "Dropped by"] {
+                ui.label(RichText::new(h).strong().size(11.5));
+            }
+            ui.end_row();
+            for e in rows {
+                let i = &e.value;
+                let dirty = if self.assets.items_dirty.contains(&i.id) { " •" } else { "" };
+                ui.label(format!("{}{dirty}", i.name)).on_hover_text(&i.description);
+                ui.label(RichText::new(&i.id).monospace().size(11.0).color(Color32::GRAY));
+                ui.horizontal(|ui| {
+                    badge(ui, e.space);
+                    if let Some(k) = self.review_kind("items", &i.id) {
+                        let b = review::change_badge(ui, k).on_hover_text(self.review_changes("items", &i.id, "").map(|(_, about)| about).unwrap_or_default());
+                        mark(&format!("uiChanged_items_{}", i.id), &b);
+                    }
+                });
+                // (a pocket the Bag hasn't stays listed, so it shows as it is)
+                let mut pocket = i.pocket.clone();
+                let shown = pockets.iter().find(|(id, _)| *id == pocket).map_or(pocket.clone(), |(_, name)| name.clone());
+                let r = egui::ComboBox::from_id_salt(("item-pocket", i.id.as_str())).selected_text(shown).width(110.0).show_ui(ui, |ui| {
+                    for (id, name) in &pockets {
+                        let r = ui.selectable_value(&mut pocket, id.clone(), name);
+                        mark(&format!("uiPocket_{}_{id}", i.id), &r);
+                    }
+                    if !pockets.iter().any(|(id, _)| *id == i.pocket) {
+                        ui.selectable_value(&mut pocket, i.pocket.clone(), format!("{} (no such pocket)", i.pocket));
+                    }
+                });
+                mark(&format!("uiPocketPick_{}", i.id), &r.response);
+                if pocket != i.pocket {
+                    changes.push((i.id.clone(), Box::new(move |q: &mut content::Item| q.pocket = pocket)));
+                }
+                let mut price = i.price;
+                let r = ui.add(egui::DragValue::new(&mut price).range(0..=999_999)).on_hover_text("What it costs");
+                mark(&format!("uiCost_{}", i.id), &r);
+                if price != i.price {
+                    changes.push((i.id.clone(), Box::new(move |q: &mut content::Item| q.price = price)));
+                }
+                ui.horizontal(|ui| {
+                    for (source, word, about) in [("drop", "dropped", "Creatures drop it (their drops name it)"), ("gather", "gathered", "Found in the world: never in a creature's drops"), ("", "neither", "Neither dropped nor gathered")] {
+                        let r = ui.selectable_label(i.source == source, word).on_hover_text(about);
+                        mark(&format!("uiSource_{}_{word}", i.id), &r);
+                        if r.clicked() && i.source != source {
+                            changes.push((i.id.clone(), Box::new(move |q: &mut content::Item| q.source = source.to_string())));
+                        }
+                    }
+                    if !i.source.is_empty() && !content::ITEM_SOURCES.contains(&i.source.as_str()) {
+                        ui.label(RichText::new(format!("\"{}\"", i.source)).color(Color32::from_rgb(255, 110, 100)));
+                    }
+                });
+                let by: Vec<&str> = content.creatures.iter().filter(|c| c.drops.iter().any(|d| d.item == i.id)).map(|c| c.name.as_str()).collect();
+                ui.label(if by.is_empty() { RichText::new("nothing").color(Color32::GRAY) } else { RichText::new(by.join(", ")) });
+                ui.end_row();
+            }
+        });
+        for (id, change) in changes {
+            self.change_item(&id, change);
+        }
+        let checked = self.drop_checked();
+        crate::platform::set_hook("dropproblems", &checked.len().to_string());
+        if !checked.is_empty() {
+            section(ui, "The content check");
+            for p in checked.iter() {
+                problem(ui, p);
+            }
         }
     }
 
@@ -1566,14 +1749,96 @@ impl MapEditor {
         }
     }
 
+    /// The window where a creature's drops are set: each a droppable item, its chance, how
+    /// many come and the prospecting it takes; the content check's words on them under them.
+    pub(super) fn drops_window(&mut self, ui: &mut egui::Ui) {
+        crate::platform::set_hook("dropsedit", self.assets.drops_edit.as_deref().unwrap_or(""));
+        let Some(id) = self.assets.drops_edit.clone() else { return };
+        let Some(c) = self.content.creatures.get(&id).cloned() else {
+            self.assets.drops_edit = None;
+            return;
+        };
+        let checked = self.drop_checked();
+        let at = format!("creatures/{id}: drops");
+        let lines: Vec<&String> = checked.iter().filter(|p| p.starts_with(&at)).collect();
+        crate::platform::set_hook("dropproblems", &lines.len().to_string());
+        crate::platform::set_hook("droprows", &c.drops.len().to_string());
+        // the items a drop may name: the droppable ones (a drop naming another stays listed,
+        // so it shows as it is, the check saying what's wrong)
+        let droppable: Vec<(String, String)> = self.content.items.iter().filter(|i| i.droppable()).map(|i| (i.id.clone(), i.name.clone())).collect();
+        crate::platform::set_hook("droppable", &droppable.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>().join(","));
+        let changed_mark = self.review_changes("creatures", &id, "drops");
+        let mut drops = c.drops.clone();
+        let mut open = true;
+        egui::Window::new(format!("Drops of {}", c.name)).id(egui::Id::new("drops-edit")).open(&mut open).collapsible(false).resizable(false).show(ui.ctx(), |ui| {
+            hint(ui, "Each drop is rolled on its own when the creature is beaten (not caught). Its chance is at a prospecting of 100; more raises it, never past 100%.");
+            super::section_with(ui, "Drops", changed_mark);
+            let mut gone = None;
+            if drops.is_empty() {
+                hint(ui, "It drops nothing.");
+            } else {
+                egui::Grid::new("drops-grid").num_columns(5).spacing([10.0, 4.0]).show(ui, |ui| {
+                    for h in ["Item", "Chance", "How many", "Prospecting", ""] {
+                        ui.label(RichText::new(h).strong().size(11.5));
+                    }
+                    ui.end_row();
+                    for (k, d) in drops.iter_mut().enumerate() {
+                        let shown = droppable.iter().find(|(i, _)| *i == d.item).map_or(d.item.clone(), |(_, name)| name.clone());
+                        let r = egui::ComboBox::from_id_salt(("drop-item", k)).selected_text(shown).width(130.0).show_ui(ui, |ui| {
+                            for (item, name) in &droppable {
+                                let r = ui.selectable_value(&mut d.item, item.clone(), name);
+                                mark(&format!("uiDropItem_{k}_{item}"), &r);
+                            }
+                        });
+                        mark(&format!("uiDropPick_{k}"), &r.response);
+                        let r = ui.add(egui::DragValue::new(&mut d.rate).range(0.0..=1000.0).speed(0.1).suffix(" %")).on_hover_text("More than 0, at most 100");
+                        mark(&format!("uiDropRate_{k}"), &r);
+                        ui.horizontal(|ui| {
+                            ui.add(egui::DragValue::new(&mut d.count[0]).range(0..=999)).on_hover_text("The least");
+                            ui.label("to");
+                            ui.add(egui::DragValue::new(&mut d.count[1]).range(0..=999)).on_hover_text("The most");
+                        });
+                        ui.add(egui::DragValue::new(&mut d.min_prospecting).range(0..=9999)).on_hover_text("The team's prospecting it takes to drop at all (0: none)");
+                        let x = ui.small_button("×").on_hover_text("Take this drop out");
+                        mark(&format!("uiDropRemove_{k}"), &x);
+                        if x.clicked() {
+                            gone = Some(k);
+                        }
+                        ui.end_row();
+                    }
+                });
+            }
+            if let Some(k) = gone {
+                drops.remove(k);
+            }
+            // (a new drop: the first droppable item it doesn't drop yet, at 10%)
+            let next = droppable.iter().find(|(i, _)| !drops.iter().any(|d| d.item == *i)).map(|(i, _)| i.clone());
+            let add = ui.add_enabled(next.is_some(), egui::Button::new("Add a drop"));
+            mark("uiDropAdd", &add);
+            if add.clicked() {
+                drops.push(content::ItemDrop { item: next.unwrap_or_default(), rate: 10.0, ..Default::default() });
+            }
+            for p in &lines {
+                problem(ui, p);
+            }
+        });
+        if drops != c.drops {
+            self.change_creature(&id, move |c| c.drops = drops);
+        }
+        if !open {
+            self.assets.drops_edit = None;
+        }
+    }
+
     // ------------------------------------------------------------ saving
 
-    /// Writes the props and creatures changed here: into their space on the desktop, as
+    /// Writes the props, creatures and items changed here: into their space on the desktop, as
     /// downloads in the browser (with the models dropped there).
     pub(super) fn save_assets(&mut self) {
         let ids: Vec<String> = self.assets.dirty.iter().cloned().collect();
         let creatures: Vec<String> = self.assets.creatures_dirty.iter().cloned().collect();
-        let (mut done, mut done_creatures) = (0, 0);
+        let items: Vec<String> = self.assets.items_dirty.iter().cloned().collect();
+        let (mut done, mut done_creatures, mut done_items) = (0, 0, 0);
         let mut errors = vec![];
         let plural = |n: usize| if n == 1 { "" } else { "s" };
         #[cfg(not(target_arch = "wasm32"))]
@@ -1593,10 +1858,20 @@ impl MapEditor {
                     Err(err) => errors.push(err),
                 }
             }
+            for id in &items {
+                let Some(e) = self.content.items.entry(id) else { continue };
+                match content::disk::save(&root, e.space, &e.value) {
+                    Ok(_) => done_items += 1,
+                    Err(err) => errors.push(err),
+                }
+            }
             self.assets.seen = snapshot(&root);
             self.status = format!("Saved {done} prop{}", plural(done));
             if done_creatures > 0 {
                 self.status = format!("{} and {done_creatures} creature{}", self.status, plural(done_creatures));
+            }
+            if done_items > 0 {
+                self.status = format!("{} and {done_items} item{}", self.status, plural(done_items));
             }
         }
         #[cfg(target_arch = "wasm32")]
@@ -1616,6 +1891,13 @@ impl MapEditor {
                     Err(err) => errors.push(err),
                 }
             }
+            for id in &items {
+                let Some(e) = self.content.items.entry(id) else { continue };
+                match browser_save_record(e.space, &e.value, &format!("{id}.json")) {
+                    Ok(_) => done_items += 1,
+                    Err(err) => errors.push(err),
+                }
+            }
             let models = std::mem::take(&mut self.assets.new_models);
             for (path, bytes) in &models {
                 let name = path.rsplit('/').next().unwrap_or(path);
@@ -1628,16 +1910,23 @@ impl MapEditor {
                 if done_creatures > 0 {
                     self.status = format!("{}, and {done_creatures} creature record{}", self.status, plural(done_creatures));
                 }
+                if done_items > 0 {
+                    self.status = format!("{}, and {done_items} item record{}", self.status, plural(done_items));
+                }
             } else {
                 self.status = format!("Downloaded {done} prop record{} (into <space>/data/props/) and {} model{} (into <space>/assets/models/)", plural(done), models.len(), plural(models.len()));
                 if done_creatures > 0 {
                     self.status = format!("{}, {done_creatures} creature record{} (into <space>/data/creatures/)", self.status, plural(done_creatures));
+                }
+                if done_items > 0 {
+                    self.status = format!("{}, {done_items} item record{} (into <space>/data/items/)", self.status, plural(done_items));
                 }
             }
         }
         if errors.is_empty() {
             self.assets.dirty.clear();
             self.assets.creatures_dirty.clear();
+            self.assets.items_dirty.clear();
         } else {
             self.status = format!("{} · not saved: {}", self.status, errors.join("; "));
         }
@@ -1971,6 +2260,94 @@ mod tests {
         ed.note_saved(&["props"]);
         ed.refresh_edits(3000.0);
         assert!(ed.edits.is_none(), "saved: no marks");
+    }
+
+    /// Two droppable items, a gathered one and a creature dropping one of them.
+    fn drops_fixture() -> content::Content {
+        let mut c = content::Content::default();
+        let item = |id: &str, source: &str| content::Item { id: id.into(), name: title(id), pocket: "items".into(), source: source.into(), price: 5, ..Default::default() };
+        for i in [item("fur_tuft", "drop"), item("sprig", "drop"), item("potion", "gather")] {
+            c.items.put(i, Space::Content);
+        }
+        let drops = vec![content::ItemDrop { item: "fur_tuft".into(), rate: 40.0, ..Default::default() }];
+        c.creatures.put(Creature { id: "tumbelin".into(), name: "Tumbelin".into(), drops, ..Default::default() }, Space::Content);
+        c
+    }
+
+    /// An item and a creature's drops changed in the editor: waiting to be saved, marked as
+    /// the editor's own edits until noted saved, and written into their space on saving.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn items_and_drops_changed_in_the_editor_are_saved() {
+        let root = test_root();
+        let mut ed = MapEditor::new(Arc::new(drops_fixture()), None, crate::platform::Files::new("."));
+        ed.refresh_edits(1000.0);
+        ed.change_item("sprig", |i| i.price = 12);
+        ed.change_creature("tumbelin", |c| c.drops.push(content::ItemDrop { item: "sprig".into(), rate: 10.0, count: [1, 2], ..Default::default() }));
+        assert_eq!((ed.assets.items_dirty.len(), ed.assets.creatures_dirty.len(), ed.assets.changed()), (1, 1, 2));
+        ed.refresh_edits(2000.0);
+        assert_eq!(ed.review_kind("items", "sprig"), Some(content::diff::Kind::Modified));
+        assert!(ed.review_changes("creatures", "tumbelin", "drops").is_some(), "the drops marked changed");
+        ed.save_assets();
+        assert_eq!(ed.assets.changed(), 0, "{}", ed.status);
+        let item: content::Item = serde_json::from_str(&std::fs::read_to_string(root.join("content/data/items/sprig.json")).unwrap()).unwrap();
+        assert_eq!(item.price, 12);
+        let cr: Creature = serde_json::from_str(&std::fs::read_to_string(root.join("content/data/creatures/tumbelin.json")).unwrap()).unwrap();
+        assert_eq!(cr.drops.iter().map(|d| (d.item.as_str(), d.count)).collect::<Vec<_>>(), [("fur_tuft", [1, 1]), ("sprig", [1, 2])]);
+        ed.note_saved(&["props", "creatures", "items"]);
+        ed.refresh_edits(3000.0);
+        assert!(ed.edits.is_none(), "saved: no marks");
+    }
+
+    /// The editor shows the content check's own words on drops and items: a drop naming a
+    /// gathered item, a rate past 100, and an item set gathered while a creature drops it;
+    /// worked out again only when the content changes.
+    #[test]
+    fn the_content_checks_words_on_drops_show_in_the_editor() {
+        let mut ed = MapEditor::new(Arc::new(drops_fixture()), None, crate::platform::Files::new("."));
+        assert!(ed.drop_checked().is_empty(), "{:?}", ed.drop_checked());
+        let first = ed.drop_checked();
+        assert!(Arc::ptr_eq(&first, &ed.drop_checked()), "the same content: not checked again");
+        ed.change_creature("tumbelin", |c| c.drops.push(content::ItemDrop { item: "potion".into(), rate: 120.0, ..Default::default() }));
+        let lines = ed.drop_checked();
+        assert!(lines.iter().any(|p| p == "creatures/tumbelin: drops \"potion\", a gatherable item (source \"gather\"): an item is dropped or gathered, never both"), "{lines:?}");
+        assert!(lines.iter().any(|p| p == "creatures/tumbelin: drops \"potion\": rate 120 (a percent: more than 0, at most 100)"), "{lines:?}");
+        ed.change_creature("tumbelin", |c| c.drops.truncate(1));
+        ed.change_item("fur_tuft", |i| i.source = "gather".into());
+        let lines = ed.drop_checked();
+        assert!(lines.iter().any(|p| p.starts_with("creatures/tumbelin: drops \"fur_tuft\", a gatherable item")), "{lines:?}");
+        ed.change_item("fur_tuft", |i| i.source = "drop".into());
+        assert!(ed.drop_checked().is_empty());
+    }
+
+    /// The Items folder lists every item with its pickers, the creatures' Drops open their
+    /// window, whose item picker lists only the droppable items.
+    #[test]
+    fn items_and_drops_show_in_the_asset_browser() {
+        let mut ed = MapEditor::new(Arc::new(drops_fixture()), None, crate::platform::Files::new("."));
+        let ctx = egui::Context::default();
+        crate::title::install_fonts(&ctx);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0));
+        let frame = |ed: &mut MapEditor| {
+            crate::platform::clear_hooks();
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+                ed.assets_panel(ui);
+                ed.drops_window(ui);
+            });
+            out.textures_delta.clear();
+        };
+        ed.assets.folder = Some(ITEMS.into());
+        frame(&mut ed);
+        assert_eq!(crate::platform::hook("shown").as_deref(), Some("fur_tuft,sprig,potion"));
+        assert!(crate::platform::hook("uiCost_sprig").is_some() && crate::platform::hook("uiSource_potion_gathered").is_some() && crate::platform::hook("uiPocketPick_fur_tuft").is_some());
+        ed.assets.folder = Some(CREATURES.into());
+        frame(&mut ed);
+        assert!(crate::platform::hook("uiDrops_tumbelin").is_some());
+        ed.assets.drops_edit = Some("tumbelin".into());
+        frame(&mut ed);
+        assert_eq!(crate::platform::hook("droprows").as_deref(), Some("1"));
+        assert_eq!(crate::platform::hook("droppable").as_deref(), Some("fur_tuft,sprig"), "never the gathered potion");
+        assert!(crate::platform::hook("uiDropAdd").is_some() && crate::platform::hook("uiDropRate_0").is_some());
     }
 
     #[test]

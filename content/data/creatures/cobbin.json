@@ -28,6 +28,10 @@
   "egg_cycles": 20,
   "base_friendship": 70,
   "held_items": {},
+  "drops": [
+    { "item": "pebble_chip", "rate": 40.0 },
+    { "item": "stone_shard", "rate": 10.0 }
+  ],
   "body": {
     "height_m": 0.5,
     "weight_kg": 14.0,

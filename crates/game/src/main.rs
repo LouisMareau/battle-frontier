@@ -17,6 +17,7 @@ mod audio;
 mod bag;
 mod bag_ui;
 mod director;
+mod drops;
 mod editor;
 mod hud;
 mod input;

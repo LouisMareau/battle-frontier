@@ -1,0 +1,10 @@
+{
+  "id": "fur_tuft",
+  "name": "Fur tuft",
+  "number": 11,
+  "price": 40,
+  "pocket": "items",
+  "source": "drop",
+  "description": "A soft tuft of brown fur, shed in a scuffle",
+  "size": [1, 1]
+}

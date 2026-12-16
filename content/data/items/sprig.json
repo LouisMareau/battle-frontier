@@ -1,0 +1,10 @@
+{
+  "id": "sprig",
+  "name": "Sprig",
+  "number": 15,
+  "price": 40,
+  "pocket": "items",
+  "source": "drop",
+  "description": "A green sprig with a few fresh leaves",
+  "size": [1, 1]
+}

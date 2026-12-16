@@ -28,6 +28,10 @@
   "egg_cycles": 20,
   "base_friendship": 70,
   "held_items": {},
+  "drops": [
+    { "item": "moss_clump", "rate": 40.0 },
+    { "item": "sap_drop", "rate": 10.0 }
+  ],
   "body": {
     "height_m": 0.7,
     "weight_kg": 18.0,

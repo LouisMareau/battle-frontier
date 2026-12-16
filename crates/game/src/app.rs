@@ -258,6 +258,8 @@ struct Results {
     rounds: u32,
     level_ups: Vec<String>,
     caught: Vec<String>,
+    /// what the beaten creatures left (a battle won), and the prompts for those with no room
+    drops: crate::drops::Haul,
     since: f64,
 }
 
@@ -1727,12 +1729,22 @@ impl eframe::App for GameApp {
                         }
                     }
                     self.keep_xp(&director.battle);
+                    // what the beaten creatures left: into the story's Bag, or only shown
+                    let drops = match self.content.as_ref() {
+                        Some(c) => {
+                            let dropped = rules::drops::after_battle(&director.battle, crate::drops::team_prospecting(c));
+                            let bag = self.parked.as_mut().filter(|ed| ed.playing()).map(|ed| &mut ed.bag);
+                            crate::drops::Haul::take(c, &dropped, bag)
+                        }
+                        None => crate::drops::Haul::default(),
+                    };
                     let results = Results {
                         encounter,
                         outcome: director.outcome(),
                         rounds: director.battle.round,
                         level_ups: director.level_ups.clone(),
                         caught: director.battle.caught.iter().map(|m| m.name.clone()).collect(),
+                        drops,
                         since: now,
                     };
                     platform::set_hook("outcome", match results.outcome { Some(Outcome::Win) => "win", Some(Outcome::Lose) => "lose", Some(Outcome::Ran) => "ran", None => "" });
@@ -1746,6 +1758,16 @@ impl eframe::App for GameApp {
                 director.stage.update(now, dt);
                 Self::draw_scene(ui, director, now);
                 let mut choice = None;
+                let back_to = match &self.parked {
+                    Some(ed) if ed.playing() => "Back to the map",
+                    Some(_) => "Back to the editor",
+                    None if self.battles_back => "Back to the battles",
+                    None => "Back to the menu",
+                };
+                let answer = now - results.since > 500.0;
+                // a press that settles the last prompt doesn't also leave
+                let asked = results.drops.asking();
+                let mut bag = self.parked.as_mut().filter(|ed| ed.playing()).map(|ed| &mut ed.bag);
                 egui::Area::new(egui::Id::new("results")).anchor(Align2::CENTER_CENTER, [0.0, 0.0]).show(&ctx, |ui| {
                     egui::Frame::new().fill(Color32::from_rgb(20, 27, 41)).corner_radius(14.0).inner_margin(20.0).show(ui, |ui| {
                         ui.set_width(480.0);
@@ -1767,15 +1789,18 @@ impl eframe::App for GameApp {
                         if !results.caught.is_empty() {
                             ui.label(RichText::new(format!("Caught: {}", results.caught.join(", "))).color(TEXT));
                         }
+                        if let Some(c) = self.content.as_ref() {
+                            results.drops.ui(ui, c, bag.as_deref_mut(), &self.input, answer);
+                            platform::set_hook("drops", &results.drops.hook(c, bag.as_deref()));
+                        }
+                        // a drop still waiting for room: answered first
+                        if results.drops.asking() {
+                            platform::set_hook("results", "");
+                            return;
+                        }
                         ui.add_space(8.0);
                         // the buttons that answer, as the device in use has them
                         let again = format!("Fight again ({})", crate::title::button_label(Button::A));
-                        let back_to = match &self.parked {
-                            Some(ed) if ed.playing() => "Back to the map",
-                            Some(_) => "Back to the editor",
-                            None if self.battles_back => "Back to the battles",
-                            None => "Back to the menu",
-                        };
                         let back_to = format!("{back_to} ({})", crate::title::button_label(Button::B));
                         platform::set_hook("results", &format!("{again} · {back_to}"));
                         ui.horizontal(|ui| {
@@ -1788,7 +1813,7 @@ impl eframe::App for GameApp {
                         });
                     });
                 });
-                if now - results.since > 500.0 {
+                if answer && !results.drops.asking() && !asked {
                     if self.input.pressed(Button::A) {
                         choice = Some(true);
                     }

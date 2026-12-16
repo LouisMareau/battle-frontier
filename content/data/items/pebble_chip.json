@@ -1,0 +1,10 @@
+{
+  "id": "pebble_chip",
+  "name": "Pebble chip",
+  "number": 12,
+  "price": 40,
+  "pocket": "items",
+  "source": "drop",
+  "description": "A small chip of smooth stone, knocked loose in a scuffle",
+  "size": [1, 1]
+}

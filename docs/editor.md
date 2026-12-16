@@ -331,7 +331,7 @@ category's). **Creatures** lists the creature records (each with its model, when
 `creature` category stands for it on the map, else its pictures; whether it's drawn toon),
 its **Models** the creature props: drop a `.glb` on Creatures, or make a prop's category
 creature, and a creature record is made for it (named as the prop, its stats to fill in), to
-save with the rest. Drag a row onto a folder to put the prop there too (a chip's × takes it out);
+save with the rest. A creature's **Drops** open a window of what it leaves when it's beaten: each a droppable item (the picker lists only items whose source is drop), its chance in percent, how many come (the least and the most) and the prospecting it takes; Add a drop, × takes one out. **Items** (in the browser's top line, beside the spaces) lists every item with its category (the Bag's pocket), its cost, where it comes from (dropped, gathered or neither, never both) and the creatures that drop it. Under both, the content check's own words on drops and items show in red as you edit (a gathered item in a drop table, a rate past 100...), and the records changed save with the rest. Drag a row onto a folder to put the prop there too (a chip's × takes it out);
 click a row to use it (the Place tool, or a building's Inside or Outside list when it's in
 that folder); "light" on a row opens the prop's light (colour, intensity, range, cone, where
 it sits and points) or gives it one; drop `.glb` files on a folder and each becomes a prop there, its footprint and

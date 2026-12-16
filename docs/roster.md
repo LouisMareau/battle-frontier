@@ -104,6 +104,20 @@ Seventeen moves; their `effect` keys are the engine's own (`crates/core/src/move
 
 A move's MP cost comes from its PP (`crates/core/src/config.rs`): the fewer PP, the dearer.
 
+### Drops
+
+Each starter has a drop table of two materials (`drops` in its record; how the roll works and how to add an item is in [content.md](content.md)). The first is common, at 40% (Flintail's, 35%); the second is uncommon, at 10%. Every count is 1.
+
+| Creature | Common (40%) | Uncommon (10%) |
+|---|---|---|
+| Tumbelin | Fur tuft (`fur_tuft`) | Pebble chip (`pebble_chip`) |
+| Cobbin | Pebble chip | Stone shard (`stone_shard`) |
+| Flintail | Flint shard (`flint_shard`), 35% | Stone shard |
+| Sprigget | Sprig (`sprig`) | Sap drop (`sap_drop`) |
+| Mossle | Moss clump (`moss_clump`) | Sap drop |
+| Dribbet | Droplet bead (`droplet_bead`) | Sprig |
+| Wickmoth | Moth dust (`moth_dust`) | Droplet bead |
+
 ### The other records they use
 
 - **Growth rates** (`growth_rates/`, the total Exp for each level 0 to 100): `fast` (4n³/5, rounded down), `medium_fast` (n³), `slow` (5n³/4, rounded down), with n the level; levels 0 and 1 are 0.
@@ -142,7 +156,7 @@ A zone's spawner picks evenly from its pool, so a creature is made commoner by l
 
 1. **Pick its number** from a free block of ten (above) and its stats from the totals (300 for a new base form).
 2. **Check its name** is the game's own: `python tools/check-names.py content/data/creatures/<id>.json` must say "no forbidden names". Never take a name or a picture from `temporary/`.
-3. **Write the record** `content/data/creatures/<id>.json` (fields in `Creature`, `crates/content/src/model.rs`): its types (one or two), `base_stats`, `abilities`, `growth_rate`, `egg_groups` and `learnset.level` as `[level, move]`, each naming a record that exists; a new move or ability needs a record of its own, with an `effect` the engine knows (above). The editor's Content browser writes records too.
+3. **Write the record** `content/data/creatures/<id>.json` (fields in `Creature`, `crates/content/src/model.rs`): its types (one or two), `base_stats`, `abilities`, `growth_rate`, `egg_groups` and `learnset.level` as `[level, move]`, each naming a record that exists, and a `drops` table of items whose `source` is `drop`; a new move or ability needs a record of its own, with an `effect` the engine knows (above). The editor's Content browser writes records too.
 4. **Give it pictures**: `front.png`, `back.png` and `icon.png` under `content/assets/creatures/<id>/`, named in `sprites` with their `front_box` and `back_box` (never left at zeros with a picture).
 5. **Check it**: `cargo run -p engine-content --bin content -- check` (every reference), the layout the editor saves (`content format` rewrites every record of `content/`, so run it on a copy with `GAME_ROOT` set to the copy and take back only your record) and `cargo test -p engine-content -p engine-core`.
 6. **Make it findable**: add it to an encounter's pools to try it in Test battles, and to a map's spawns to have it roam (`docs/maps.md`).

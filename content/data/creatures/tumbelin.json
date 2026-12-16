@@ -28,6 +28,10 @@
   "egg_cycles": 20,
   "base_friendship": 70,
   "held_items": {},
+  "drops": [
+    { "item": "fur_tuft", "rate": 40.0 },
+    { "item": "pebble_chip", "rate": 10.0 }
+  ],
   "body": {
     "height_m": 0.4,
     "weight_kg": 4.2,

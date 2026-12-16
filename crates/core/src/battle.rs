@@ -408,6 +408,8 @@ pub struct Battle {
     pub dex: Arc<Dex>,
     pub config: Config,
     pub rng: Rng,
+    /// the seed it started from (the drops roll from it on their own, `crate::drops`)
+    pub seed: u32,
     pub kind: BattleKind,
     pub size: usize,
     pub period: Period,
@@ -428,6 +430,7 @@ impl Battle {
             dex,
             config: s.config,
             rng: Rng::new(s.seed),
+            seed: s.seed,
             kind: s.kind,
             size: s.size.max(1),
             period: s.period,

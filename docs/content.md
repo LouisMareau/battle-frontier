@@ -30,6 +30,33 @@ existing mechanic under its own name.
 
 The game's own creatures, their types and type chart, moves and abilities, the numbers and stat totals kept for their evolutions, and how to add a creature are in [roster.md](roster.md).
 
+## Items and drops
+
+An item is a record in `data/items/`. Besides its name, number and description it has a **Category**, a **Cost** and optional effects. The category is the field `pocket` (the Bag pocket the item goes in, one of the pockets in `settings/world.json`'s `bag`: `consumables`, `items` and `idps` in the game's own content) and the cost is the field `price`; both keep the names they had. The effects stay where they were: `battle_use` (what a battle does with it), `field_use` and `hold_effect`. `size` and `stack` say how many cells it takes in the Bag and how many fit in one.
+
+The field `source` says where an item comes from: `drop` (a creature leaves it after a won battle), `gather` (it is found in the world), or absent (neither: a bought, given or story item). It is one field, so an item is never both dropped and gathered. Gathering items in the world is not built: it is a separate, later card. For now the only `gather` item is Potion, which keeps it from being a drop.
+
+The game's own items are the three IDPs (`idp`, `idp_prime`, `idp_reinforced`, which catching, the default Bag and the dispenser need), Potion, and nine drop materials: `fur_tuft`, `pebble_chip`, `stone_shard`, `flint_shard`, `sprig`, `sap_drop`, `moss_clump`, `droplet_bead` and `moth_dust`. Super Potion, Hyper Potion, Ether, Full Heal, Revive and Scooter were removed from `content/`.
+
+A creature's `drops` is its drop table, a list of entries. Each entry has:
+
+- `item`: the id of an item whose `source` is `drop`.
+- `rate`: the chance in percent, decimals allowed (`12.5`), above 0 and at most 100.
+- `count`: `[min, max]`, how many come when it drops; it defaults to `[1, 1]`.
+- `min_prospecting`: optional; the entry only rolls when the team's prospecting is at least this.
+
+The roll is the Dofus way. Each entry is rolled on its own, so one creature can drop none, one or all of its items, and one entry never changes another's result. The chance of an entry is `rate × prospecting / 100`, capped at 100%. Prospecting is the team's value: today it is `base_prospecting` in `settings/world.json`, which is 100 unless it says otherwise, so the chance is the plain `rate`. Equipment and creature passives will raise it later; neither exists yet. The same item dropped by several creatures is one line with the counts added.
+
+The content check (`cargo run -p engine-content --bin content -- check`) rejects a drop that names a missing item, a gathered item or one whose `source` is not `drop`, a placeholder item named by one of the game's own creatures, a rate that is not above 0 and at most 100, a bad `count` (a min under 1, or above the max), and the same item twice in one table. It also rejects a `source` that is not `drop` or `gather`, a droppable item in a pocket the Bag does not have, and a `base_prospecting` of 0.
+
+To add a droppable item:
+
+1. Write `content/data/items/<id>.json` with its name, number, description, `pocket`, `price`, `size`, `stack` and `"source": "drop"`.
+2. Add `{ "item": "<id>", "rate": 20 }` to the `drops` of each creature that leaves it (the editor's asset browser edits both: [editor.md](editor.md)).
+3. Run the content check and `cargo test -p engine-content -p engine-core`.
+
+The seven starters have tables: [roster.md](roster.md). What the player sees after a win is in [game.md](game.md).
+
 The browser loads each space as one `bundle.json` (`content bundle content`, which Trunk
 runs before every web build; the import writes temporary/'s). A deployed site only has
 `content/`; locally, `tools/serve.mjs` adds `temporary/` next to it.

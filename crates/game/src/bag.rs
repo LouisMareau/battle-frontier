@@ -248,6 +248,12 @@ impl Bag {
         n - left
     }
 
+    /// A pocket's slot thrown away, all it holds: what it was (none when there's no such slot).
+    pub fn remove_slot(&mut self, pocket: &str, i: usize) -> Option<Slot> {
+        let p = self.pockets.iter_mut().find(|p| p.id == pocket)?;
+        (i < p.slots.len()).then(|| p.slots.remove(i))
+    }
+
     /// A slot moved to `at`, turned a quarter or not: whether it could go there (over no
     /// other, within the pocket); it stays where it was if not.
     pub fn move_slot(&mut self, cat: &Catalogue, pocket: &str, i: usize, at: [u8; 2], turned: bool) -> bool {

@@ -468,7 +468,7 @@ impl Content {
     }
 
     /// The collections the editor edits (the rest never change in it).
-    pub const EDITED: [&'static str; 10] = ["props", "creatures", "terrains", "templates", "maps", "settings", "moves", "fx", "worlds", "spawns"];
+    pub const EDITED: [&'static str; 11] = ["props", "creatures", "items", "terrains", "templates", "maps", "settings", "moves", "fx", "worlds", "spawns"];
 
     /// Every record of a collection as JSON, by id, with its space (`EDITED` ones, else none).
     pub fn records_json(&self, collection: &str) -> Vec<(String, Space, serde_json::Value)> {
@@ -480,6 +480,7 @@ impl Content {
         match collection {
             "props" => go!(props),
             "creatures" => go!(creatures),
+            "items" => go!(items),
             "terrains" => go!(terrains),
             "templates" => go!(templates),
             "maps" => go!(maps),
@@ -502,6 +503,7 @@ impl Content {
         match collection {
             "props" => go!(props),
             "creatures" => go!(creatures),
+            "items" => go!(items),
             "terrains" => go!(terrains),
             "templates" => go!(templates),
             "maps" => go!(maps),
@@ -714,6 +716,22 @@ impl Content {
             for i in c.held_items.common.iter().chain(c.held_items.rare.iter()) {
                 need(self.items.contains(i), format!("{at}: held item \"{i}\", no such item"));
             }
+            // its drops: droppable items (never gatherable ones), each once, a chance and a count;
+            // the game's own creatures drop the game's own items
+            let own = self.creatures.entry(&c.id).is_some_and(|e| e.space == Space::Content);
+            for (k, d) in c.drops.iter().enumerate() {
+                let what = format!("{at}: drops \"{}\"", d.item);
+                match self.items.entry(&d.item) {
+                    None => need(false, format!("{what}, no such item")),
+                    Some(i) if i.value.gatherable() => need(false, format!("{what}, a gatherable item (source \"gather\"): an item is dropped or gathered, never both")),
+                    Some(i) if !i.value.droppable() => need(false, format!("{what}, which isn't droppable (its source isn't \"drop\")")),
+                    Some(i) if own && i.space == Space::Temporary => need(false, format!("{what}: in content/ but names a placeholder item: save the item in content/ too")),
+                    Some(_) => {}
+                }
+                need(d.rate > 0.0 && d.rate <= 100.0, format!("{what}: rate {} (a percent: more than 0, at most 100)", d.rate));
+                need(d.count[0] >= 1 && d.count[0] <= d.count[1], format!("{what}: count {} to {} (at least 1, the least first)", d.count[0], d.count[1]));
+                need(!c.drops[..k].iter().any(|e| e.item == d.item), format!("{what} twice"));
+            }
             let moves = c.learnset.level.iter().map(|(_, m)| m).chain(&c.learnset.machine).chain(&c.learnset.tutor).chain(&c.learnset.egg);
             for m in moves {
                 need(self.moves.contains(m), format!("{at}: learns \"{m}\", no such move"));
@@ -724,6 +742,13 @@ impl Content {
                     need(self.items.contains(i), format!("{at}: evolution item \"{i}\", no such item"));
                 }
             }
+        }
+        // where an item comes from: dropped, gathered or neither, never both; a drop goes in a
+        // pocket the Bag has, or it could never be kept
+        let bag = self.world().bag;
+        for i in self.items.iter() {
+            need(i.source.is_empty() || model::ITEM_SOURCES.contains(&i.source.as_str()), format!("items/{}: source \"{}\" (drop, gather or none: an item is one or the other, never both)", i.id, i.source));
+            need(!i.droppable() || bag.pocket(&i.pocket).is_some(), format!("items/{}: a drop in pocket \"{}\", which the Bag hasn't (settings: bag)", i.id, i.pocket));
         }
         // the game's own abilities name a mechanic the engine knows (or none yet); local
         // placeholders may name one that isn't built
@@ -934,6 +959,9 @@ impl Content {
             }
             if s.lifeforce_ko_cap == 0 || s.lifeforce_ko_cap > s.lifeforce {
                 out.push(format!("settings/{}: lifeforce_ko_cap {}: 1 to the lifeforce ({})", s.id, s.lifeforce_ko_cap, s.lifeforce));
+            }
+            if s.base_prospecting == 0 {
+                out.push(format!("settings/{}: base_prospecting 0: at least 1 (100: every drop's rate as written)", s.id));
             }
             out.extend(s.wind.problems().into_iter().map(|e| format!("settings/{}: wind: {e}", s.id)));
             out.extend(s.light.problems().into_iter().map(|e| format!("settings/{}: light: {e}", s.id)));
@@ -2526,5 +2554,112 @@ mod tests {
         assert!(said(&c, "encounters/").is_empty(), "{:?}", said(&c, "encounters/"));
         c.encounters.put(Encounter { condition: Condition { underwater: Some(true), elevation: Some([1, 3]) }, ..shore }, Space::Content);
         assert_eq!(said(&c, "encounters/"), ["encounters/shore: condition: elevation 1 to 3: underwater is below level 0, never reached"]);
+    }
+
+    /// A creature's drops: nothing said of a good table; an item that isn't there, a gatherable
+    /// one, one that's neither, a rate of 0 or past 100, a count from 0 or the wrong way round,
+    /// the same item twice, a game creature dropping a placeholder, each said. An item comes
+    /// from one place at most: a source that isn't "drop", "gather" or none is said (both, however
+    /// it's written), a drop in a pocket the Bag hasn't too, and a world with no prospecting.
+    #[test]
+    fn drops_and_where_items_come_from_are_checked() {
+        let mut c = Content::default();
+        let item = |id: &str, source: &str| Item { id: id.into(), name: id.into(), pocket: "items".into(), source: source.into(), ..Default::default() };
+        for (id, source) in [("fur_tuft", "drop"), ("sap_drop", "drop"), ("potion", "gather"), ("map", "")] {
+            c.items.put(item(id, source), Space::Content);
+        }
+        c.items.put(item("relic", "drop"), Space::Temporary);
+        let drop = |item: &str, rate: f64| ItemDrop { item: item.into(), rate, ..Default::default() };
+        let said = |c: &Content, what: &str| c.validate().into_iter().filter(|p| p.starts_with(what)).collect::<Vec<_>>();
+        // a common drop, and a rare one of 1 to 3 that only a team prospecting 150 finds
+        let good = Creature { id: "tumbelin".into(), name: "Tumbelin".into(), drops: vec![drop("fur_tuft", 40.0), ItemDrop { count: [1, 3], min_prospecting: 150, ..drop("sap_drop", 12.5) }], ..Default::default() };
+        c.creatures.put(good.clone(), Space::Content);
+        assert!(said(&c, "creatures/tumbelin: drops").is_empty() && said(&c, "items/").is_empty(), "{:?}", c.validate());
+        let bad = vec![drop("pebble", 10.0), drop("potion", 5.0), drop("map", 5.0), drop("fur_tuft", 0.0), drop("sap_drop", 120.0), ItemDrop { count: [0, 2], ..drop("relic", 5.0) }, ItemDrop { count: [3, 1], ..drop("fur_tuft", 5.0) }];
+        c.creatures.put(Creature { drops: bad, ..good }, Space::Content);
+        assert_eq!(
+            said(&c, "creatures/tumbelin: drops"),
+            [
+                "creatures/tumbelin: drops \"pebble\", no such item",
+                "creatures/tumbelin: drops \"potion\", a gatherable item (source \"gather\"): an item is dropped or gathered, never both",
+                "creatures/tumbelin: drops \"map\", which isn't droppable (its source isn't \"drop\")",
+                "creatures/tumbelin: drops \"fur_tuft\": rate 0 (a percent: more than 0, at most 100)",
+                "creatures/tumbelin: drops \"sap_drop\": rate 120 (a percent: more than 0, at most 100)",
+                "creatures/tumbelin: drops \"relic\": in content/ but names a placeholder item: save the item in content/ too",
+                "creatures/tumbelin: drops \"relic\": count 0 to 2 (at least 1, the least first)",
+                "creatures/tumbelin: drops \"fur_tuft\": count 3 to 1 (at least 1, the least first)",
+                "creatures/tumbelin: drops \"fur_tuft\" twice",
+            ]
+        );
+        // a placeholder creature may drop a placeholder item
+        c.creatures.put(Creature { id: "wisp".into(), name: "Wisp".into(), drops: vec![drop("relic", 5.0)], ..Default::default() }, Space::Temporary);
+        assert!(said(&c, "creatures/wisp: drops").is_empty(), "{:?}", said(&c, "creatures/wisp: drops"));
+        // an item is dropped, gathered or neither: never both, however it's written
+        for both in ["both", "drop,gather", "drop gather", "Drop"] {
+            let mut c = c.clone();
+            c.items.put(item("odd", both), Space::Content);
+            assert_eq!(said(&c, "items/"), [format!("items/odd: source \"{both}\" (drop, gather or none: an item is one or the other, never both)")]);
+        }
+        let listed = Content::default().add(Space::Content, "items/odd.json", serde_json::json!({ "id": "odd", "name": "Odd", "source": ["drop", "gather"] }));
+        assert!(listed.as_ref().is_err_and(|e| e.starts_with("items/odd.json: invalid type")), "{listed:?}");
+        // a drop goes in a pocket the Bag has; a gathered item or one from neither isn't asked
+        let mut pocketless = c.clone();
+        pocketless.items.put(Item { pocket: "materials".into(), ..item("fur_tuft", "drop") }, Space::Content);
+        pocketless.items.put(Item { pocket: "berries".into(), ..item("potion", "gather") }, Space::Content);
+        assert_eq!(said(&pocketless, "items/"), ["items/fur_tuft: a drop in pocket \"materials\", which the Bag hasn't (settings: bag)"]);
+        // the world's prospecting: 0 said
+        c.settings.put(Settings { base_prospecting: 0, ..Default::default() }, Space::Content);
+        assert_eq!(said(&c, "settings/"), ["settings/world: base_prospecting 0: at least 1 (100: every drop's rate as written)"]);
+    }
+
+    /// In the files: a creature with no drops, an item from neither place and the world's own
+    /// prospecting of 100 add no word; a drop's count and its prospecting lock only when they're
+    /// set; written by hand, a whole rate and no count read as that rate and one; all read back
+    /// as they were written.
+    #[test]
+    fn drops_and_sources_are_written_only_when_there() {
+        let plain = Creature { id: "cobbin".into(), name: "Cobbin".into(), ..Default::default() };
+        assert!(!to_text(&plain).contains("drops"));
+        let rare = ItemDrop { item: "stone_shard".into(), rate: 12.5, count: [1, 3], min_prospecting: 150 };
+        let dropping = Creature { drops: vec![ItemDrop { item: "pebble_chip".into(), rate: 40.0, ..Default::default() }, rare], ..plain };
+        let text = to_text(&dropping);
+        let table = "  \"drops\": [\n    { \"item\": \"pebble_chip\", \"rate\": 40.0 },\n    { \"item\": \"stone_shard\", \"rate\": 12.5, \"count\": [1, 3], \"min_prospecting\": 150 }\n  ],\n  \"body\"";
+        assert!(text.contains(table), "{text}");
+        assert_eq!(serde_json::from_str::<Creature>(&text).unwrap(), dropping);
+        let by_hand: ItemDrop = serde_json::from_str(r#"{ "item": "pebble_chip", "rate": 40 }"#).unwrap();
+        assert_eq!((by_hand.rate, by_hand.count, by_hand.min_prospecting), (40.0, [1, 1], 0));
+        let potion = Item { id: "potion".into(), name: "Potion".into(), pocket: "consumables".into(), ..Default::default() };
+        assert!(!to_text(&potion).contains("source"));
+        let gathered = Item { source: "gather".into(), ..potion };
+        assert!(to_text(&gathered).contains("  \"pocket\": \"consumables\",\n  \"source\": \"gather\",\n"), "{}", to_text(&gathered));
+        assert_eq!(serde_json::from_str::<Item>(&to_text(&gathered)).unwrap(), gathered);
+        assert!(!to_text(&Settings::default()).contains("prospecting"));
+        assert_eq!(serde_json::from_str::<Settings>(r#"{ "id": "world" }"#).unwrap().base_prospecting, 100, "a world from before");
+        let keen = Settings { base_prospecting: 200, ..Default::default() };
+        assert!(to_text(&keen).contains("\"base_prospecting\": 200"));
+        assert_eq!(serde_json::from_str::<Settings>(&to_text(&keen)).unwrap(), keen);
+    }
+
+    /// The game's own items and drops: nothing said of them; Potion is found in the world (so
+    /// it never drops), and each droppable item has a name, a description and a cost.
+    #[test]
+    fn the_games_items_and_drops_hold() {
+        let c = disk::load(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."));
+        let problems: Vec<String> = c.validate().into_iter().filter(|p| p.starts_with("items/") || p.contains(": drops \"") || p.contains("prospecting")).collect();
+        assert!(problems.is_empty(), "{problems:?}");
+        let own: Vec<&Item> = c.items.entries().iter().filter(|e| e.space == Space::Content).map(|e| &e.value).collect();
+        assert!(own.iter().any(|i| i.id == "potion" && i.gatherable()), "Potion is gathered");
+        let drops: Vec<&&Item> = own.iter().filter(|i| i.droppable()).collect();
+        assert!(!drops.is_empty(), "the game has droppable items");
+        for i in drops {
+            assert!(!i.name.is_empty() && !i.description.is_empty() && i.price > 0, "{}: a name, a description and a cost", i.id);
+        }
+        // every creature of the game drops something, its file as the editor would write it
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../content/data/creatures");
+        for e in c.creatures.entries().iter().filter(|e| e.space == Space::Content) {
+            assert!(!e.value.drops.is_empty(), "{}: a drop table", e.value.id);
+            let was = std::fs::read_to_string(root.join(format!("{}.json", e.value.id))).unwrap().replace("\r\n", "\n");
+            assert_eq!(to_text(&e.value), was, "{}: read and written as it is", e.value.id);
+        }
     }
 }

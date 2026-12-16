@@ -9,5 +9,6 @@ pub mod ai;
 pub mod battle;
 pub mod config;
 pub mod dex;
+pub mod drops;
 pub mod mon;
 pub mod moves;

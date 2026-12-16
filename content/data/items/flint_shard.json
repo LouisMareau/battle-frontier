@@ -1,0 +1,10 @@
+{
+  "id": "flint_shard",
+  "name": "Flint shard",
+  "number": 14,
+  "price": 60,
+  "pocket": "items",
+  "source": "drop",
+  "description": "A shard of flint that sparks when it's struck",
+  "size": [1, 1]
+}
