@@ -1,0 +1,16 @@
+{
+  "id": "item_ball",
+  "name": "Item ball",
+  "category": "container",
+  "footprint": [1, 1],
+  "height": 0.44,
+  "blocks": true,
+  "unstackable": true,
+  "parts": [
+    { "shape": "sphere", "size": [0.4, 0.4, 0.4], "at": [0.0, 0.0, 0.0], "color": "#f2efe6" },
+    { "shape": "sphere", "size": [0.4, 0.4, 0.4], "at": [0.0, 0.04, 0.0], "color": "#d8402f" },
+    { "shape": "cylinder", "size": [0.42, 0.04, 0.42], "at": [0.0, 0.2, 0.0], "color": "#26262b" },
+    { "shape": "cylinder", "size": [0.12, 0.12, 0.06], "at": [0.0, 0.16, 0.19], "color": "#f2efe6" }
+  ],
+  "emptied": "item_ball_taken"
+}

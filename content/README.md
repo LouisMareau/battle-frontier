@@ -30,6 +30,8 @@ An ability's `effect` must be a key the engine knows (`ABILITY_EFFECTS` in
 (`abilities/<id>: effect "<x>", the engine knows no such mechanic`). An empty effect is fine,
 and the placeholders in `temporary/` aren't checked.
 
+**Items.** An item's `source` says where it comes from: `drop` (creatures leave it when they're beaten: their `drops` name it), `gather` (found in the world, in a container on a map) or left out (neither: bought, given or a story item). One field, so an item is never both; the check refuses any other word (`items/<id>: source "x" (drop, gather or none: an item is one or the other, never both)`). A container (a prop of category `container`, such as `item_ball`, placed with its `item`) may hold a gathered item or one with no source, never a droppable one, and the check says so (`maps/<id>: "item_ball" at [x, z] holds "fur_tuft", which is droppable: containers hold gatherable items`). The rules are in `docs/content.md` and `docs/maps.md`.
+
 **Diving.** The effect `dive` (`content::DIVE` in code) lets the player take the party
 underwater. One ally with it is enough: the party can dive when any member still with the
 team has an ability with that effect. A creature with no ability set counts if any ability
@@ -185,9 +187,7 @@ a map or an encounter that doesn't exist. A map's `ambience` lists the sounds of
 place: `file` under `assets/`, `volume`, `when` (`always`, `day`, `night`, `morning`), and
 for a sound of one spot its `area` and a `fade` in cells past its edge.
 
-A placed prop (`props` on a map, on a building's floors and outside it) stays on its cells:
-`at` is their centre, and `offset` (x, z from it, within its cells) is where it stands
-within them.
+A placed prop (`props` on a map, on a building's floors and outside it) stays on its cells: `at` is their centre, and `offset` (x, z from it, within its cells) is where it stands within them. A placed container has `item`, the one item in it, picked up on foot once (the save's flag `took:MAP:X:Z`, X and Z the cell its centre is in); the prop's record may name an `emptied` look, another prop drawn in its place once the item was taken (`item_ball` becomes `item_ball_taken`, which has no parts and doesn't block, so the ball is gone and walked through).
 
 `templates/<id>.json` keeps things to put down again anywhere: `name`, `size` (cells along
 x and z), and `props`, `buildings`, `actors` and `events` as a map has them, placed from the

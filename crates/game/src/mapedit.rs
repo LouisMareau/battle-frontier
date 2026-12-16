@@ -2903,12 +2903,19 @@ impl MapEditor {
                 let scalable = prop.as_ref().map(|q| q.scalable()).unwrap_or(false);
                 ui.add_enabled(scalable, egui::Slider::new(&mut p.scale, 0.25..=1.0).text("scale")).on_disabled_hover_text("Trees and flora keep their size, and what lies along ramps fits them");
             }
-            // a container: the one item in it (picked up on foot)
+            // a container: the one item in it (picked up on foot), never a droppable one (one
+            // held stays shown as it is, a word saying what's wrong)
             if prop.as_ref().is_some_and(|q| q.category == "container") {
+                let items: Vec<(String, String)> = self.content.items.iter().filter(|it| !it.droppable()).map(|it| (it.id.clone(), it.name.clone())).collect();
+                crate::platform::set_hook("holdable", &items.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>().join(","));
+                let dropped = p.item.as_ref().and_then(|id| self.content.items.get(id)).filter(|it| it.droppable()).map(|it| it.name.clone());
                 ui.horizontal(|ui| {
                     ui.label("Holds");
-                    let items: Vec<(String, String)> = self.content.items.iter().map(|it| (it.id.clone(), it.name.clone())).collect();
-                    let shown = p.item.as_ref().and_then(|id| items.iter().find(|(i, _)| i == id)).map(|(_, n)| n.clone()).unwrap_or_else(|| "(nothing yet)".into());
+                    let shown = match (&p.item, &dropped) {
+                        (_, Some(name)) => name.clone(),
+                        (Some(id), None) => items.iter().find(|(i, _)| i == id).map_or(id.clone(), |(_, n)| n.clone()),
+                        (None, None) => "(nothing yet)".into(),
+                    };
                     let r = egui::ComboBox::from_id_salt(("placed-item", i)).selected_text(shown).width(160.0).show_ui(ui, |ui| {
                         for (id, name) in &items {
                             if ui.selectable_label(p.item.as_deref() == Some(id.as_str()), name).on_hover_text(id).clicked() {
@@ -2920,6 +2927,9 @@ impl MapEditor {
                 });
                 if p.item.is_none() {
                     warn(ui, "A container holds one item, always: pick it");
+                } else if let Some(name) = &dropped {
+                    crate::platform::set_hook("holdsdropped", p.item.as_deref().unwrap_or_default());
+                    warn(ui, &format!("{name} is droppable: creatures drop it, containers hold gatherable items. Pick another"));
                 } else {
                     hint(ui, "Picked up on foot (A in front of it), once: the save remembers it emptied.");
                 }
@@ -3688,6 +3698,38 @@ impl MapEditor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A container selected: its Holds picker lists the items that aren't droppable (a
+    /// gathered one and one from neither), never a droppable one; a droppable one it holds
+    /// stays shown, with a word.
+    #[test]
+    fn the_holds_picker_lists_no_droppable_item() {
+        let mut ed = jumps::tests::editor();
+        let mut c = (*ed.content).clone();
+        let item = |id: &str, source: &str| content::Item { id: id.into(), name: id.into(), pocket: "items".into(), source: source.into(), ..Default::default() };
+        for i in [item("fur_tuft", "drop"), item("potion", "gather"), item("map", "")] {
+            c.items.put(i, Space::Content);
+        }
+        c.props.put(content::Prop { id: "chest".into(), name: "Chest".into(), category: "container".into(), footprint: [1, 1], ..Default::default() }, Space::Content);
+        ed.content = Arc::new(c);
+        ed.map.props.push(Placed { prop: "chest".into(), at: [4.5, 4.5], level: 1, item: Some("potion".into()), ..Default::default() });
+        ed.selected = Some(ed.map.props.len() - 1);
+        let ctx = egui::Context::default();
+        crate::title::install_fonts(&ctx);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0));
+        let frame = |ed: &mut MapEditor| {
+            crate::platform::clear_hooks();
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| ed.inspector(ui));
+            out.textures_delta.clear();
+        };
+        frame(&mut ed);
+        assert_eq!(crate::platform::hook("holdable").as_deref(), Some("potion,map"), "never the droppable fur tuft");
+        assert!(crate::platform::hook("uiPlacedItem").is_some() && crate::platform::hook("holdsdropped").is_none());
+        ed.map.props.last_mut().unwrap().item = Some("fur_tuft".into());
+        frame(&mut ed);
+        assert_eq!(crate::platform::hook("holdsdropped").as_deref(), Some("fur_tuft"), "a droppable one held: a word");
+        assert_eq!(ed.map.props.last().unwrap().item.as_deref(), Some("fur_tuft"), "kept as it is, for the check to say");
+    }
 
     /// The elevation field's sliders: the one on the level's side shows it, the other rests at
     /// its inner end; the arrows stop at the world's ends.

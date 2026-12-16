@@ -1496,10 +1496,14 @@ impl Content {
             if !self.props.contains(&p.prop) {
                 out.push(format!("{at}: \"{}\" at {:?}, no such prop", p.prop, p.at));
             }
-            // a container holds one item, always; only a container holds one
+            // a container holds one item, always, a gathered one or one from neither (never a
+            // droppable one); only a container holds one
             let container = self.props.get(&p.prop).is_some_and(|q| q.category == "container");
             match (&p.item, container) {
                 (Some(item), _) if !self.items.contains(item) => out.push(format!("{at}: \"{}\" at {:?} holds \"{item}\", no such item", p.prop, p.at)),
+                (Some(item), _) if self.items.get(item).is_some_and(|i| i.droppable()) => {
+                    out.push(format!("{at}: \"{}\" at {:?} holds \"{item}\", which is droppable: containers hold gatherable items", p.prop, p.at))
+                }
                 (Some(_), false) => out.push(format!("{at}: \"{}\" at {:?} holds an item but isn't a container", p.prop, p.at)),
                 (None, true) => out.push(format!("{at}: the container \"{}\" at {:?} holds nothing: pick its item (Select it: Holds)", p.prop, p.at)),
                 _ => {}
@@ -2612,6 +2616,35 @@ mod tests {
         assert_eq!(said(&c, "settings/"), ["settings/world: base_prospecting 0: at least 1 (100: every drop's rate as written)"]);
     }
 
+    /// A container on a map holds a gathered item or one from neither, the same one in many
+    /// containers too; a droppable one is said, as are an item that isn't there, a container
+    /// holding nothing and a prop holding an item that isn't a container.
+    #[test]
+    fn containers_hold_gatherable_items_never_droppable_ones() {
+        let mut c = Content::default();
+        let item = |id: &str, source: &str| Item { id: id.into(), name: id.into(), pocket: "items".into(), source: source.into(), ..Default::default() };
+        for (id, source) in [("fur_tuft", "drop"), ("potion", "gather"), ("map", "")] {
+            c.items.put(item(id, source), Space::Content);
+        }
+        c.props.put(Prop { id: "chest".into(), name: "Chest".into(), category: "container".into(), footprint: [1, 1], ..Default::default() }, Space::Content);
+        c.props.put(Prop { id: "rock".into(), name: "Rock".into(), category: "decoration".into(), footprint: [1, 1], ..Default::default() }, Space::Content);
+        let placed = |prop: &str, x: f64, item: Option<&str>| Placed { prop: prop.into(), at: [x, 0.5], item: item.map(String::from), ..Default::default() };
+        let said = |c: &Content| c.validate().into_iter().filter(|p| p.starts_with("maps/meadow") && p.contains("hold")).collect::<Vec<_>>();
+        let map = |props: Vec<Placed>| Map { id: "meadow".into(), name: "Meadow".into(), width: 8, height: 1, props, ..Default::default() };
+        c.maps.put(map(vec![placed("chest", 0.5, Some("potion")), placed("chest", 1.5, Some("potion")), placed("chest", 2.5, Some("map"))]), Space::Content);
+        assert!(said(&c).is_empty(), "{:?}", said(&c));
+        c.maps.put(map(vec![placed("chest", 0.5, Some("fur_tuft")), placed("chest", 1.5, Some("pebble")), placed("chest", 2.5, None), placed("rock", 3.5, Some("potion"))]), Space::Content);
+        assert_eq!(
+            said(&c),
+            [
+                "maps/meadow: \"chest\" at [0.5, 0.5] holds \"fur_tuft\", which is droppable: containers hold gatherable items",
+                "maps/meadow: \"chest\" at [1.5, 0.5] holds \"pebble\", no such item",
+                "maps/meadow: the container \"chest\" at [2.5, 0.5] holds nothing: pick its item (Select it: Holds)",
+                "maps/meadow: \"rock\" at [3.5, 0.5] holds an item but isn't a container",
+            ]
+        );
+    }
+
     /// In the files: a creature with no drops, an item from neither place and the world's own
     /// prospecting of 100 add no word; a drop's count and its prospecting lock only when they're
     /// set; written by hand, a whole rate and no count read as that rate and one; all read back
@@ -2661,5 +2694,20 @@ mod tests {
             let was = std::fs::read_to_string(root.join(format!("{}.json", e.value.id))).unwrap().replace("\r\n", "\n");
             assert_eq!(to_text(&e.value), was, "{}: read and written as it is", e.value.id);
         }
+    }
+
+    /// The game's items found in the world: the two IDPs are gathered, the Prime IDP from
+    /// neither place; Route 1 has item balls holding gathered items, nothing said of them.
+    #[test]
+    fn the_games_gathered_items_lie_on_route_1() {
+        let c = disk::load(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."));
+        let source = |id: &str| c.items.get(id).map(|i| i.source.clone());
+        assert_eq!((source("idp"), source("idp_reinforced"), source("idp_prime")), (Some("gather".into()), Some("gather".into()), Some(String::new())));
+        let route = c.maps.get("route_1").expect("Route 1");
+        let held: Vec<&str> = route.props.iter().filter(|p| p.prop == "item_ball").filter_map(|p| p.item.as_deref()).collect();
+        assert!(held.len() >= 2, "{held:?}");
+        assert!(held.iter().all(|i| c.items.get(i).is_some_and(|i| i.gatherable())), "{held:?}");
+        let said: Vec<String> = c.validate().into_iter().filter(|p| p.starts_with("maps/route_1") && (p.contains("item_ball") || p.contains("hold"))).collect();
+        assert!(said.is_empty(), "{said:?}");
     }
 }

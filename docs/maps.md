@@ -1,6 +1,6 @@
 # Maps
 
-What a map is made of and the rules of its world: cells, levels, ramps, jumps, diving, dug ground, terrains, water, wind, props, buildings, zones, actors and sound. Moved from the README, text unchanged. The editor that makes maps is in [editor.md](editor.md).
+What a map is made of and the rules of its world: cells, levels, ramps, jumps, diving, dug ground, terrains, water, wind, props, containers and the items in them, buildings, zones, actors and sound. Moved from the README, text unchanged. The editor that makes maps is in [editor.md](editor.md).
 
 ## Cells, ramps and jumps
 
@@ -9,7 +9,7 @@ cell high: half a building's floor, which is the main character's height plus so
 (`settings/world.json`: 1.5 + 0.5 cells), so floors of buildings stack on every other step. Cells are stored as rows of characters
 (`terrain` with a `legend`, `levels` as 0-9 then a-z, below 0 and the Abyss as symbols: see
 **Levels below 0 and the Abyss** below, `areas` for tree areas), props as a
-list (`prop`, `at` in cells, `level`, `turn`, `scale`, `offset`), the flooring out of doors as
+list (`prop`, `at` in cells, `level`, `turn`, `scale`, `offset`, and a container's `item`: **Containers and gatherable items** below), the flooring out of doors as
 `floors` (each cell's `tile` and `turn`, `flip` for one mirrored, `by_hand` for one put by
 hand). A placed prop stays on
 its cells once it's put down (`at` is their centre): it can stand anywhere within them
@@ -405,6 +405,16 @@ It takes about 26 seconds with the site built, 9 of them the harness. Each part 
 
 **The Ground tool and the water.** The water is never in the way of the editor's pointer. Painting a terrain, setting the level (PageUp and PageDown) and the right-click eyedropper all go by the floor under the water, as if the surface weren't there: the cell they pick is the cell whose floor the pointer is over, at that floor's own level (a sea cell at -4 gives level -4, a sunken lake's cell gives its own level). Aiming at the water's surface itself lands a few cells farther on than it looks, because the pointer ray goes through the surface to the floor behind it, the same way you see the floor through it. The Ground tool's hover and brush square, and the editor's other floor, ramp, start and jump-end marks, show through the water onto the floor they mark, on sea, deep sea and sunken lakes. Hills, props, roofs and underwater cliffs in front of a mark still hide it, and the water tints a mark with depth as it does the floor. The water's own look is the same with or without the marks, and the game (not the editor) draws no marks through water.
 
+## Containers and gatherable items
+
+**What a container is.** A container is a prop of the `container` category placed with one item in it, the placed prop's `item` (`{ "prop": "item_ball", "at": [47.5, 249.5], "level": 0, "item": "potion" }`). A container always holds one item, and only a container holds one. The item is a **gatherable** item (its record's `source` is `gather`: Potion, IDP and Reinforced IDP today) or one with no source (a story item, a bigger bag), never a droppable one (`source` `drop`, the creatures' materials): an item is dropped or gathered, never both ([content.md](content.md)). The same item may sit in as many containers as you like, each taken on its own. The prop's record may name an `emptied` look, the prop drawn in its place once its item was taken (an open chest, the rubble scattered; without one it stays as it is). The container that comes with the game is the **item ball** (`item_ball`): a red and white ball on one cell, which blocks the way while it holds its item, and whose emptied look, `item_ball_taken`, has no parts and doesn't block, so a ball taken is gone and walked through. Route 1 has three, holding a Potion, an IDP and a Reinforced IDP.
+
+**Picking it up.** On foot, A in front of a container takes its item: it goes in the Bag, the line says what was found ("Found Potion!"; a bigger bag says what grew), a short pickup sound plays (two bright notes: `sounds/pickup.wav` under the map's space's `assets/`, `content/assets/sounds/` for the game's maps), and the save remembers the container emptied with the flag `took:MAP:X:Z` (the map's id, then the cell the container's centre is in). From then on it is drawn as its emptied look when it has one, and walked through when that look doesn't block; A on it again says "Nothing more in it.". With no room left in the pocket the line says so instead ("Found Potion, but there's no room left in Consumables."), nothing plays, the flag stays unset and the item waits in the container for another visit. The flags are saved with the story, so a taken container stays taken after a save and a load. What the Bag does with the item is in [game.md](game.md).
+
+**What the check says.** The content check (`cargo run -p engine-content --bin content -- check`) reads every placed prop and says, for a droppable item in a container, `maps/route_1: "item_ball" at [7.5, 231.5] holds "fur_tuft", which is droppable: containers hold gatherable items`; for an item that isn't there, `holds "pebble", no such item`; for a container with no item, `the container "item_ball" at [7.5, 231.5] holds nothing: pick its item (Select it: Holds)`; and for an item on a prop of another category, `"rock" at [3.5, 0.5] holds an item but isn't a container`. A gathered item, an item with no source and one item in several containers pass. In the editor the same rule is the Select tool's **Holds** picker ([editor.md](editor.md)).
+
+<!-- checked: 772c451+work | crates/content/src/model.rs, crates/content/src/lib.rs, crates/game/src/mapedit/events.rs, crates/game/src/mapedit/stream.rs, crates/world/src/lib.rs, content/data/props/item_ball.json, content/data/props/item_ball_taken.json, content/data/maps/route_1.json, tools/make_sounds.py -->
+
 ## Terrains, meadows, water, wind and the rest of a map's data
 
 - **Terrains** are painted per cell; the border between two is drawn by the ground shader
@@ -621,7 +631,7 @@ It takes about 26 seconds with the site built, 9 of them the harness. Each part 
   ground at its top, and laid from one end of the ramp to the other. One goes on a ramp; the
   ramp's ground under it goes straight from foot to top (a hair under that line), and it's
   walked on, never in the way. The samples: `stone_stairs` (stretched, its low walls kept)
-  and `mud_slide` (a `wedge`: a box whose top slopes down from its back to its front).
+  and `mud_slide` (a `wedge`: a box whose top slopes down from its back to its front). A prop of category `container` holds one item on a map (**Containers and gatherable items**, above): its `emptied` names the prop drawn in its place once the item was taken; the item ball (`item_ball`, taken: `item_ball_taken`) is the one that comes with the game.
 - **Tree areas** are cells the player can't cross. The engine fills them with trees from
   the area's settings (which trees, spacing, size range, density, trees all along the edge,
   seed): the same trees every time, and painting a few cells changes only the trees near

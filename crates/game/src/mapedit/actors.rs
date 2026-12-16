@@ -128,7 +128,7 @@ impl MapEditor {
     /// Sends an actor along these cells (the ways between them found on the ground).
     pub(super) fn route_actor(&mut self, i: usize, cells: &[[i32; 2]]) {
         if self.blocked.is_none() {
-            self.blocked = Some(self.map.blocked(&self.content));
+            self.blocked = Some(self.foot_blocked());
         }
         let blocked = self.blocked.clone().unwrap();
         let mut route = VecDeque::new();
@@ -153,7 +153,7 @@ impl MapEditor {
             self.rebuild_actors();
         }
         if self.blocked.is_none() {
-            self.blocked = Some(self.map.blocked(&self.content));
+            self.blocked = Some(self.foot_blocked());
         }
         let scripts_running = self.story.machine.is_some();
         for i in 0..self.live.len() {

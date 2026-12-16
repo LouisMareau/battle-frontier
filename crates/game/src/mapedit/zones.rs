@@ -107,7 +107,7 @@ impl MapEditor {
             return;
         }
         if self.blocked.is_none() {
-            self.blocked = Some(self.map.blocked(&self.content));
+            self.blocked = Some(self.foot_blocked());
         }
         let depth = self.depth();
         let diving = self.walker.is_some() && world::spawn::underwater(depth);

@@ -1,4 +1,4 @@
-"""The sample sounds, made from scratch (no recordings): short WAV loops and one one-shot,
+"""The sample sounds, made from scratch (no recordings): short WAV loops and two one-shots,
 mono 16-bit at 16 kHz, each a few dozen kilobytes.
 
     python tools/make_sounds.py [content/assets/sounds]
@@ -7,6 +7,7 @@ wind.wav      a loop of soft, slowly swelling noise (an ambience)
 crickets.wav  a loop of chirps (a night ambience)
 hum.wav       a low hum (a prop's sound: the stone well)
 chime.wav     a short chime (a script's one-shot)
+pickup.wav    two quick rising notes (an item found in a container)
 """
 import math
 import random
@@ -85,9 +86,22 @@ def chime(seconds=0.7):
     return out
 
 
+def pickup(seconds=0.45):
+    # two bright notes a fifth apart, the second held: something found
+    n = int(RATE * seconds)
+    out = []
+    for i in range(n):
+        t = i / RATE
+        f, t0, decay = (784.0, t, 12.0) if t < 0.12 else (1175.0, t - 0.12, 6.0)
+        env = min(1.0, t0 * 200.0) * math.exp(-decay * t0)
+        out.append(env * (0.6 * math.sin(2 * math.pi * f * t) + 0.25 * math.sin(2 * math.pi * 2 * f * t)))
+    return out
+
+
 if __name__ == "__main__":
     out = Path(sys.argv[1] if len(sys.argv) > 1 else "content/assets/sounds")
     write(out / "wind.wav", wind())
     write(out / "crickets.wav", crickets())
     write(out / "hum.wav", hum())
     write(out / "chime.wav", chime())
+    write(out / "pickup.wav", pickup())

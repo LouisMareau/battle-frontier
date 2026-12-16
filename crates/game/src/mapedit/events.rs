@@ -61,6 +61,11 @@ pub(super) struct Dialog {
 /// Milliseconds per character typed out.
 const TYPE_MS: f64 = 22.0;
 
+/// The one-shot played when a container's item is taken (in the map's space's assets), and
+/// how loud.
+pub(super) const PICKUP_SOUND: &str = "sounds/pickup.wav";
+const PICKUP_VOLUME: f32 = 0.7;
+
 impl Dialog {
     fn shown(&self, now: f64) -> &str {
         if self.all_shown {
@@ -321,10 +326,19 @@ impl MapEditor {
         self.content.props.get(shown)
     }
 
+    /// Which cells the walker can't walk on: the map's (`WorldMap::blocked`), a container
+    /// taken whose emptied look doesn't block (an item ball, gone once picked up) left out.
+    pub(super) fn foot_blocked(&self) -> Vec<bool> {
+        let gone = |p: &content::Placed| {
+            super::stream::emptied_look(&self.map, &self.content, &self.story.flags, p).and_then(|e| self.content.props.get(e)).is_some_and(|q| !q.blocks)
+        };
+        self.map.blocked_but(&self.content, &gone)
+    }
+
     /// A container on `cell` opened: what it holds into the Bag (a bigger bag grows it), the
-    /// container remembered as emptied in the save's flags, a line saying what was found;
-    /// emptied already, it says so; no room in the Bag, it says so and keeps its item for a
-    /// later visit. Whether there was a container.
+    /// container remembered as emptied in the save's flags, a line saying what was found and
+    /// the pickup sound; emptied already, it says so; no room in the Bag, it says so and keeps
+    /// its item for a later visit. Whether there was a container.
     fn open_container(&mut self, cell: (i32, i32)) -> bool {
         let Some(i) = self.container_at(cell) else { return false };
         let flag = self.took_flag(i);
@@ -335,8 +349,11 @@ impl MapEditor {
         let item = self.map.props[i].item.clone().unwrap_or_default();
         if !matches!(self.receive_item(&item, "Found"), crate::bag::Received::NoRoom(_)) {
             self.story.flags.insert(flag, 1);
-            // emptied: drawn as its emptied look, when it has one
+            self.story.shots.push((PICKUP_SOUND.to_string(), PICKUP_VOLUME));
+            // emptied: drawn as its emptied look, when it has one, and walked through when
+            // that look doesn't block
             self.need_props = true;
+            self.blocked = None;
         }
         true
     }
@@ -1076,5 +1093,64 @@ mod tests {
         ed.walk_to(2, 2);
         ed.try_interact();
         assert_eq!(said(&ed), "");
+    }
+
+    /// `with_chests` and an item ball (a container that blocks, its emptied look a prop with
+    /// nothing to it that doesn't) at 4, 6 holding a potion.
+    fn with_ball() -> MapEditor {
+        let mut ed = with_chests();
+        let mut c = (*ed.content).clone();
+        c.props.put(Prop { id: "item_ball".into(), name: "Item ball".into(), category: "container".into(), footprint: [1, 1], blocks: true, emptied: Some("item_ball_taken".into()), ..Default::default() }, Space::Content);
+        c.props.put(Prop { id: "item_ball_taken".into(), name: "Item ball (taken)".into(), category: "container".into(), footprint: [1, 1], ..Default::default() }, Space::Content);
+        ed.content = Arc::new(c);
+        ed.map.props.push(Placed { prop: "item_ball".into(), at: [4.5, 6.5], level: 1, item: Some("potion".into()), ..Default::default() });
+        ed
+    }
+
+    /// Taking an item plays the pickup sound, once; opening it again or finding no room in
+    /// the Bag plays nothing.
+    #[test]
+    fn taking_a_containers_item_plays_the_pickup_sound() {
+        let mut ed = with_chests();
+        ed.walk_to(4, 3);
+        ed.try_interact();
+        assert_eq!(ed.story.shots, vec![(PICKUP_SOUND.to_string(), PICKUP_VOLUME)]);
+        ed.story.shots.clear();
+        ed.story.dialog = None;
+        ed.try_interact();
+        assert_eq!((said(&ed).as_str(), ed.story.shots.len()), ("Nothing more in it.", 0));
+        // the key pocket takes one map: the second has no room, and no sound
+        for x in [6, 8] {
+            ed.story.dialog = None;
+            ed.walk_to(x, 3);
+            ed.try_interact();
+        }
+        assert_eq!((ed.bag.count("map"), ed.story.shots.len()), (1, 1), "only the map taken was heard");
+    }
+
+    /// An item ball blocks the way until its item is taken; then it's drawn as nothing and
+    /// walked through. Saved and loaded (the story's flags kept with it), it stays gone and
+    /// empty.
+    #[test]
+    fn an_item_ball_taken_is_gone_and_stays_gone_after_a_save_and_a_load() {
+        let mut ed = with_ball();
+        let cell = ed.map.index(4, 6).unwrap();
+        assert!(ed.foot_blocked()[cell], "in the way while it holds its item");
+        ed.walk_to(4, 5);
+        ed.try_interact();
+        assert_eq!((ed.bag.count("potion"), ed.story.flags.get("took:field:4:6"), said(&ed).as_str()), (1, Some(&1), "Found Potion!"));
+        assert_eq!(ed.look_of(&ed.map.props[3]).map(|q| (q.id.as_str(), q.parts.len())), Some(("item_ball_taken", 0)));
+        assert!(ed.blocked.is_none() && !ed.foot_blocked()[cell], "walked through once taken");
+        // kept between runs as the story is (`SaveGame`), and loaded as `new_play` does
+        let text = serde_json::to_string(&ed.save_game()).unwrap();
+        let save: crate::mapedit::SaveGame = serde_json::from_str(&text).unwrap();
+        let mut again = with_ball();
+        again.story.flags = save.flags.clone();
+        again.bag = save.bag.clone();
+        assert_eq!(again.look_of(&again.map.props[3]).map(|q| q.id.as_str()), Some("item_ball_taken"));
+        assert!(!again.foot_blocked()[cell], "still gone after the load");
+        again.walk_to(4, 5);
+        again.try_interact();
+        assert_eq!((again.bag.count("potion"), said(&again).as_str(), again.story.shots.len()), (1, "Nothing more in it.", 0));
     }
 }

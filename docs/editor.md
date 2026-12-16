@@ -138,6 +138,10 @@ it starts, a debug build only with `game --register-links`; `reg delete
 HKCU\Software\Classes\battlefrontier /f` takes it away): Blender opens the same way, on
 the project the desktop game was started in;
 
+**Holds.** A container selected (a prop of the `container` category: the item ball, `item_ball`) has one more row in its inspector, **Holds**: the one item in it, picked from the items that aren't droppable (a gathered item, `source` `gather`, or one with no source; each by its name, its id on hover), never a droppable one, since creatures drop those and containers hold gatherable items ([content.md](content.md)). With nothing picked yet the row reads "(nothing yet)" and a warning says a container holds one item, always. A droppable item a container already holds (written by hand in the file) stays shown by its name, with a warning to pick another, and is never changed behind your back, so the content check can say it. Once picked, a hint says it's picked up on foot (A in front of it), once, and that the save remembers it emptied. The check's words for containers are in [maps.md](maps.md) (**Containers and gatherable items**), what the player sees in [game.md](game.md).
+
+<!-- checked: 772c451+work | crates/game/src/mapedit.rs -->
+
 ## Blocks
 
 **Blocks** (key 9) builds with blocks, a cell and a level at a time, and the editor lays the walls, corners, roofs and stairs round them for you. It has two modes, **Add** and **Remove**.

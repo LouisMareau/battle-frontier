@@ -1,0 +1,8 @@
+{
+  "id": "item_ball_taken",
+  "name": "Item ball (taken)",
+  "category": "container",
+  "footprint": [1, 1],
+  "height": 0.0,
+  "parts": []
+}

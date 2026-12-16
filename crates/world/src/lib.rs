@@ -564,6 +564,12 @@ impl WorldMap {
     /// Which cells the player can't walk on (on foot): tree areas, blocking terrain and
     /// water, blocking props, the Abyss. Cliffs are edges between cells, see `can_step`.
     pub fn blocked(&self, content: &Content) -> Vec<bool> {
+        self.blocked_but(content, &|_| false)
+    }
+
+    /// `blocked`, the map's own props for which `gone` says so left out (a container whose
+    /// item was taken, gone with it).
+    pub fn blocked_but(&self, content: &Content, gone: &dyn Fn(&Placed) -> bool) -> Vec<bool> {
         let mut out = vec![false; self.width * self.height];
         // each of the map's terrains, walked on or not (looked up once, not for every cell)
         let walks: Vec<bool> = self.terrains.iter().map(|id| content.terrains.get(id).map(|t| t.walk == "walk").unwrap_or(true)).collect();
@@ -585,7 +591,7 @@ impl WorldMap {
             }
         }
         // (what lies along a ramp is walked on, up and down it)
-        for p in &self.props {
+        for p in self.props.iter().filter(|p| !gone(p)) {
             if content.props.get(&p.prop).is_some_and(|q| q.blocks && self.along_ramp(p, q).is_none()) {
                 for (x, z) in self.footprint(p, content) {
                     if let Some(i) = self.index(x, z) {

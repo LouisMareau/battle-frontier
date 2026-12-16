@@ -277,7 +277,7 @@ impl MapEditor {
         let pos = self.walker_pos(cell, 0);
         let inside = self.walker.as_ref().and_then(|w| w.inside);
         self.walker = Some(Walker { cell, from: pos, to: pos, t0: 0.0, dur: STEP_MS, hop: 0.0, upstairs: None, facing, inside, route: VecDeque::new(), free_moving: false, depth: 0, floor: self.top(cell), cut: 0.0, cut_t: 0.0, cut_room: (0.0, 0.0), eased: false });
-        self.blocked = Some(self.map.blocked(&self.content));
+        self.blocked = Some(self.foot_blocked());
         self.swimmable = None;
         self.sea_field = None;
         self.story.started = false;
@@ -404,7 +404,7 @@ impl MapEditor {
 
     /// Starts walking from the free cell nearest the middle of the view.
     pub(super) fn start_walk(&mut self) {
-        let blocked = self.map.blocked(&self.content);
+        let blocked = self.foot_blocked();
         let c = (self.cam.target.x.floor() as i32, self.cam.target.z.floor() as i32);
         let mut found = None;
         'search: for r in 0..64i32 {
@@ -469,7 +469,7 @@ impl MapEditor {
             return;
         }
         if self.blocked.is_none() {
-            self.blocked = Some(self.map.blocked(&self.content));
+            self.blocked = Some(self.foot_blocked());
             self.swimmable = None;
             self.sea_field = None;
         }
