@@ -147,6 +147,7 @@ try {
   const kept = JSON.parse((await data('keptfile')) || '{}');
   const e = kept.emitters?.[0] ?? {};
   check('  kept in the browser: the system as made', kept.id === ID && e.id === 'emitter1' && e.update?.[0]?.module === 'spawn_rate' && e.renderers?.[0]?.type === 'sprite', JSON.stringify(kept));
+  check('  made a loop, at a point (New\'s default)', kept.loop === true && kept.placement === undefined, JSON.stringify(kept));
   const text = await data('vfxtext');
   const nodes = await data('vfxnodes');
 

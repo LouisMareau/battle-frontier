@@ -376,6 +376,387 @@
           ]
         }
       ]
+    },
+    {
+      "id": "area_random",
+      "name": "Area, random",
+      "duration": 0,
+      "loop": true,
+      "seed": 5,
+      "placement": "area",
+      "area": {
+        "distribute": "random",
+        "size": [
+          12,
+          8
+        ]
+      },
+      "bounds": {
+        "centre": [
+          0,
+          1,
+          0
+        ],
+        "extent": [
+          1,
+          1,
+          1
+        ]
+      },
+      "scalability": {
+        "max_distance": 40
+      },
+      "emitters": [
+        {
+          "id": "motes",
+          "max_particles": 16,
+          "spawn": [
+            {
+              "module": "spawn_burst",
+              "count": 8,
+              "at": 0.0
+            }
+          ],
+          "particle_spawn": [
+            {
+              "module": "initial_position",
+              "shape": "disc",
+              "radius": 0.3,
+              "offset": [
+                0,
+                0.5,
+                0
+              ]
+            },
+            {
+              "module": "initial_velocity",
+              "shape": "cone",
+              "axis": [
+                0,
+                1,
+                0
+              ],
+              "angle": 30,
+              "speed": 0.4
+            },
+            {
+              "module": "initial_lifetime",
+              "seconds": 4
+            },
+            {
+              "module": "initial_size",
+              "size": 0.1
+            },
+            {
+              "module": "initial_color",
+              "color": "#d6ff7a"
+            }
+          ],
+          "particle_update": [
+            {
+              "module": "curl_noise",
+              "strength": 0.4,
+              "frequency": 0.3
+            }
+          ],
+          "renderers": [
+            {
+              "type": "sprite",
+              "texture": "fx/glow.png",
+              "facing": "camera",
+              "blend": "additive",
+              "glow": 2.0
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "area_grid",
+      "name": "Area, grid",
+      "duration": 0,
+      "loop": true,
+      "seed": 5,
+      "placement": "area",
+      "area": {
+        "distribute": "grid",
+        "spacing": 2,
+        "size": [
+          12,
+          8
+        ]
+      },
+      "bounds": {
+        "centre": [
+          0,
+          1,
+          0
+        ],
+        "extent": [
+          1,
+          1,
+          1
+        ]
+      },
+      "scalability": {
+        "max_distance": 40
+      },
+      "emitters": [
+        {
+          "id": "motes",
+          "max_particles": 16,
+          "spawn": [
+            {
+              "module": "spawn_burst",
+              "count": 8,
+              "at": 0.0
+            }
+          ],
+          "particle_spawn": [
+            {
+              "module": "initial_position",
+              "shape": "disc",
+              "radius": 0.3,
+              "offset": [
+                0,
+                0.5,
+                0
+              ]
+            },
+            {
+              "module": "initial_velocity",
+              "shape": "cone",
+              "axis": [
+                0,
+                1,
+                0
+              ],
+              "angle": 30,
+              "speed": 0.4
+            },
+            {
+              "module": "initial_lifetime",
+              "seconds": 4
+            },
+            {
+              "module": "initial_size",
+              "size": 0.1
+            },
+            {
+              "module": "initial_color",
+              "color": "#d6ff7a"
+            }
+          ],
+          "particle_update": [
+            {
+              "module": "curl_noise",
+              "strength": 0.4,
+              "frequency": 0.3
+            }
+          ],
+          "renderers": [
+            {
+              "type": "sprite",
+              "texture": "fx/glow.png",
+              "facing": "camera",
+              "blend": "additive",
+              "glow": 2.0
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "area_jittered",
+      "name": "Area, jittered",
+      "duration": 0,
+      "loop": true,
+      "seed": 5,
+      "placement": "area",
+      "area": {
+        "distribute": "jittered",
+        "spacing": 2,
+        "jitter": 0.6,
+        "size": [
+          12,
+          8
+        ]
+      },
+      "bounds": {
+        "centre": [
+          0,
+          1,
+          0
+        ],
+        "extent": [
+          1,
+          1,
+          1
+        ]
+      },
+      "scalability": {
+        "max_distance": 40
+      },
+      "emitters": [
+        {
+          "id": "motes",
+          "max_particles": 16,
+          "spawn": [
+            {
+              "module": "spawn_burst",
+              "count": 8,
+              "at": 0.0
+            }
+          ],
+          "particle_spawn": [
+            {
+              "module": "initial_position",
+              "shape": "disc",
+              "radius": 0.3,
+              "offset": [
+                0,
+                0.5,
+                0
+              ]
+            },
+            {
+              "module": "initial_velocity",
+              "shape": "cone",
+              "axis": [
+                0,
+                1,
+                0
+              ],
+              "angle": 30,
+              "speed": 0.4
+            },
+            {
+              "module": "initial_lifetime",
+              "seconds": 4
+            },
+            {
+              "module": "initial_size",
+              "size": 0.1
+            },
+            {
+              "module": "initial_color",
+              "color": "#d6ff7a"
+            }
+          ],
+          "particle_update": [
+            {
+              "module": "curl_noise",
+              "strength": 0.4,
+              "frequency": 0.3
+            }
+          ],
+          "renderers": [
+            {
+              "type": "sprite",
+              "texture": "fx/glow.png",
+              "facing": "camera",
+              "blend": "additive",
+              "glow": 2.0
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "area_edge",
+      "name": "Area, edge",
+      "duration": 0,
+      "loop": true,
+      "seed": 5,
+      "placement": "area",
+      "area": {
+        "distribute": "edge",
+        "spacing": 2,
+        "jitter": 0.6,
+        "size": [
+          12,
+          8
+        ]
+      },
+      "bounds": {
+        "centre": [
+          0,
+          1,
+          0
+        ],
+        "extent": [
+          1,
+          1,
+          1
+        ]
+      },
+      "scalability": {
+        "max_distance": 40
+      },
+      "emitters": [
+        {
+          "id": "motes",
+          "max_particles": 16,
+          "spawn": [
+            {
+              "module": "spawn_burst",
+              "count": 8,
+              "at": 0.0
+            }
+          ],
+          "particle_spawn": [
+            {
+              "module": "initial_position",
+              "shape": "disc",
+              "radius": 0.3,
+              "offset": [
+                0,
+                0.5,
+                0
+              ]
+            },
+            {
+              "module": "initial_velocity",
+              "shape": "cone",
+              "axis": [
+                0,
+                1,
+                0
+              ],
+              "angle": 30,
+              "speed": 0.4
+            },
+            {
+              "module": "initial_lifetime",
+              "seconds": 4
+            },
+            {
+              "module": "initial_size",
+              "size": 0.1
+            },
+            {
+              "module": "initial_color",
+              "color": "#d6ff7a"
+            }
+          ],
+          "particle_update": [
+            {
+              "module": "curl_noise",
+              "strength": 0.4,
+              "frequency": 0.3
+            }
+          ],
+          "renderers": [
+            {
+              "type": "sprite",
+              "texture": "fx/glow.png",
+              "facing": "camera",
+              "blend": "additive",
+              "glow": 2.0
+            }
+          ]
+        }
+      ]
     }
   ],
   "cases": [
@@ -579,6 +960,154 @@
         "45 fire_burst sparks 21 0.3517 0.9354 4.5554 0.0732 0.0513 0.3515 1.0000 1.0000 14",
         "45 fire_burst sparks 22 -0.2308 1.2296 4.4753 0.0549 0.0513 0.3515 1.0000 1.0000 14",
         "45 fire_burst sparks 23 -0.1499 1.2698 4.3994 0.0453 0.0513 0.3515 1.0000 1.0000 14"
+      ]
+    },
+    {
+      "name": "area_random",
+      "play": "area_random",
+      "seed": 1,
+      "at": [
+        4,
+        0,
+        -2
+      ],
+      "params": {},
+      "engine": {},
+      "steps": [
+        1,
+        60
+      ],
+      "expected": [
+        "1 area_random#0 hash 1778df39c3888444",
+        "1 area_random motes 0 5.5520 0.5065 -1.3028 0.1000 0.6724 1.0000 0.1946 1.0000 1",
+        "1 area_random motes 1 6.5859 0.5058 -0.9831 0.1000 0.6724 1.0000 0.1946 1.0000 1",
+        "1 area_random motes 2 0.9635 0.5061 -4.9187 0.1000 0.6724 1.0000 0.1946 1.0000 1",
+        "1 area_random motes 3 3.0207 0.5065 -0.4294 0.1000 0.6724 1.0000 0.1946 1.0000 1",
+        "1 area_random motes 4 -0.1968 0.5062 -0.2262 0.1000 0.6724 1.0000 0.1946 1.0000 1",
+        "1 area_random motes 5 8.3508 0.5065 -5.7216 0.1000 0.6724 1.0000 0.1946 1.0000 1",
+        "1 area_random motes 6 7.1685 0.5060 -2.9505 0.1000 0.6724 1.0000 0.1946 1.0000 1",
+        "1 area_random motes 7 5.0842 0.5063 1.9139 0.1000 0.6724 1.0000 0.1946 1.0000 1",
+        "60 area_random#0 hash 8f81b7178d930420",
+        "60 area_random motes 0 5.4057 0.8941 -1.2644 0.1000 0.6724 1.0000 0.1946 1.0000 60",
+        "60 area_random motes 1 6.2818 0.8805 -0.8751 0.1000 0.6724 1.0000 0.1946 1.0000 60",
+        "60 area_random motes 2 0.7141 0.8484 -4.9699 0.1000 0.6724 1.0000 0.1946 1.0000 60",
+        "60 area_random motes 3 2.9919 0.9240 -0.4438 0.1000 0.6724 1.0000 0.1946 1.0000 60",
+        "60 area_random motes 4 -0.3381 0.8284 0.0336 0.1000 0.6724 1.0000 0.1946 1.0000 60",
+        "60 area_random motes 5 8.3959 0.8945 -5.9147 0.1000 0.6724 1.0000 0.1946 1.0000 60",
+        "60 area_random motes 6 7.0601 0.9168 -3.0458 0.1000 0.6724 1.0000 0.1946 1.0000 60",
+        "60 area_random motes 7 5.2034 0.8336 1.9159 0.1000 0.6724 1.0000 0.1946 1.0000 60"
+      ]
+    },
+    {
+      "name": "area_grid",
+      "play": "area_grid",
+      "seed": 2,
+      "at": [
+        0,
+        0,
+        0
+      ],
+      "params": {},
+      "engine": {},
+      "steps": [
+        1,
+        60
+      ],
+      "expected": [
+        "1 area_grid#0 hash ac6166586b905be9",
+        "1 area_grid motes 0 3.7266 0.5065 2.0253 0.1000 0.6724 1.0000 0.1946 1.0000 1",
+        "1 area_grid motes 1 0.0485 0.5059 2.2109 0.1000 0.6724 1.0000 0.1946 1.0000 1",
+        "1 area_grid motes 2 2.0774 0.5063 4.0619 0.1000 0.6724 1.0000 0.1946 1.0000 1",
+        "1 area_grid motes 3 2.0543 0.5060 -1.9935 0.1000 0.6724 1.0000 0.1946 1.0000 1",
+        "1 area_grid motes 4 3.9146 0.5063 3.7398 0.1000 0.6724 1.0000 0.1946 1.0000 1",
+        "1 area_grid motes 5 -0.1223 0.5062 -3.8589 0.1000 0.6724 1.0000 0.1946 1.0000 1",
+        "1 area_grid motes 6 6.1993 0.5060 4.0017 0.1000 0.6724 1.0000 0.1946 1.0000 1",
+        "1 area_grid motes 7 3.7286 0.5066 3.9049 0.1000 0.6724 1.0000 0.1946 1.0000 1",
+        "60 area_grid#0 hash 94fde610e7f5eb23",
+        "60 area_grid motes 0 3.7183 0.8193 2.0780 0.1000 0.6724 1.0000 0.1946 1.0000 60",
+        "60 area_grid motes 1 -0.2493 0.9780 2.0725 0.1000 0.6724 1.0000 0.1946 1.0000 60",
+        "60 area_grid motes 2 2.0891 0.9999 3.9105 0.1000 0.6724 1.0000 0.1946 1.0000 60",
+        "60 area_grid motes 3 1.9942 0.9438 -2.2485 0.1000 0.6724 1.0000 0.1946 1.0000 60",
+        "60 area_grid motes 4 3.8768 0.7824 3.7359 0.1000 0.6724 1.0000 0.1946 1.0000 60",
+        "60 area_grid motes 5 0.0072 0.9080 -3.8750 0.1000 0.6724 1.0000 0.1946 1.0000 60",
+        "60 area_grid motes 6 6.0755 0.7344 4.1131 0.1000 0.6724 1.0000 0.1946 1.0000 60",
+        "60 area_grid motes 7 3.7944 0.8070 3.9312 0.1000 0.6724 1.0000 0.1946 1.0000 60"
+      ]
+    },
+    {
+      "name": "area_jittered_sized",
+      "play": "area_jittered",
+      "seed": 3,
+      "at": [
+        -3,
+        1,
+        5
+      ],
+      "size": [
+        6,
+        10
+      ],
+      "params": {},
+      "engine": {},
+      "steps": [
+        1,
+        60
+      ],
+      "expected": [
+        "1 area_jittered#0 hash 89de9072e4d421bd",
+        "1 area_jittered motes 0 -1.3388 1.5058 8.4687 0.1000 0.6724 1.0000 0.1946 1.0000 1",
+        "1 area_jittered motes 1 -5.7697 1.5063 3.8328 0.1000 0.6724 1.0000 0.1946 1.0000 1",
+        "1 area_jittered motes 2 -2.0408 1.5059 6.2933 0.1000 0.6724 1.0000 0.1946 1.0000 1",
+        "1 area_jittered motes 3 -2.4591 1.5062 7.7648 0.1000 0.6724 1.0000 0.1946 1.0000 1",
+        "1 area_jittered motes 4 -2.6020 1.5063 0.6961 0.1000 0.6724 1.0000 0.1946 1.0000 1",
+        "1 area_jittered motes 5 -4.2370 1.5059 6.3657 0.1000 0.6724 1.0000 0.1946 1.0000 1",
+        "1 area_jittered motes 6 -5.4709 1.5058 -0.0326 0.1000 0.6724 1.0000 0.1946 1.0000 1",
+        "1 area_jittered motes 7 -6.0255 1.5061 2.4830 0.1000 0.6724 1.0000 0.1946 1.0000 1",
+        "60 area_jittered#0 hash c3665519b1c4e3e9",
+        "60 area_jittered motes 0 -1.1844 1.5941 8.5517 0.1000 0.6724 1.0000 0.1946 1.0000 60",
+        "60 area_jittered motes 1 -5.9833 1.9186 3.8357 0.1000 0.6724 1.0000 0.1946 1.0000 60",
+        "60 area_jittered motes 2 -1.9926 1.7397 6.1422 0.1000 0.6724 1.0000 0.1946 1.0000 60",
+        "60 area_jittered motes 3 -2.4403 1.6928 7.9513 0.1000 0.6724 1.0000 0.1946 1.0000 60",
+        "60 area_jittered motes 4 -2.5793 1.8343 0.5362 0.1000 0.6724 1.0000 0.1946 1.0000 60",
+        "60 area_jittered motes 5 -4.1488 1.7941 6.6065 0.1000 0.6724 1.0000 0.1946 1.0000 60",
+        "60 area_jittered motes 6 -5.2728 1.7818 -0.1013 0.1000 0.6724 1.0000 0.1946 1.0000 60",
+        "60 area_jittered motes 7 -6.1104 1.9090 2.2696 0.1000 0.6724 1.0000 0.1946 1.0000 60"
+      ]
+    },
+    {
+      "name": "area_edge",
+      "play": "area_edge",
+      "seed": 4,
+      "at": [
+        0,
+        0,
+        0
+      ],
+      "params": {},
+      "engine": {},
+      "steps": [
+        1,
+        60
+      ],
+      "expected": [
+        "1 area_edge#0 hash 782da5c7a7531265",
+        "1 area_edge motes 0 6.0736 0.5061 -1.2928 0.1000 0.6724 1.0000 0.1946 1.0000 1",
+        "1 area_edge motes 1 6.0342 0.5064 1.5601 0.1000 0.6724 1.0000 0.1946 1.0000 1",
+        "1 area_edge motes 2 0.2635 0.5059 3.8983 0.1000 0.6724 1.0000 0.1946 1.0000 1",
+        "1 area_edge motes 3 2.4503 0.5059 -4.1634 0.1000 0.6724 1.0000 0.1946 1.0000 1",
+        "1 area_edge motes 4 3.7001 0.5065 -3.9922 0.1000 0.6724 1.0000 0.1946 1.0000 1",
+        "1 area_edge motes 5 -6.1861 0.5063 -1.7891 0.1000 0.6724 1.0000 0.1946 1.0000 1",
+        "1 area_edge motes 6 -6.1061 0.5060 -1.9959 0.1000 0.6724 1.0000 0.1946 1.0000 1",
+        "1 area_edge motes 7 -5.9698 0.5065 0.0688 0.1000 0.6724 1.0000 0.1946 1.0000 1",
+        "60 area_edge#0 hash de6449810ba4b281",
+        "60 area_edge motes 0 6.3104 1.0684 -1.2169 0.1000 0.6724 1.0000 0.1946 1.0000 60",
+        "60 area_edge motes 1 5.8328 0.8582 1.5238 0.1000 0.6724 1.0000 0.1946 1.0000 60",
+        "60 area_edge motes 2 0.1586 0.8404 3.8882 0.1000 0.6724 1.0000 0.1946 1.0000 60",
+        "60 area_edge motes 3 2.2533 0.8833 -4.1412 0.1000 0.6724 1.0000 0.1946 1.0000 60",
+        "60 area_edge motes 4 3.6452 0.8325 -4.0503 0.1000 0.6724 1.0000 0.1946 1.0000 60",
+        "60 area_edge motes 5 -6.3818 0.7295 -1.8089 0.1000 0.6724 1.0000 0.1946 1.0000 60",
+        "60 area_edge motes 6 -6.3787 0.7185 -1.9186 0.1000 0.6724 1.0000 0.1946 1.0000 60",
+        "60 area_edge motes 7 -5.9841 0.9512 0.1347 0.1000 0.6724 1.0000 0.1946 1.0000 60"
       ]
     }
   ]

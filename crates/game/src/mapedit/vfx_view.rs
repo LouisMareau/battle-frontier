@@ -112,8 +112,9 @@ pub(super) enum Edit {
     SetInput { node: String, input: String, value: Option<Value> },
     /// the system's user parameters changed
     Param(ParamEdit),
-    /// a field of the system (`duration`, `loop`, `seed`, on its own node) or of one of its
-    /// emitters (`particles`, its `max_particles`, and `extends`, on its box)
+    /// a field of the system (`duration`, `loop`, `seed`, `placement` and an area's `distribute`,
+    /// `spacing`, `jitter` and `size`, on its own node) or of one of its emitters (`particles`,
+    /// its `max_particles`, and `extends`, on its box)
     SetField { node: String, field: String, value: Value },
 }
 
@@ -132,6 +133,8 @@ pub(super) enum ParamEdit {
 
 /// The system's own node, and its key in `layout`.
 pub(super) const SYSTEM: &str = "System";
+/// The least an area's spacing or a side of its size is set to, in cells (the check wants over 0).
+pub(super) const AREA_LEAST: f64 = 0.1;
 const SYSTEM_COLOUR: [u8; 3] = [70, 90, 150];
 const EMITTER_COLOUR: [u8; 3] = [150, 90, 50];
 const USER_COLOUR: [u8; 3] = [60, 120, 80];
@@ -284,6 +287,17 @@ fn system_view(s: &VfxSystem, content: &Content) -> Graph {
     let mut g = Graph::default();
     let at = |key: &str, auto: [i32; 2]| s.layout.get(key).copied().unwrap_or(auto);
     let mut rows = vec![row("duration", if s.duration > 0.0 { format!("{} s", s.duration) } else { "until stopped".into() }), row("loop", if s.looping { "yes" } else { "no" }), row("seed", s.seed.to_string())];
+    rows.push(row("placement", if s.placement.is_empty() { "point" } else { s.placement.as_str() }));
+    // an area's own rows (its block kept, and hidden, on a point system)
+    if s.is_area() {
+        let a = &s.area;
+        rows.push(row("distribute", a.distribution()));
+        rows.push(row("spacing", format!("{} cells", a.spacing)));
+        if matches!(a.distribution(), "jittered" | "edge") {
+            rows.push(row("jitter", a.jitter.to_string()));
+        }
+        rows.push(row("size", format!("{} by {} cells", a.size[0], a.size[1])));
+    }
     for (name, lane) in [("spawn", &s.spawn), ("update", &s.update)].into_iter().filter(|(_, l)| !l.is_empty()) {
         rows.push(row(name, names(lane)));
     }
@@ -682,6 +696,25 @@ fn set_field(s: &mut VfxSystem, node: &str, field: &str, v: &Value, content: &Co
             "duration" => s.duration = v.as_f64().ok_or("a number of seconds")?.clamp(0.0, content::VFX_MAX_SECONDS),
             "loop" => s.looping = v.as_bool().ok_or("yes or no")?,
             "seed" => s.seed = v.as_u64().ok_or("a whole number, 0 or more")?,
+            // point or area; point (the default) left unwritten, a word as it is kept as written
+            "placement" => {
+                let to = v.as_str().filter(|p| content::VFX_PLACEMENTS.contains(p)).ok_or("point or area")?;
+                if to != if s.is_area() { "area" } else { "point" } {
+                    s.placement = if to == "point" { String::new() } else { to.to_string() };
+                }
+            }
+            "distribute" => {
+                let to = v.as_str().filter(|d| content::VFX_DISTRIBUTIONS.contains(d)).ok_or("random, grid, jittered or edge")?;
+                if to != s.area.distribution() {
+                    s.area.distribute = if to == "random" { String::new() } else { to.to_string() };
+                }
+            }
+            "spacing" => s.area.spacing = v.as_f64().ok_or("a number of cells")?.max(AREA_LEAST),
+            "jitter" => s.area.jitter = v.as_f64().ok_or("0 to 1")?.clamp(0.0, 1.0),
+            "size" => {
+                let side = |k: usize| v.get(k).and_then(Value::as_f64).map(|x| x.max(AREA_LEAST));
+                s.area.size = [side(0).ok_or("its width and depth, in cells")?, side(1).ok_or("its width and depth, in cells")?];
+            }
             _ => return Err(format!("a system's {field} isn't set here")),
         }
     } else {
@@ -1776,6 +1809,52 @@ mod tests {
         assert_eq!(view(&doc, &sys, &c).node("flame").unwrap().rows[1].value, "embers", "its row says what it extends");
         assert!(step(&mut doc, &mut undo, &sys, set("flame", "extends", json!("nothing_here")), &c).is_err(), "no such shared emitter");
         assert_eq!(step(&mut doc, &mut undo, &sys, set(SYSTEM, "loop", json!(true)), &c), Ok(false), "as it is");
+        while undo.undo(&mut doc) {}
+        assert_eq!(doc.text(), before);
+    }
+
+    /// The System node's placement: point (unwritten) or area; an area shows its distribution,
+    /// spacing, jitter (jittered and edge only) and default size, each set in one Undo step and
+    /// written in the record; back to point the rows go and the block stays as written.
+    #[test]
+    fn the_systems_placement_and_its_area_are_set_on_its_node() {
+        let c = content();
+        let (mut doc, mut undo) = (system(), UndoStack::default());
+        let before = doc.text();
+        let sys = Place::System;
+        let set = |field: &str, value: Value| Edit::SetField { node: SYSTEM.into(), field: field.into(), value };
+        let labels = |doc: &Doc| view(doc, &sys, &c).node(SYSTEM).unwrap().rows.iter().map(|r| (r.label.clone(), r.value.clone())).collect::<Vec<_>>();
+        let has = |doc: &Doc, l: &str| labels(doc).iter().any(|(k, _)| k == l);
+        assert!(labels(&doc).contains(&("placement".into(), "point".into())), "{:?}", labels(&doc));
+        assert!(!has(&doc, "distribute") && !has(&doc, "size"), "a point system shows no area");
+        assert_eq!(step(&mut doc, &mut undo, &sys, set("placement", json!("point")), &c), Ok(false), "as it is");
+        assert!(step(&mut doc, &mut undo, &sys, set("placement", json!("ring")), &c).is_err());
+        assert!(step(&mut doc, &mut undo, &sys, set("distribute", json!("ring")), &c).is_err());
+        let (depth, _) = undo.depths();
+        for (field, value) in [("placement", json!("area")), ("distribute", json!("grid")), ("spacing", json!(2.0)), ("size", json!([16.0, 4.0]))] {
+            assert_eq!(step(&mut doc, &mut undo, &sys, set(field, value), &c), Ok(true), "{field}");
+        }
+        assert_eq!(undo.depths().0, depth + 4, "one Undo step each");
+        assert!(!has(&doc, "jitter"), "a grid isn't jittered");
+        assert_eq!(step(&mut doc, &mut undo, &sys, set("distribute", json!("jittered")), &c), Ok(true));
+        assert_eq!(step(&mut doc, &mut undo, &sys, set("jitter", json!(1.5)), &c), Ok(true), "kept to 1");
+        assert_eq!(step(&mut doc, &mut undo, &sys, set("spacing", json!(0.0)), &c), Ok(true), "kept over 0");
+        let shown = labels(&doc);
+        for (k, v) in [("placement", "area"), ("distribute", "jittered"), ("spacing", "0.1 cells"), ("jitter", "1"), ("size", "16 by 4 cells")] {
+            assert!(shown.contains(&(k.into(), v.into())), "{k}: {shown:?}");
+        }
+        let Doc::System(s) = &doc else { unreachable!() };
+        assert_eq!((s.placement.as_str(), s.area.distribute.as_str(), s.area.spacing, s.area.jitter, s.area.size), ("area", "jittered", 0.1, 1.0, [16.0, 4.0]));
+        let said: Vec<String> = s.problems(&|id| c.emitters.get(id).cloned(), &|_| None).into_iter().filter(|p| p.contains("area") || p.contains("placement")).collect();
+        assert!(said.is_empty(), "the check takes what the fields set: {said:?}");
+        let text = doc.text();
+        assert!(text.contains("\"placement\": \"area\"") && text.contains("\"distribute\": \"jittered\""), "the JSON shows them: {text}");
+        // back to a point: the rows go, the block stays as written
+        assert_eq!(step(&mut doc, &mut undo, &sys, set("placement", json!("point")), &c), Ok(true));
+        assert!(!has(&doc, "distribute"));
+        let Doc::System(s) = &doc else { unreachable!() };
+        assert_eq!((s.placement.as_str(), s.area.size), ("", [16.0, 4.0]));
+        assert!(!doc.text().contains("placement") && doc.text().contains("\"area\""));
         while undo.undo(&mut doc) {}
         assert_eq!(doc.text(), before);
     }

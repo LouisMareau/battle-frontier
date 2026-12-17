@@ -1708,8 +1708,19 @@ impl Content {
         for (i, v) in m.vfx.iter().enumerate() {
             let what = format!("{at}: vfx {i} ({})", v.system);
             out.extend(self.vfx_spawned(&what, &v.system, &v.params));
+            let written = v.size != [0.0; 2];
+            if written && v.size.iter().any(|&e| e <= 0.0) {
+                out.push(format!("{what}: size {:?}: over 0 on both sides", v.size));
+            }
             if v.at[0] < 0.0 || v.at[1] < 0.0 || v.at[0] > m.width as f64 || v.at[1] > m.height as f64 {
                 out.push(format!("{what}: at {:?}, off the map", v.at));
+            } else if let Some(s) = self.vfx.get(&v.system).filter(|s| s.is_area()) {
+                // an area's rect, the entry's size or the system's own, centred on `at`
+                let size = if written { v.size } else { s.area.size };
+                let (half_w, half_d) = (size[0] / 2.0, size[1] / 2.0);
+                if size.iter().all(|&e| e > 0.0) && (v.at[0] - half_w < 0.0 || v.at[1] - half_d < 0.0 || v.at[0] + half_w > m.width as f64 || v.at[1] + half_d > m.height as f64) {
+                    out.push(format!("{what}: its area at {:?}, size {size:?}, reaches off the map", v.at));
+                }
             }
         }
         out

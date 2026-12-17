@@ -50,6 +50,7 @@ mod vfx;
 mod vfx_edit;
 mod vfx_fields;
 mod vfx_graph;
+mod vfx_place;
 mod vfx_preview;
 mod vfx_save;
 mod vfx_view;
@@ -139,10 +140,11 @@ enum Tool {
     Dig,
     Blocks,
     Strokes,
+    Effects,
 }
 
 impl Tool {
-    const ALL: [(Tool, &'static str, &'static str); 10] = [
+    const ALL: [(Tool, &'static str, &'static str); 11] = [
         (Tool::Select, "Select", "Pick a prop to move (drag), turn (Q/E), scale or delete it."),
         (Tool::Ground, "Ground", "Paint terrain; the borders draw themselves. With \"set the level\", painted cells rise or sink to the level you chose."),
         (Tool::Place, "Place", "Put a prop from the database at the chosen level. Shift: off the grid."),
@@ -153,6 +155,7 @@ impl Tool {
         (Tool::Dig, "Dig", "Take out the block of ground under the pointer: a top lowers the cell a level, a cliff face or a hollow's wall opens a hollow. Drag: one block from each cell crossed."),
         (Tool::Blocks, "Blocks", "Build with blocks: Add puts one against the face under the pointer, Remove takes one out; drag for a run. The pieces round them (walls, corners, roofs, stairs) are laid from the kit."),
         (Tool::Strokes, "Strokes", "Draw paths, rivers, walls and fences as lines of points snapped to the cells; edit or delete them. The ground and the pieces round each change are laid again."),
+        (Tool::Effects, "Effects", "Put particle systems on the map: click for a point system, drag a rect for an area one; pick, move, resize or delete them, and set their parameters. No key: click it."),
     ];
 
     fn key(self) -> &'static str {
@@ -167,6 +170,7 @@ impl Tool {
             Tool::Dig => "dig",
             Tool::Blocks => "blocks",
             Tool::Strokes => "strokes",
+            Tool::Effects => "effects",
         }
     }
 }
@@ -255,6 +259,8 @@ pub struct MapEditor {
     blocks: blocks::BlockTool,
     /// the Strokes tool: the stroke being drawn or picked, and the cells marked unsolved
     strokes: strokes::StrokeTool,
+    /// the Effects tool: the system a click puts, the entry picked and its drag
+    vfx_place: vfx_place::VfxPlace,
     /// what the solves said, the layers switched off (the editor's, not saved)
     solve: solve::Solve,
     /// where new games start, being picked on the map (the map panel's New game)
@@ -399,8 +405,9 @@ pub struct MapEditor {
     systems: Option<world::vfx_sim::Effects>,
     vfx_spawned: u64,
     /// the systems the map and its props play of themselves, where they stand, and their keys
-    /// among `systems`; worked out again when `placed_vfx_stale` (as the lamps are)
-    placed_vfx: (Vec<world::vfx_places::PlacedVfx>, Vec<u64>),
+    /// among `systems`, one a place (none: its play was refused); worked out again when
+    /// `placed_vfx_stale` (as the lamps are)
+    placed_vfx: (Vec<world::vfx_places::PlacedVfx>, Vec<Option<u64>>),
     placed_vfx_stale: bool,
     vfx_failed: std::collections::BTreeSet<String>,
     /// the moving things' mesh must be sent again
@@ -768,6 +775,15 @@ fn group<R>(ui: &mut egui::Ui, name: &str, add: impl FnOnce(&mut egui::Ui) -> R)
     r.inner
 }
 
+/// A tool's tooltip: its digit key and what it does (one past the ten digits: what it does).
+fn tool_tip(n: usize, help: &str) -> String {
+    if n <= 10 {
+        format!("{n} · {help}")
+    } else {
+        help.to_string()
+    }
+}
+
 /// A quiet line under a control: what it does, or a key (small, in italics).
 fn hint(ui: &mut egui::Ui, text: &str) {
     ui.label(RichText::new(text).size(11.0).italics().color(Color32::from_gray(150)));
@@ -939,6 +955,7 @@ impl MapEditor {
             dig: dig::DigTool::default(),
             blocks: blocks::BlockTool::default(),
             strokes: strokes::StrokeTool::default(),
+            vfx_place: vfx_place::VfxPlace::default(),
             solve: solve::Solve::default(),
             start_pick: Default::default(),
             publisher: Default::default(),
@@ -1327,6 +1344,7 @@ impl MapEditor {
         self.placed_vfx_stale = true;
         self.load_spawns();
         self.zone_sel = None;
+        self.vfx_place.sel = None;
         self.water_sel = None;
         self.walker = None;
         self.extra_changed = true;
@@ -1418,6 +1436,9 @@ impl MapEditor {
         self.need_props = true;
         self.need_trees = true;
         self.need_buildings = true;
+        // the systems the map and its props play of themselves (an undo taking one back, or
+        // a prop playing some): worked out again, those unchanged playing on
+        self.placed_vfx_stale = true;
     }
 
     /// Before a change: what Ctrl+Z goes back to.
@@ -1449,6 +1470,7 @@ impl MapEditor {
             d.unsolved.clear();
         }
         self.zone_sel = self.zone_sel.filter(|&i| i < self.map.zones.len());
+        self.vfx_place.sel = self.vfx_place.sel.filter(|&i| i < self.map.vfx.len());
         self.water_sel = self.water_sel.filter(|&i| i < self.spawns.underwater.len());
         self.selected = self.selected.filter(|&i| i < self.map.props.len());
         self.selected_building = self.selected_building.filter(|&i| i < self.map.buildings.len());
@@ -2298,6 +2320,7 @@ impl MapEditor {
         self.solve_hooks();
         self.ramp_hooks();
         self.jump_hooks();
+        self.vfx_place_hooks();
         // a pull request chosen to review: the app opens it in an editor of its own; the review
         // left: the app brings the editor back as it was parked
         if self.review_enter.is_some() {
@@ -2564,7 +2587,7 @@ impl MapEditor {
             ui.horizontal(|ui| {
                 for (tool, name, help) in row {
                     let n = Tool::ALL.iter().position(|t| t.0 == *tool).unwrap_or(0) + 1;
-                    let r = ui.add_sized([72.0, 22.0], egui::Button::selectable(self.tool == *tool, *name)).on_hover_text(format!("{n} · {help}"));
+                    let r = ui.add_sized([72.0, 22.0], egui::Button::selectable(self.tool == *tool, *name)).on_hover_text(tool_tip(n, help));
                     if r.clicked() {
                         self.tool = *tool;
                     }
@@ -2647,6 +2670,7 @@ impl MapEditor {
             Tool::Dig => self.dig_panel(ui),
             Tool::Blocks => self.blocks_panel(ui),
             Tool::Strokes => self.strokes_panel(ui),
+            Tool::Effects => self.vfx_place_panel(ui),
         }
         ui.add_space(8.0);
     }
@@ -3196,6 +3220,8 @@ impl MapEditor {
                 if self.jump.first.take().is_none() {
                     self.jump.selected = None;
                 }
+            } else if self.tool == Tool::Effects && self.vfx_place.sel.is_some() {
+                self.vfx_place.sel = None;
             } else {
                 self.selected = None;
             }
@@ -3212,6 +3238,10 @@ impl MapEditor {
                 self.remove_ramp(i);
             } else if let (Tool::Ground, true, Some(i)) = (self.tool, self.jump.on, self.jump.selected) {
                 self.remove_jump(i);
+            } else if self.tool == Tool::Effects {
+                if let Some(i) = self.vfx_place.sel {
+                    self.delete_vfx(i);
+                }
             } else if let Some(i) = self.selected_building.take() {
                 self.delete_building(i);
             } else {
@@ -3282,6 +3312,9 @@ impl MapEditor {
         }
         if self.tool != Tool::Blocks || !hovered {
             self.blocks.hit = None;
+        }
+        if self.tool != Tool::Effects || !hovered {
+            self.vfx_place.left();
         }
         // what's under the pointer
         self.plane_hit = None;
@@ -3457,6 +3490,11 @@ impl MapEditor {
             }
             Tool::Strokes => {
                 self.strokes_input(origin, dir, response.hovered(), primary_pressed, response.double_clicked());
+            }
+            Tool::Effects => {
+                // the ground point under the pointer, on its cell's level
+                let p = self.ground_hit.and_then(|(x, z)| Self::plane(origin, dir, self.cell_y(x, z))).map(|p| [p.x as f64, p.z as f64]);
+                self.vfx_place_view(p, primary_pressed && response.hovered(), primary_down, primary_released);
             }
             Tool::Select if self.tpl.capturing => {
                 self.capture_view(primary_pressed && response.hovered(), primary_down, primary_released);
@@ -3659,6 +3697,7 @@ impl MapEditor {
             Tool::Dig => self.dig_shapes(&mut overlays),
             Tool::Blocks => self.blocks_shapes(&mut overlays),
             Tool::Strokes => self.strokes_shapes(&mut overlays),
+            Tool::Effects => self.vfx_place_shapes(&mut overlays),
             Tool::Select | Tool::Zones | Tool::Events => {}
         }
         self.zones_shapes(&mut shapes);

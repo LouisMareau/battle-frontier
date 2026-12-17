@@ -133,3 +133,97 @@ fn a_vfx_clips_params_round_trip() {
     assert!(!to_text(&Clip::default()).contains("params"));
     assert!(CLIP_KINDS.contains(&"vfx") && CLIP_KINDS.last() == Some(&"vfx"));
 }
+
+/// A system file from before `placement`: a point, and written back without the new keys.
+const POINT_SYSTEM: &str = r#"{
+  "id": "spark",
+  "name": "Spark",
+  "duration": 2.0,
+  "loop": true,
+  "emitters": [
+    { "id": "a" }
+  ]
+}
+"#;
+
+/// An area system: its placement and area block beside its duration, loop and seed.
+const AREA_SYSTEM: &str = r#"{
+  "id": "motes",
+  "name": "Motes",
+  "duration": 0.0,
+  "loop": true,
+  "seed": 3,
+  "placement": "area",
+  "area": {
+    "distribute": "jittered",
+    "spacing": 2.0,
+    "jitter": 0.6,
+    "size": [16.0, 8.0]
+  },
+  "emitters": [
+    { "id": "a" }
+  ]
+}
+"#;
+
+#[test]
+fn a_point_and_an_area_system_write_back_byte_for_byte() {
+    let point: VfxSystem = serde_json::from_str(POINT_SYSTEM).unwrap();
+    assert!(!point.is_area() && point.placement.is_empty(), "an old file with no placement is a point");
+    assert_eq!(point.area, VfxArea::default());
+    assert_eq!(to_text(&point), POINT_SYSTEM);
+    let area: VfxSystem = serde_json::from_str(AREA_SYSTEM).unwrap();
+    assert!(area.is_area());
+    assert_eq!(area.area, VfxArea { distribute: "jittered".into(), spacing: 2.0, jitter: 0.6, size: [16.0, 8.0] });
+    assert_eq!(to_text(&area), AREA_SYSTEM);
+}
+
+#[test]
+fn a_map_entrys_size_is_written_only_when_given() {
+    let bare = MapVfx { system: "motes".into(), at: [8.0, 6.0], ..Default::default() };
+    assert_eq!(bare.size, [0.0, 0.0], "unwritten");
+    assert!(!to_text(&bare).contains("size"));
+    let read: MapVfx = serde_json::from_str(r#"{ "system": "motes", "at": [8.0, 6.0] }"#).unwrap();
+    assert_eq!(read, bare);
+    let sized = MapVfx { size: [16.0, 8.0], ..bare.clone() };
+    let text = to_text(&sized);
+    assert!(text.contains("\"size\": [16.0, 8.0]"), "{text}");
+    assert_eq!(serde_json::from_str::<MapVfx>(&text).unwrap(), sized);
+    let zero: MapVfx = serde_json::from_str(r#"{ "system": "motes", "at": [8.0, 6.0], "size": [0, 0] }"#).unwrap();
+    assert_eq!(zero, bare, "[0, 0] is unwritten");
+    assert!(!to_text(&zero).contains("size"));
+}
+
+/// What the check says of a 20 by 12 map's `vfx` entries, with the point `spark` and the
+/// area `motes` (16 by 8 unless the entry says) about.
+fn map_said(entries: Vec<MapVfx>) -> Vec<String> {
+    let mut c = Content::default();
+    c.vfx.put(serde_json::from_str(POINT_SYSTEM).unwrap(), Space::Content);
+    c.vfx.put(serde_json::from_str(AREA_SYSTEM).unwrap(), Space::Content);
+    let map = Map { id: "field".into(), width: 20, height: 12, vfx: entries, ..Default::default() };
+    c.check_map(&map, &Settings::default()).into_iter().filter(|p| p.contains(": vfx ")).collect()
+}
+
+fn entry(system: &str, at: [f64; 2], size: [f64; 2]) -> MapVfx {
+    MapVfx { system: system.into(), at, size, ..Default::default() }
+}
+
+#[test]
+fn a_map_entrys_size_is_over_0_on_both_sides() {
+    assert_eq!(map_said(vec![entry("motes", [10.0, 6.0], [0.0, 4.0])]), ["maps/field: vfx 0 (motes): size [0.0, 4.0]: over 0 on both sides"]);
+    assert_eq!(map_said(vec![entry("spark", [10.0, 6.0], [4.0, -1.0])]), ["maps/field: vfx 0 (spark): size [4.0, -1.0]: over 0 on both sides"]);
+    assert_eq!(map_said(vec![entry("motes", [10.0, 6.0], [4.0, 4.0]), entry("motes", [10.0, 6.0], [0.0, 0.0])]), Vec::<String>::new(), "written and over 0, or unwritten");
+}
+
+#[test]
+fn a_map_entrys_area_stays_on_the_map() {
+    // the system's own 16 by 8 round [10, 6] fits 20 by 12; moved 3 cells east it doesn't
+    assert_eq!(map_said(vec![entry("motes", [10.0, 6.0], [0.0; 2])]), Vec::<String>::new());
+    assert_eq!(map_said(vec![entry("motes", [13.0, 6.0], [0.0; 2])]), ["maps/field: vfx 0 (motes): its area at [13.0, 6.0], size [16.0, 8.0], reaches off the map"]);
+    // the entry's own size wins: 20 by 12 fills the map exactly, 4 by 14 is too deep
+    assert_eq!(map_said(vec![entry("motes", [10.0, 6.0], [20.0, 12.0])]), Vec::<String>::new());
+    assert_eq!(map_said(vec![entry("motes", [10.0, 6.0], [4.0, 14.0])]), ["maps/field: vfx 0 (motes): its area at [10.0, 6.0], size [4.0, 14.0], reaches off the map"]);
+    // a point system has no area to reach off; a centre off the map is said once, as before
+    assert_eq!(map_said(vec![entry("spark", [19.5, 0.5], [40.0, 40.0])]), Vec::<String>::new());
+    assert_eq!(map_said(vec![entry("motes", [21.0, 6.0], [0.0; 2])]), ["maps/field: vfx 0 (motes): at [21.0, 6.0], off the map"]);
+}

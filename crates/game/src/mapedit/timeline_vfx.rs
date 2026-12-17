@@ -189,6 +189,28 @@ mod tests {
         assert_eq!(at(&mut ed, 0.2).0, 0, "before the clip again");
     }
 
+    /// An area system's clip plays at the system's own size (a clip gives none), round the
+    /// actor it names and turned with them: its motes over the 6 by 2 rect in the actor's frame.
+    #[test]
+    fn an_area_systems_clip_plays_at_its_own_size() {
+        const MEADOW: &str = r##"{ "id": "meadow_check", "placement": "area", "area": { "size": [6, 2] }, "bounds": { "centre": [0, 1, 0], "extent": [1, 1, 1] },
+          "emitters": [{ "id": "motes", "max_particles": 64, "spawn": [{ "module": "spawn_burst", "count": 40 }],
+            "particle_spawn": [{ "module": "initial_position", "offset": [0, 0.5, 0] }, { "module": "initial_lifetime", "seconds": 2.0 }],
+            "renderers": [{ "type": "sprite", "texture": "#glow", "blend": "additive", "glow": 2 }] }] }"##;
+        let mut ed = editor(vec![Clip { what: "meadow_check".into(), ..vfx_clip("target", 0.0, 0.0) }]);
+        let mut c = (*ed.content).clone();
+        c.vfx.put(serde_json::from_str(MEADOW).unwrap(), content::Space::Content);
+        ed.content = Arc::new(c);
+        assert_eq!(at(&mut ed, 0.5).0, 40);
+        let (_, i) = ed.timeline_effects().unwrap().instances().next().unwrap();
+        assert_eq!(i.area(), Some([6.0, 2.0]));
+        let (feet, facing, _, _) = ed.tl_pose("target", 0.5);
+        let a = facing.to_radians();
+        assert_eq!(i.anchor(), Anchor { at: feet, forward: Vec3::new(-a.sin(), 0.0, a.cos()) }, "on the target, facing as they face");
+        let local = i.emitter("motes").unwrap().particles.position();
+        assert!(local.iter().all(|p| p.x.abs() <= 3.0 && p.z.abs() <= 1.0 && p.y == 0.5), "{local:?}");
+    }
+
     /// A clip with `seconds` stops its system then (the particles alive live on); a timeline
     /// with no vfx clip, or closed, has no systems.
     #[test]

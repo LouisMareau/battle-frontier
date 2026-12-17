@@ -61,38 +61,55 @@ impl MapEditor {
         self.placed_vfx_stale = true;
     }
 
-    /// The systems the map and its props play of themselves, spawned where they stand when
-    /// they've changed (those before let go): each with a seed of its own, its place among them.
-    /// The page's `vfxplaced` says how many play, written each time they're worked out.
+    /// The systems the map and its props play of themselves, worked out again when they've
+    /// changed, place by place: one whose system, parameters and rect are as they were plays on,
+    /// carried to where it now stands (`set_anchor`, no restart); any other is let go and
+    /// played anew, with the seed of its place among them, an area system over its rect
+    /// (`PlacedVfx::size`); those past the end are let go. A place keeps its key, or none where
+    /// the play was refused, so the keys stay in step with the places. The page's `vfxplaced`
+    /// says how many play, written each time they're worked out.
     fn spawn_placed_vfx(&mut self) {
         if !self.placed_vfx_stale {
             return;
         }
         self.placed_vfx_stale = false;
         let places = world::vfx_places::places(&self.map, &self.content, self.level_height);
+        let playing = |keys: &[Option<u64>]| keys.iter().flatten().count().to_string();
         if places == self.placed_vfx.0 {
             // nothing changed: they play on (none after none still says 0)
-            crate::platform::set_hook("vfxplaced", &self.placed_vfx.1.len().to_string());
+            crate::platform::set_hook("vfxplaced", &playing(&self.placed_vfx.1));
             return;
         }
+        if !places.is_empty() && self.systems.is_none() {
+            self.systems = Some(self.new_effects());
+        }
+        let (before, keys_before) = std::mem::take(&mut self.placed_vfx);
+        let mut keys = Vec::with_capacity(places.len());
         if let Some(fx) = self.systems.as_mut() {
-            for &key in &self.placed_vfx.1 {
-                if let Some(i) = fx.get_mut(key) {
-                    i.stop();
+            for (i, p) in places.iter().enumerate() {
+                let anchor = Anchor { at: p.at, forward: p.forward };
+                match before.get(i).zip(keys_before.get(i).copied().flatten()) {
+                    Some((q, key)) if q.system == p.system && q.params == p.params && q.size == p.size => {
+                        if let Some(inst) = fx.get_mut(key) {
+                            inst.set_anchor(anchor);
+                        }
+                        keys.push(Some(key));
+                    }
+                    was => {
+                        if let Some(inst) = was.and_then(|(_, key)| fx.get_mut(key)) {
+                            inst.stop();
+                        }
+                        keys.push(fx.play_sized(&p.system, &p.params, PLACED_SEEDS + i as u64, anchor, p.size));
+                    }
+                }
+            }
+            for &key in keys_before.iter().skip(places.len()).flatten() {
+                if let Some(inst) = fx.get_mut(key) {
+                    inst.stop();
                 }
             }
         }
-        let mut keys = vec![];
-        if !places.is_empty() {
-            if self.systems.is_none() {
-                self.systems = Some(self.new_effects());
-            }
-            let fx = self.systems.as_mut().expect("just made");
-            for (i, p) in places.iter().enumerate() {
-                keys.extend(fx.play(&p.system, &p.params, PLACED_SEEDS + i as u64, Anchor { at: p.at, forward: p.forward }));
-            }
-        }
-        crate::platform::set_hook("vfxplaced", &keys.len().to_string());
+        crate::platform::set_hook("vfxplaced", &playing(&keys));
         self.placed_vfx = (places, keys);
     }
 
@@ -222,6 +239,29 @@ mod tests {
       }]
     }"##;
 
+    /// An area system: a burst of 40 still motes living two seconds, each at its point of the
+    /// rect and half a cell up, over its own 6 by 2 cells.
+    const MEADOW: &str = r##"{
+      "id": "meadow_check",
+      "name": "Meadow",
+      "loop": true,
+      "duration": 0,
+      "placement": "area",
+      "area": { "size": [6, 2] },
+      "bounds": { "centre": [0, 1, 0], "extent": [1, 1, 1] },
+      "scalability": { "max_distance": 30 },
+      "emitters": [{
+        "id": "motes",
+        "max_particles": 64,
+        "spawn": [{ "module": "spawn_burst", "count": 40 }],
+        "particle_spawn": [
+          { "module": "initial_position", "offset": [0, 0.5, 0] },
+          { "module": "initial_lifetime", "seconds": 2.0 }
+        ],
+        "renderers": [{ "type": "sprite", "texture": "#glow", "blend": "additive", "glow": 2 }]
+      }]
+    }"##;
+
     fn editor() -> MapEditor {
         let mut c = content::Content::default();
         c.vfx.put(serde_json::from_str(MOTES).unwrap(), content::Space::Content);
@@ -321,6 +361,35 @@ mod tests {
         ed.map.props.clear();
         ed.tick_vfx(1.0 / 30.0);
         assert_eq!(crate::platform::hook("vfxplaced").as_deref(), Some("0"), "let go, then a map with none");
+    }
+
+    /// A map's area system plays over its entry's rect (the system's own where the entry gives
+    /// no size), each mote on the map's ground under it: those over the cells a level up stand a
+    /// level higher than those over the anchor's.
+    #[test]
+    fn a_maps_area_system_plays_over_its_rect_on_the_ground() {
+        let mut ed = editor();
+        let mut c = (*ed.content).clone();
+        c.vfx.put(serde_json::from_str(MEADOW).unwrap(), content::Space::Content);
+        ed.content = Arc::new(c);
+        // the cells from x 8 on a level up
+        for z in 0..16 {
+            for x in 8..16 {
+                ed.map.level[z * 16 + x] = 3;
+            }
+        }
+        let entry = |at: [f64; 2], size: [f64; 2]| content::MapVfx { system: "meadow_check".into(), at, size, ..Default::default() };
+        ed.map.vfx = vec![entry([7.0, 8.0], [6.0, 2.0]), entry([4.0, 12.0], [0.0, 0.0])];
+        ed.tick_vfx(1.0 / 30.0);
+        assert_eq!(crate::platform::hook("vfxplaced").as_deref(), Some("2"));
+        let played: Vec<(Option<[f32; 2]>, Vec<Vec3>)> = ed.systems().expect("they play").instances().map(|(_, i)| (i.area(), i.emitters().flat_map(|e| e.particles.position().iter().map(|p| i.anchor().to_world(*p)).collect::<Vec<_>>()).collect())).collect();
+        assert_eq!(played.iter().map(|p| p.0).collect::<Vec<_>>(), [Some([6.0, 2.0]), Some([6.0, 2.0])], "the entry's rect, else the system's own");
+        let (lh, wide) = (ed.level_height, &played[0].1);
+        assert!(wide.len() == 40 && wide.iter().all(|p| (4.0..=10.0).contains(&p.x) && (7.0..=9.0).contains(&p.z)), "over its rect: {wide:?}");
+        let (low, high): (Vec<&Vec3>, Vec<&Vec3>) = wide.iter().partition(|p| p.x < 8.0);
+        assert!(!low.is_empty() && !high.is_empty(), "{} low, {} high", low.len(), high.len());
+        assert!(low.iter().all(|p| (p.y - (2.0 * lh + 0.5)).abs() < 1e-5) && high.iter().all(|p| (p.y - (3.0 * lh + 0.5)).abs() < 1e-5), "on the ground under each: {wide:?}");
+        assert!(played[1].1.iter().all(|p| (1.0..=7.0).contains(&p.x) && (11.0..=13.0).contains(&p.z)), "its own 6 by 2 round its place");
     }
 
     /// Out of the camera's view a system isn't drawn; past its `max_distance` from where the

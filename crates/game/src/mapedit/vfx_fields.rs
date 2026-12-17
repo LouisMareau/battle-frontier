@@ -4,10 +4,10 @@
 //! over its rows: a module's inputs (a constant of the catalogue's type within its bounds, or a
 //! binding, from its "bind" menu: a user parameter or an attribute of its type that its lane can
 //! read, a range, a curve over the particle's life), a handler's event and `from`, a renderer's
-//! fields, and in the system's view the system's own duration, loop and seed and an emitter's
-//! particles and the shared emitter it extends. Each hands back the change it asks for; a field
-//! still being dragged or typed in says so (`Asked::ongoing`), and the panel makes the whole
-//! gesture one Undo step.
+//! fields, and in the system's view the system's own duration, loop, seed and placement (and an
+//! area's distribution, spacing, jitter and default size) and an emitter's particles and the
+//! shared emitter it extends. Each hands back the change it asks for; a field still being dragged
+//! or typed in says so (`Asked::ongoing`), and the panel makes the whole gesture one Undo step.
 
 use std::collections::BTreeMap;
 
@@ -333,13 +333,20 @@ pub(super) fn node_fields(ui: &mut egui::Ui, outer: Rect, view: &canvas::View, g
     out
 }
 
-/// A field of the system's own node (its duration, loop, seed) or of an emitter's box (its
-/// particles, the shared emitter it extends, from those there are).
+/// A field of the system's own node (its duration, loop, seed, placement and an area's
+/// distribution, spacing, jitter and default size) or of an emitter's box (its particles, the
+/// shared emitter it extends, from those there are).
 fn own_field(ui: &mut egui::Ui, key: &str, s: &VfxSystem, node: &str, field: &str, shared: &[String]) -> Option<(Value, bool)> {
+    let least = vfx_view::AREA_LEAST;
     match (s.emitter(node), field) {
         (None, "duration") => constant(ui, key, VfxPin::Of(VfxType::Float), &json!(s.duration), Some([0.0, content::VFX_MAX_SECONDS]), &[]),
         (None, "loop") => constant(ui, key, VfxPin::Of(VfxType::Bool), &json!(s.looping), None, &[]),
         (None, "seed") => constant(ui, key, VfxPin::Of(VfxType::Int), &json!(s.seed), Some([0.0, u32::MAX as f64]), &[]),
+        (None, "placement") => constant(ui, key, VfxPin::Of(VfxType::Enum), &json!(if s.placement.is_empty() { "point" } else { s.placement.as_str() }), None, &content::VFX_PLACEMENTS),
+        (None, "distribute") => constant(ui, key, VfxPin::Of(VfxType::Enum), &json!(s.area.distribution()), None, &content::VFX_DISTRIBUTIONS),
+        (None, "spacing") => constant(ui, key, VfxPin::Of(VfxType::Float), &json!(s.area.spacing), Some([least, f64::MAX]), &[]),
+        (None, "jitter") => constant(ui, key, VfxPin::Of(VfxType::Float), &json!(s.area.jitter), Some([0.0, 1.0]), &[]),
+        (None, "size") => constant(ui, key, VfxPin::Of(VfxType::Vec2), &json!(s.area.size), None, &[]),
         (Some(e), "particles") => constant(ui, key, VfxPin::Of(VfxType::Int), &json!(e.max_particles.unwrap_or(0)), Some([1.0, content::VFX_MAX_PARTICLES_EMITTER as f64]), &[]),
         (Some(e), "extends") => {
             let mut out = None;
@@ -560,6 +567,39 @@ mod tests {
         v.selected.insert(Item::Node("update".into()));
         fields(&ctx, &v, &g, &doc, &place, vec![]);
         assert!(platform::hook("uiVfxField_update_m1.while").is_none(), "two picked");
+    }
+
+    /// The System node picked: its placement has a field; an area's distribution, spacing, jitter
+    /// (jittered and edge only) and size have theirs, a point system shows none; a field set asks
+    /// for its field on the System node.
+    #[test]
+    fn the_system_nodes_placement_fields_lie_over_its_rows() {
+        let ctx = egui::Context::default();
+        crate::title::install_fonts(&ctx);
+        let place = Place::System;
+        let mut v = canvas::View::default();
+        (v.pan, v.zoom) = (egui::vec2(300.0, 40.0), 1.0);
+        v.selected = [Item::Node(vfx_view::SYSTEM.into())].into();
+        let drawn = |s: &VfxSystem| {
+            let doc = Doc::System(s.clone());
+            let g = view(&doc, &place, &content::Content::default());
+            fields(&ctx, &v, &g, &doc, &place, vec![]);
+            fields(&ctx, &v, &g, &doc, &place, vec![]);
+            ["placement", "distribute", "spacing", "jitter", "size"].map(|f| platform::hook(&format!("uiVfxField_System.{f}")).is_some())
+        };
+        let mut s = system();
+        assert_eq!(drawn(&s), [true, false, false, false, false], "a point system");
+        s.placement = "area".into();
+        assert_eq!(drawn(&s), [true, true, true, false, true], "a random area: no jitter");
+        s.area.distribute = "edge".into();
+        assert_eq!(drawn(&s), [true, true, true, true, true]);
+        // the loop's box ticked asks for the System node's loop
+        let doc = Doc::System(s.clone());
+        let g = view(&doc, &place, &content::Content::default());
+        let at = marked("uiVfxField_System.loop");
+        fields(&ctx, &v, &g, &doc, &place, vec![egui::Event::PointerMoved(at), press(at, true)]);
+        let asked = fields(&ctx, &v, &g, &doc, &place, vec![press(at, false)]);
+        assert_eq!(asked.iter().map(|a| a.edit.clone()).collect::<Vec<_>>(), [Edit::SetField { node: vfx_view::SYSTEM.into(), field: "loop".into(), value: json!(true) }]);
     }
 
     /// The parameters panel: Add and Delete ask for theirs; the namespaces are under it.

@@ -1109,6 +1109,13 @@ impl GameApp {
                         _ => {}
                     }
                 }
+                // the checks: the Effects tool's own (`vfxplace:<id>@x,z[~w,d]`, `vfxmove:<i>@x,z`,
+                // `vfxsize:<i>~w,d`, `vfxdel:<i>`, `vfxsel:<i>`), in the map editor
+                "vfxplace" | "vfxmove" | "vfxsize" | "vfxdel" | "vfxsel" => {
+                    if let Screen::Maps(ed) = &mut self.screen {
+                        ed.vfx_place_command(verb, arg);
+                    }
+                }
                 "levels" => {
                     if let Ok(lv) = arg.parse::<u8>() {
                         for s in self.party.iter_mut() {

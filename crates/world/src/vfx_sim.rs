@@ -14,6 +14,13 @@
 //! ground in with each step (`Instance::step_on`, `advance_on`: a `Ground`, which a closure
 //! `|x, z| height` is), and without one the ground is flat, level with the anchor.
 //!
+//! A system plays at its anchor's point, or over an area (`placement: "area"`, `Area`): a rect
+//! centred on the anchor in its frame, the system's own size unless the instance is given one
+//! (`Effects::play_sized`, `Instance::set_area`). Each new particle's `initial_position` then
+//! starts from a point of the rect drawn from the particle's own dice (`Area::point`), on the
+//! ground there (its height measured from the ground's under the anchor), so a point system
+//! draws nothing more and plays as it did; its bounds and its reach take in the rect.
+//!
 //! A step runs, in this order: the system's `spawn` lane (on its first step) and `update` lane;
 //! then each emitter in the record's order: its `spawn` lane (as it starts, and as each loop
 //! starts), its `update` lane, `particle_spawn` for each particle it spawns now (up to
@@ -40,7 +47,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use content::{Content, VfxBind, VfxEmitter, VfxFlipbook, VfxHandler, VfxLane, VfxModule, VfxNamespace, VfxPin, VfxRenderer, VfxSystem, VfxType, VFX_MAX_NESTING, VFX_MAX_PARTICLES_EMITTER, VFX_MAX_PARTICLES_SYSTEM, VFX_TYPES};
+use content::{Content, VfxArea, VfxBind, VfxEmitter, VfxFlipbook, VfxHandler, VfxLane, VfxModule, VfxNamespace, VfxPin, VfxRenderer, VfxSystem, VfxType, VFX_MAX_NESTING, VFX_MAX_PARTICLES_EMITTER, VFX_MAX_PARTICLES_SYSTEM, VFX_TYPES};
 use glam::Vec3;
 use serde_json::Value;
 
@@ -60,6 +67,9 @@ pub const DEFAULT_SIZE: f32 = 0.1;
 pub const MAX_EVENTS_A_STEP: usize = 256;
 /// Systems playing at once in one `Effects`, at most, nested ones counted.
 pub const MAX_INSTANCES: usize = 16;
+/// The most points of an area's lattice along one side of its rect (`Area::point`): a spacing
+/// finer than that spreads this many over the side instead, finer than any particle count shows.
+pub const MAX_LATTICE: u64 = 256;
 
 /// One step in seconds, as a particle moves by it.
 const DT: f32 = 1.0 / STEPS_A_SECOND as f32;
@@ -803,6 +813,8 @@ pub struct Program {
     pub duration: u64,
     pub looping: bool,
     pub seed: u64,
+    /// how an area system spreads its particles, at its own size (none: a point system)
+    pub area: Option<Area>,
     /// its user parameters, by name
     pub user: Vec<UserParam>,
     /// its own two lanes
@@ -817,9 +829,11 @@ impl Program {
     /// its own). Refused, with the path of what's wrong first, where it can't be played: an
     /// emitter extending one there isn't, or one that itself extends another; a module not in
     /// the catalogue or in a lane it doesn't stand in; an input it doesn't have or a value it
-    /// can't take; a user parameter or an attribute there isn't. The content check says all of
-    /// this and more (`from_content` refuses whatever it says).
+    /// can't take; a user parameter or an attribute there isn't; an area system's distribution
+    /// there isn't. The content check says all of this and more (`from_content` refuses
+    /// whatever it says).
     pub fn new(system: &VfxSystem, shared: &dyn Fn(&str) -> Option<VfxEmitter>) -> Result<Program, String> {
+        let area = if system.is_area() { Some(Area::of(&system.area)?) } else { None };
         let user = user_params(system)?;
         let c = Compiler { user: &user };
         let spawn = c.lane("", &system.spawn, VfxLane::SystemSpawn)?;
@@ -854,7 +868,7 @@ impl Program {
         }
         let steps = system.duration * f64::from(STEPS_A_SECOND) + 0.5;
         let duration = if steps > 0.0 { steps as u64 } else { 0 };
-        Ok(Program { record: system.clone(), duration, looping: system.looping, seed: system.seed, user, spawn, update, emitters })
+        Ok(Program { record: system.clone(), duration, looping: system.looping, seed: system.seed, area, user, spawn, update, emitters })
     }
 
     /// The system `id` of `content` made ready to play, its shared emitters from there too.
@@ -1178,6 +1192,122 @@ impl Ground for Flat {
     fn height(&self, _x: f32, _z: f32) -> f32 {
         self.0
     }
+}
+
+/// The longest side of an area's rect, and its widest spacing, in cells: past it a number is
+/// cut back, so every point drawn stays a finite number.
+const MAX_SIDE: f32 = 1e6;
+/// The finest spacing of an area's lattice, in cells (the content check wants one over 0).
+const MIN_SPACING: f32 = 1e-3;
+
+/// How an area system (`placement: "area"`) spreads its particles: over a rect `size` cells wide
+/// (its anchor's x) and deep (its z), centred on the anchor and turned with it, each new
+/// particle's point of it drawn from the particle's own dice as `distribute` says
+/// (`Area::point`). A program's is its record's `area`, its size the one played where no
+/// instance gives one; an instance's may have a size of its own (`Instance::set_area`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Area {
+    pub distribute: Distribute,
+    /// cells between neighbouring points (grid, jittered, edge)
+    pub spacing: f32,
+    /// how far a point strays from its lattice's: up to half of this times the spacing either
+    /// way, 0 to 1 (jittered, edge)
+    pub jitter: f32,
+    /// its width (x) and depth (z), cells
+    pub size: [f32; 2],
+}
+
+/// Where in its rect an area puts its particles (`content::VFX_DISTRIBUTIONS`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Distribute {
+    /// anywhere, evenly
+    Random,
+    /// on a lattice of points `spacing` apart, centred on the rect
+    Grid,
+    /// on the lattice, each point moved by up to half of `jitter` times the spacing each way
+    Jittered,
+    /// on its edge, at points about `spacing` apart all the way round (as many as fit, evenly),
+    /// each moved along the edge by up to half of `jitter` times their spacing
+    Edge,
+}
+
+impl Area {
+    /// A record's `area` as it plays: its numbers kept finite (a spacing over 0, a jitter 0 to
+    /// 1, sides of 0 or more; the content check refuses any other). Refused for a distribution
+    /// it doesn't know.
+    pub fn of(area: &VfxArea) -> Result<Area, String> {
+        let distribute = match area.distribution() {
+            "random" => Distribute::Random,
+            "grid" => Distribute::Grid,
+            "jittered" => Distribute::Jittered,
+            "edge" => Distribute::Edge,
+            other => return Err(format!("area.distribute \"{other}\": random, grid, jittered or edge")),
+        };
+        Ok(Area { distribute, spacing: kept(area.spacing, MIN_SPACING, MAX_SIDE), jitter: kept(area.jitter, 0.0, 1.0), size: area.size.map(side) })
+    }
+
+    /// A new particle's point of the rect, on its ground: x and z in the anchor's frame, drawn
+    /// from `dice` (random two draws, grid two, jittered four, edge two) and always within the
+    /// rect. The lattice is centred on the rect, as many points along a side as fit `spacing`
+    /// apart (at most `MAX_LATTICE`); the edge is walked from its corner at the least x and z,
+    /// along x first, at points about `spacing` apart (as many as fit round it, evenly).
+    pub fn point(&self, dice: &mut Dice) -> (f32, f32) {
+        let ([w, d], s) = (self.size, self.spacing);
+        let (x, z) = match self.distribute {
+            Distribute::Random => ((unit(dice) - 0.5) * w, (unit(dice) - 0.5) * d),
+            Distribute::Grid => (lattice_point(w, s, dice), lattice_point(d, s, dice)),
+            Distribute::Jittered => {
+                let (x, z) = (lattice_point(w, s, dice), lattice_point(d, s, dice));
+                let stray = self.jitter * s;
+                (x + (unit(dice) - 0.5) * stray, z + (unit(dice) - 0.5) * stray)
+            }
+            Distribute::Edge => {
+                let round = 2.0 * (w + d);
+                let n = ((round / s) as u64).clamp(1, 4 * MAX_LATTICE);
+                let step = round / n as f32;
+                // how far round from the corner, moved along the edge and kept to the loop (by
+                // adding and taking away: `%` may call fmod)
+                let mut t = dice.below(n) as f32 * step + (unit(dice) - 0.5) * self.jitter * step;
+                if t < 0.0 {
+                    t += round;
+                } else if t >= round {
+                    t -= round;
+                }
+                let (hw, hd) = (w * 0.5, d * 0.5);
+                if t < w {
+                    (t - hw, -hd)
+                } else if t < w + d {
+                    (hw, t - w - hd)
+                } else if t < 2.0 * w + d {
+                    (hw - (t - w - d), hd)
+                } else {
+                    (-hw, hd - (t - 2.0 * w - d))
+                }
+            }
+        };
+        let (hw, hd) = (w * 0.5, d * 0.5);
+        (x.max(-hw).min(hw), z.max(-hd).min(hd))
+    }
+}
+
+/// A side of an area's rect as it plays, in cells: 0 or more, and finite.
+fn side(cells: f64) -> f32 {
+    kept(cells, 0.0, MAX_SIDE)
+}
+
+/// A number of an area (a record's, or an instance's size) kept from `lo` to `hi` as the step
+/// takes it (a NaN: `lo`), so every point drawn from it is a finite number.
+fn kept(x: f64, lo: f32, hi: f32) -> f32 {
+    if x.is_nan() { lo } else { (x as f32).clamp(lo, hi) }
+}
+
+/// A point of a lattice along a side `len` cells long, centred on it, its points `spacing`
+/// apart (as many as fit; past `MAX_LATTICE`, that many spread over the side), drawn from
+/// `dice` (one draw).
+fn lattice_point(len: f32, spacing: f32, dice: &mut Dice) -> f32 {
+    let fit = (len / spacing) as u64 + 1;
+    let (n, step) = if fit > MAX_LATTICE { (MAX_LATTICE, len / (MAX_LATTICE - 1) as f32) } else { (fit, spacing) };
+    (dice.below(n) as f32 - (n - 1) as f32 * 0.5) * step
 }
 
 /// The fixed step's pace: a frame's time in, whole steps out (`advance`), at most
@@ -1702,14 +1832,17 @@ pub struct Stage {
     pub particles: usize,
 }
 
-/// A system playing: its program, its user parameters' values, its seed, where it plays, its
-/// clock and every emitter's particles.
+/// A system playing: its program, its user parameters' values, its seed, where it plays (an
+/// area system over a rect round there), its clock and every emitter's particles.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Instance {
     program: Arc<Program>,
     /// the program's seed and the instance's, mixed: every stream starts from it
     seed: u64,
     anchor: Anchor,
+    /// an area system's rect round the anchor, at the program's size or its own (none: a point
+    /// system)
+    area: Option<Area>,
     engine: Engine,
     /// by the program's user parameters
     user: Vec<Val>,
@@ -1736,7 +1869,8 @@ pub struct Instance {
 impl Instance {
     /// `program` spawned with `params` (a clip's: each a constant of its user parameter's type;
     /// one the system lacks, or a value it can't take, leaves the default), `seed` (the
-    /// instance's, salting the system's, never the clock) and `anchor`.
+    /// instance's, salting the system's, never the clock) and `anchor`; an area system over a
+    /// rect of its own size (`set_area` gives another).
     pub fn new(program: Arc<Program>, params: &BTreeMap<String, Value>, seed: u64, anchor: Anchor) -> Instance {
         let seed = program.seed ^ seed;
         let user = program.user.iter().map(|p| params.get(&p.name).and_then(|v| p.read(v)).unwrap_or(p.default)).collect();
@@ -1756,6 +1890,7 @@ impl Instance {
         }
         Instance {
             dice: Dice::run(seed, SYSTEM_STREAM),
+            area: program.area,
             program,
             seed,
             anchor,
@@ -1775,11 +1910,12 @@ impl Instance {
     }
 
     /// Back at its first step with nothing alive (a dormant system come back within reach): the
-    /// same seed, user parameters, anchor, stage and depth.
+    /// same seed, user parameters, anchor and area, stage and depth.
     pub fn restart(&mut self) {
         // an emitter on the GPU stays there, its pool emptied (a new generation)
         let gpu: Vec<Option<u64>> = self.emitters.iter().map(|e| e.gpu.as_ref().map(|g| g.generation + 1)).collect();
         let mut fresh = Instance::new(Arc::clone(&self.program), &BTreeMap::new(), self.program.seed ^ self.seed, self.anchor);
+        fresh.area = self.area;
         fresh.user = std::mem::take(&mut self.user);
         fresh.engine = self.engine;
         fresh.depth = self.depth;
@@ -1842,10 +1978,15 @@ impl Instance {
     }
 
     /// The box its record says it stays within (`bounds`) placed at its anchor, as a box of the
-    /// world along its axes: its centre and half its size each way.
+    /// world along its axes: its centre and half its size each way. An area system's is wider
+    /// and deeper by half its rect's (its height the record's: the ground's rise and fall under
+    /// the rect is the author's to leave room for).
     pub fn bounds(&self) -> (Vec3, Vec3) {
         let (b, f) = (&self.program.record.bounds, Frame::of(&self.anchor));
-        let e = Vec3::new(b.extent[0] as f32, b.extent[1] as f32, b.extent[2] as f32);
+        let mut e = Vec3::new(b.extent[0] as f32, b.extent[1] as f32, b.extent[2] as f32);
+        if let Some(a) = &self.area {
+            e += Vec3::new(a.size[0] * 0.5, 0.0, a.size[1] * 0.5);
+        }
         let centre = f.world(Vec3::new(b.centre[0] as f32, b.centre[1] as f32, b.centre[2] as f32));
         (centre, Vec3::new(f.right.x.abs() * e.x + f.forward.x.abs() * e.z, e.y, f.right.z.abs() * e.x + f.forward.z.abs() * e.z))
     }
@@ -1872,10 +2013,34 @@ impl Instance {
     }
 
     /// Whether it's within reach of `focus` (the camera's target): beyond its max distance it's
-    /// dormant.
+    /// dormant. An area system's is measured from the nearest point of its rect, so a wide one
+    /// plays while the camera looks at its edge.
     pub fn in_reach(&self, focus: Vec3) -> bool {
         let d = self.max_distance();
-        d <= 0.0 || (self.anchor.at - focus).length() <= d
+        d <= 0.0 || self.away(focus) <= d
+    }
+
+    /// How far `focus` is from where it plays: its anchor, or the nearest point of an area's
+    /// rect (along the ground, and up).
+    fn away(&self, focus: Vec3) -> f32 {
+        let Some(a) = &self.area else { return (self.anchor.at - focus).length() };
+        let way = self.anchor.local_way(focus - self.anchor.at);
+        let (hw, hd) = (a.size[0] * 0.5, a.size[1] * 0.5);
+        Vec3::new(way.x - way.x.max(-hw).min(hw), way.y, way.z - way.z.max(-hd).min(hd)).length()
+    }
+
+    /// The rect an area system spreads its particles over, centred on its anchor and turned with
+    /// it: its width (the anchor's x) and depth (its z), cells; none for a point system.
+    pub fn area(&self) -> Option<[f32; 2]> {
+        self.area.map(|a| a.size)
+    }
+
+    /// An area system's rect, `size` cells wide (x) and deep (z) round its anchor (each side 0
+    /// or more), for the particles it spawns from now on; a point system takes none.
+    pub fn set_area(&mut self, size: [f64; 2]) {
+        if let Some(a) = &mut self.area {
+            a.size = size.map(side);
+        }
     }
 
     /// A system spawned from its record (`Program::new`).
@@ -2078,8 +2243,9 @@ impl Instance {
     /// `step_on`, spawning at most `budget` particles (what's left of the frame's cap), taken
     /// from it. Each emitter spawns as far as its own cap, its system's (`VFX_MAX_PARTICLES_SYSTEM`
     /// alive in all) and the budget let it: spawning pauses at a cap, and nothing alive is
-    /// killed to make room. Its spawns first, then what its events drove, each new particle
-    /// placed where its event was. The step's events are handled as it ends (`handle`).
+    /// killed to make room. Its spawns first (an area system's each at a point of its rect),
+    /// then what its events drove, each new particle placed where its event was. The step's
+    /// events are handled as it ends (`handle`).
     pub fn step_within(&mut self, ground: &dyn Ground, budget: &mut usize) {
         let program = Arc::clone(&self.program);
         let clock = self.clock;
@@ -2089,6 +2255,8 @@ impl Instance {
         let mut alive = self.alive();
         let mut queue = Queue::default();
         let mut reads = Reads::of(&program, &self.user, &self.engine, clock, self.seed, &self.anchor, ground);
+        // an area's rect, its points' heights measured from the ground under the anchor
+        let area = self.area.map(|a| (a, ground.height(self.anchor.at.x, self.anchor.at.z)));
         let trace = &mut self.trace;
         if clock == 0 {
             for op in &program.spawn {
@@ -2131,6 +2299,8 @@ impl Instance {
             let mut room = ps.cap.saturating_sub(here).min((VFX_MAX_PARTICLES_SYSTEM as usize).saturating_sub(alive)).min(*budget);
             let mut new = 0;
             for (n, origin) in std::iter::once((wanted, None)).chain(driven.into_iter().map(|(n, at)| (n, Some(at)))) {
+                // what an event drove starts where the event was, at no point of the rect
+                reads.area = if origin.is_none() { area } else { None };
                 let n = (n as usize).min(room);
                 for _ in 0..n {
                     let i = ps.push(Dice::new(st.dice.next_u64()));
@@ -2327,6 +2497,9 @@ struct Reads<'a> {
     /// the anchor's frame, for the ground under a particle
     frame: Frame,
     ground: &'a dyn Ground,
+    /// where the particles spawning now start: at a point of an area's rect, measured from the
+    /// ground's height under the anchor (none: at the anchor, or where their event was)
+    area: Option<(Area, f32)>,
 }
 
 impl<'a> Reads<'a> {
@@ -2334,7 +2507,16 @@ impl<'a> Reads<'a> {
         let within = program.within(clock);
         let t = if program.duration > 0 { (within as f32 / program.duration as f32).min(1.0) } else { 0.0 };
         let scale = spawn_scale(program, engine.quality);
-        Reads { user, engine, age: seconds(clock), emitter_age: seconds(within), t, alive: 0, scale, seed, frame: Frame::of(anchor), ground }
+        Reads { user, engine, age: seconds(clock), emitter_age: seconds(within), t, alive: 0, scale, seed, frame: Frame::of(anchor), ground, area: None }
+    }
+
+    /// A new particle's point of the area's rect (`Area::point`, from its dice), on the ground
+    /// there: in the anchor's frame, its height the ground's there less the ground's under the
+    /// anchor (`centre`), so on flat ground it's level with the anchor.
+    fn on_area(&self, area: &Area, centre: f32, dice: &mut Dice) -> Vec3 {
+        let (x, z) = area.point(dice);
+        let w = self.frame.world(Vec3::new(x, 0.0, z));
+        Vec3::new(x, self.ground.height(w.x, w.z) - centre, z)
     }
 
     /// Whether a particle going to `next` (in the anchor's frame) ends up under the ground, and
@@ -2448,9 +2630,11 @@ fn particle_op(op: &Op, reads: &Reads, ps: &mut Particles, i: usize, dice: &mut 
         }
         // spread evenly through its shape, around `offset`: a sphere of `radius`; a box of
         // edges `size`; a disc of `radius` on the ground; a cone `size.y` high, its tip at the
-        // offset, opening up to `radius` across
+        // offset, opening up to `radius` across. An area system's particle stands at its point
+        // of the rect first (drawn before the shape), the offset and the shape round that
         Module::InitialPosition { shape, radius, size, offset } => {
             let (shape, radius, size, offset) = (read(shape).name(), read(radius).float().max(0.0), read(size).vec3(), read(offset).vec3());
+            let base = reads.area.map(|(area, centre)| reads.on_area(&area, centre, dice));
             let at = match shape {
                 SPHERE => direction(dice) * (radius * largest(dice, 3)),
                 BOX => Vec3::new(unit(dice) - 0.5, unit(dice) - 0.5, unit(dice) - 0.5) * size,
@@ -2466,7 +2650,7 @@ fn particle_op(op: &Op, reads: &Reads, ps: &mut Particles, i: usize, dice: &mut 
                 // a point
                 _ => Vec3::ZERO,
             };
-            ps.position[i] = offset + at;
+            ps.position[i] = base.map_or(offset + at, |b| b + offset + at);
         }
         // `speed` along a way by shape: within `angle` degrees of `axis` (a cone, spread evenly),
         // toward `toward` from where it is (`axis` with none, or when it's there), any way at all
@@ -2655,15 +2839,25 @@ impl Effects {
         (Effects::new(programs, quality), problems)
     }
 
-    /// Plays system `id` with `params`, `seed` and `anchor` (as `Instance::new`): its key, or none
-    /// when `MAX_INSTANCES` play already or it has no such system.
+    /// Plays system `id` with `params`, `seed` and `anchor` (as `Instance::new`, an area system
+    /// at its own size): its key, or none when `MAX_INSTANCES` play already or it has no such
+    /// system.
     pub fn play(&mut self, id: &str, params: &BTreeMap<String, Value>, seed: u64, anchor: Anchor) -> Option<u64> {
+        self.play_sized(id, params, seed, anchor, None)
+    }
+
+    /// `play`, an area system over a rect `size` cells wide (x) and deep (z) round the anchor
+    /// (`Instance::set_area`; none: its own size). A point system takes no size.
+    pub fn play_sized(&mut self, id: &str, params: &BTreeMap<String, Value>, seed: u64, anchor: Anchor, size: Option<[f64; 2]>) -> Option<u64> {
         let program = self.library.get(id).cloned().filter(|_| self.live.len() < MAX_INSTANCES);
         let Some(program) = program else {
             self.refused += 1;
             return None;
         };
         let mut i = Instance::new(program, params, seed, anchor);
+        if let Some(size) = size {
+            i.set_area(size);
+        }
         i.engine.quality = self.quality.particles;
         self.place(&mut i);
         Some(self.push(i))
@@ -2762,12 +2956,13 @@ impl Effects {
         }
     }
 
-    /// One step of every system playing, nearest the focus first (then the oldest), out of what's
-    /// left of the frame cap; then the nested systems they asked for, and the done let go.
+    /// One step of every system playing, nearest the focus first (then the oldest; an area by
+    /// its rect's nearest point), out of what's left of the frame cap; then the nested systems
+    /// they asked for, and the done let go.
     pub fn step(&mut self, ground: &dyn Ground) {
         let focus = self.focus;
         let mut order: Vec<usize> = (0..self.live.len()).collect();
-        let away = |i: &Instance| (i.anchor.at - focus).length();
+        let away = |i: &Instance| i.away(focus);
         order.sort_by(|&a, &b| away(&self.live[a].1).total_cmp(&away(&self.live[b].1)).then(self.live[a].0.cmp(&self.live[b].0)));
         let mut budget = self.quality.frame_cap().saturating_sub(self.alive());
         let mut nests = vec![];

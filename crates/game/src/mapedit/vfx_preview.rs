@@ -157,7 +157,7 @@ fn span(duration: f64) -> f32 {
 
 /// A user parameter's slider (or box), changing `value`: whether it changed. Types with no
 /// slider (vectors, colours) say so.
-fn param_field(ui: &mut egui::Ui, name: &str, p: &VfxParam, value: &mut Value) -> bool {
+pub(super) fn param_field(ui: &mut egui::Ui, name: &str, p: &VfxParam, value: &mut Value) -> bool {
     let range = |lo: f64, hi: f64| (p.min.as_ref().and_then(|n| n.as_f64()).unwrap_or(lo), p.max.as_ref().and_then(|n| n.as_f64()).unwrap_or(hi));
     let r = match p.kind() {
         Some(VfxType::Float) => {

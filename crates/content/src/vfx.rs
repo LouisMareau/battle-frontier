@@ -54,6 +54,10 @@ pub const VFX_BLENDS: [&str; 3] = ["alpha", "additive", "cutout"];
 pub const VFX_FACINGS: [&str; 4] = ["camera", "upright", "velocity", "ground"];
 pub const VFX_PIXEL_STYLES: [&str; 3] = ["auto", "smooth", "dither"];
 pub const VFX_FLIPBOOK_MODES: [&str; 2] = ["by_age", "loop"];
+/// How an instance of a system is placed (`placement`): at its anchor, or over a rect round it.
+pub const VFX_PLACEMENTS: [&str; 2] = ["point", "area"];
+/// How an area system spreads its particles over its rect (`area.distribute`).
+pub const VFX_DISTRIBUTIONS: [&str; 4] = ["random", "grid", "jittered", "edge"];
 /// A particle light is a point light.
 pub const VFX_LIGHT_KINDS: [&str; 1] = ["point"];
 /// What an event handler can do.
@@ -81,6 +85,14 @@ pub struct VfxSystem {
     /// salts every random draw, with the seed of the instance playing it (never the clock)
     #[serde(skip_serializing_if = "is_default")]
     pub seed: u64,
+    /// how an instance is placed: "point" (unwritten), at its anchor, or "area", its particles
+    /// spread over a rect centred on the anchor as `area` says (`VFX_PLACEMENTS`)
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub placement: String,
+    /// how an area system spreads its particles, and its size where no instance gives one
+    /// (kept as written, and inert, on a point system)
+    #[serde(skip_serializing_if = "is_default")]
+    pub area: VfxArea,
     /// the box it stays within: not drawn while the camera can't see it
     #[serde(skip_serializing_if = "is_default")]
     pub bounds: VfxBounds,
@@ -127,6 +139,12 @@ pub struct VfxNote {
 }
 
 impl VfxSystem {
+    /// Whether an instance spreads its particles over an area (`placement: "area"`), rather
+    /// than playing at its anchor's point (unwritten, "point", or a word the check refuses).
+    pub fn is_area(&self) -> bool {
+        self.placement == "area"
+    }
+
     /// One of its own two lanes (none for an emitter's: those are on its emitters).
     pub fn lane(&self, lane: VfxLane) -> &[VfxModule] {
         match lane {
@@ -280,6 +298,50 @@ pub struct VfxBounds {
 impl Default for VfxBounds {
     fn default() -> Self {
         VfxBounds { centre: [0.0; 3], extent: [1.0; 3] }
+    }
+}
+
+/// How an area system (`placement: "area"`) spreads its particles over its rect, `size` cells
+/// wide (x) and deep (z) round its anchor: each new particle at a point `distribute` draws
+/// ("random" unwritten; `VFX_DISTRIBUTIONS`), on a lattice `spacing` cells apart for grid,
+/// jittered and edge, moved by up to `jitter` (0 to 1) of the spacing for jittered and edge.
+/// `size` is the system's own, played where no instance gives one (a clip, a prop's entry,
+/// `vfx:`); a map entry's `size` wins. Every field is left out when it's the default.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VfxArea {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub distribute: String,
+    #[serde(skip_serializing_if = "VfxArea::is_default_spacing")]
+    pub spacing: f64,
+    #[serde(skip_serializing_if = "VfxArea::is_default_jitter")]
+    pub jitter: f64,
+    #[serde(skip_serializing_if = "VfxArea::is_default_size")]
+    pub size: [f64; 2],
+}
+
+impl Default for VfxArea {
+    fn default() -> Self {
+        VfxArea { distribute: String::new(), spacing: 1.0, jitter: 0.5, size: [8.0; 2] }
+    }
+}
+
+impl VfxArea {
+    /// The distribution it plays: "random" when unwritten.
+    pub fn distribution(&self) -> &str {
+        if self.distribute.is_empty() { "random" } else { &self.distribute }
+    }
+
+    fn is_default_spacing(v: &f64) -> bool {
+        *v == VfxArea::default().spacing
+    }
+
+    fn is_default_jitter(v: &f64) -> bool {
+        *v == VfxArea::default().jitter
+    }
+
+    fn is_default_size(v: &[f64; 2]) -> bool {
+        *v == VfxArea::default().size
     }
 }
 
@@ -1488,6 +1550,22 @@ impl VfxSystem {
         if !(0.0..=VFX_MAX_SECONDS).contains(&self.duration) {
             c.say(format!("duration {} s: 0 to {VFX_MAX_SECONDS}", self.duration));
         }
+        if !self.placement.is_empty() && !VFX_PLACEMENTS.contains(&self.placement.as_str()) {
+            c.say(format!("placement \"{}\": {}", self.placement, either(&VFX_PLACEMENTS)));
+        }
+        let area = &self.area;
+        if !area.distribute.is_empty() && !VFX_DISTRIBUTIONS.contains(&area.distribute.as_str()) {
+            c.say(format!("area.distribute \"{}\": {}", area.distribute, either(&VFX_DISTRIBUTIONS)));
+        }
+        if area.spacing <= 0.0 {
+            c.say(format!("area.spacing {} cells: over 0", area.spacing));
+        }
+        if !(0.0..=1.0).contains(&area.jitter) {
+            c.say(format!("area.jitter {}: 0 to 1", area.jitter));
+        }
+        if area.size.iter().any(|&e| e <= 0.0) {
+            c.say(format!("area.size {:?}: over 0 on both sides", area.size));
+        }
         if self.user.len() > VFX_MAX_USER {
             c.say(format!("{} user parameters: {VFX_MAX_USER} at most", self.user.len()));
         }
@@ -2449,6 +2527,72 @@ mod tests {
         let user: Map<String, Value> = (0..33).map(|i| (format!("P{i}"), json!({ "type": "bool", "default": false }))).collect();
         let many = system(json!({ "id": "many", "duration": 1.0, "user": user, "emitters": [{ "id": "a" }] }));
         assert_eq!(said(&many, &[], &[]), ["33 user parameters: 32 at most"]);
+    }
+
+    /// A placed system: `placement` and its `area` block, each line on its own.
+    fn placed(placement: &str, area: Value) -> Vec<String> {
+        said(&system(json!({ "id": "placed", "duration": 1.0, "placement": placement, "area": area, "emitters": [{ "id": "a" }] })), &[], &[])
+    }
+
+    #[test]
+    fn a_placement_is_a_point_or_an_area() {
+        assert_eq!(placed("ring", json!({})), ["placement \"ring\": point or area"]);
+        for ok in ["", "point", "area"] {
+            assert_eq!(placed(ok, json!({})), Vec::<String>::new(), "{ok:?}");
+        }
+    }
+
+    #[test]
+    fn an_areas_distribution_is_one_of_four() {
+        assert_eq!(placed("area", json!({ "distribute": "ring" })), ["area.distribute \"ring\": random, grid, jittered or edge"]);
+        for ok in VFX_DISTRIBUTIONS {
+            assert_eq!(placed("area", json!({ "distribute": ok })), Vec::<String>::new(), "{ok}");
+        }
+    }
+
+    #[test]
+    fn an_areas_spacing_is_over_0() {
+        assert_eq!(placed("area", json!({ "spacing": 0 })), ["area.spacing 0 cells: over 0"]);
+        assert_eq!(placed("area", json!({ "spacing": -2 })), ["area.spacing -2 cells: over 0"]);
+        assert_eq!(placed("area", json!({ "spacing": 0.25 })), Vec::<String>::new());
+    }
+
+    #[test]
+    fn an_areas_jitter_is_0_to_1() {
+        assert_eq!(placed("area", json!({ "jitter": 1.5 })), ["area.jitter 1.5: 0 to 1"]);
+        assert_eq!(placed("area", json!({ "jitter": -0.1 })), ["area.jitter -0.1: 0 to 1"]);
+        for ok in [0.0, 1.0] {
+            assert_eq!(placed("area", json!({ "jitter": ok })), Vec::<String>::new(), "{ok}");
+        }
+    }
+
+    #[test]
+    fn an_areas_size_is_over_0_on_both_sides() {
+        assert_eq!(placed("area", json!({ "size": [0, 4] })), ["area.size [0.0, 4.0]: over 0 on both sides"]);
+        assert_eq!(placed("area", json!({ "size": [4, -1] })), ["area.size [4.0, -1.0]: over 0 on both sides"]);
+        // a block on a point system is inert but still checked: the author may switch it back
+        assert_eq!(placed("point", json!({ "size": [0, 4] })), ["area.size [0.0, 4.0]: over 0 on both sides"]);
+    }
+
+    #[test]
+    fn a_placement_and_its_area_read_and_write_back_as_written() {
+        // unwritten: a point, and nothing written back
+        let s = system(json!({ "id": "p", "duration": 1.0, "emitters": [] }));
+        assert_eq!((s.placement.as_str(), s.is_area(), &s.area), ("", false, &VfxArea::default()));
+        assert_eq!(s.area.distribution(), "random");
+        assert_eq!(serde_json::to_value(&s).unwrap(), json!({ "id": "p", "name": "", "duration": 1.0, "emitters": [] }));
+        // the defaults written out are left out, but a written "point" and "random" stay
+        let all = json!({ "id": "p", "name": "", "duration": 1.0, "placement": "point", "area": { "distribute": "random", "spacing": 1.0, "jitter": 0.5, "size": [8.0, 8.0] }, "emitters": [] });
+        let s = system(all);
+        assert!(!s.is_area());
+        assert_eq!(serde_json::to_value(&s).unwrap(), json!({ "id": "p", "name": "", "duration": 1.0, "placement": "point", "area": { "distribute": "random" }, "emitters": [] }));
+        let s = system(json!({ "id": "p", "duration": 1.0, "area": { "spacing": 1.0, "jitter": 0.5, "size": [8, 8] }, "emitters": [] }));
+        assert_eq!(serde_json::to_value(&s).unwrap(), json!({ "id": "p", "name": "", "duration": 1.0, "emitters": [] }), "an area block of defaults is left out whole");
+        // an area, in part: the rest from the defaults, written back as read
+        let s = system(json!({ "id": "a", "duration": 0.0, "loop": true, "placement": "area", "area": { "distribute": "jittered", "size": [16, 4] }, "emitters": [] }));
+        assert!(s.is_area());
+        assert_eq!(s.area, VfxArea { distribute: "jittered".into(), spacing: 1.0, jitter: 0.5, size: [16.0, 4.0] });
+        assert_eq!(serde_json::to_value(&s).unwrap()["area"], json!({ "distribute": "jittered", "size": [16.0, 4.0] }));
     }
 
     #[test]

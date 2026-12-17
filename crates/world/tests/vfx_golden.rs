@@ -13,6 +13,9 @@
 //! docs/research/vfx-niagara-mapping.md D4 (`fireflies`, `fireball`), as written there but for
 //! `fireball`'s ribbon renderer, which is left out: ribbons come later and the content check
 //! refuses one. A renderer draws nothing in the step, so the lines are the same either way.
+//! Then four made up for docs/research/vfx-placement.md, an area system for each distribution
+//! (`area_random`, `area_grid`, `area_jittered`, `area_edge`), one played at a `size` of its
+//! case's own rather than the system's.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -62,8 +65,9 @@ fn lines(step: u64, fx: &Effects, out: &mut Vec<String>) {
     }
 }
 
-/// A case played: its system from `systems`, its user parameters, seed and place, the stage's
-/// night and target, the ground flat at its feet; the lines at each of its sampled steps.
+/// A case played: its system from `systems`, its user parameters, seed and place (and an area
+/// system's size, if it gives one), the stage's night and target, the ground flat at its feet;
+/// the lines at each of its sampled steps.
 fn play(case: &Value, systems: &[VfxSystem]) -> Vec<String> {
     let none = |_: &str| -> Option<VfxEmitter> { None };
     let library = systems.iter().map(|s| Arc::new(Program::new(s, &none).unwrap_or_else(|e| panic!("{}: {e}", s.id))));
@@ -75,7 +79,8 @@ fn play(case: &Value, systems: &[VfxSystem]) -> Vec<String> {
     let mut fx = Effects::new(library, quality);
     let params: BTreeMap<String, Value> = case["params"].as_object().map(|o| o.clone().into_iter().collect()).unwrap_or_default();
     let at = vec3(&case["at"]);
-    let key = fx.play(case["play"].as_str().unwrap(), &params, case["seed"].as_u64().unwrap(), Anchor::at(at)).expect("it plays");
+    let size = case["size"].as_array().map(|s| [0, 1].map(|k| s[k].as_f64().unwrap()));
+    let key = fx.play_sized(case["play"].as_str().unwrap(), &params, case["seed"].as_u64().unwrap(), Anchor::at(at), size).expect("it plays");
     let engine = &case["engine"];
     let stage = Engine { night: engine["night"].as_bool().unwrap_or(false), target: vec3(&engine["target"]), ..Engine::default() };
     fx.get_mut(key).unwrap().set_engine(Engine { quality: quality.particles, ..stage });
@@ -150,6 +155,25 @@ fn the_pinned_cases_show_what_they_are_for() {
     let ball = case("fireball_nests_fire_burst");
     assert!(ball.iter().any(|l| l.contains(" fire_burst#1 hash ")), "the fire burst it nests, one deep");
     assert!(ball.iter().any(|l| l.contains(" fireball head ")) && ball.iter().any(|l| l.contains(" fire_burst sparks ")));
+    // each area case's eight motes start over its rect round its place, each within a disc of
+    // 0.3 round its point (and a step's drift): anywhere in it, on the grid's lattice 2 apart,
+    // over the case's own 6 by 10 cells, on the rect's edge
+    let motes = |name: &str, system: &str| -> Vec<(f32, f32)> {
+        let lines = case(name);
+        let first: Vec<&String> = lines.iter().filter(|l| l.starts_with(&format!("1 {system} motes "))).collect();
+        first.iter().map(|l| l.split_whitespace().skip(4).take(3).map(|x| x.parse().unwrap()).collect::<Vec<f32>>()).map(|p| (p[0], p[2])).collect()
+    };
+    let near = 0.35;
+    let random = motes("area_random", "area_random");
+    assert!(random.len() == 8 && random.iter().all(|(x, z)| (x - 4.0).abs() <= 6.0 + near && (z + 2.0).abs() <= 4.0 + near), "{random:?}");
+    let grid = motes("area_grid", "area_grid");
+    let lattice = |v: f32| (v - 2.0 * (v / 2.0).round()).abs() <= near;
+    assert!(grid.len() == 8 && grid.iter().all(|(x, z)| lattice(*x) && lattice(*z) && x.abs() <= 6.0 + near && z.abs() <= 4.0 + near), "{grid:?}");
+    let sized = motes("area_jittered_sized", "area_jittered");
+    assert!(sized.len() == 8 && sized.iter().all(|(x, z)| (x + 3.0).abs() <= 3.0 + near && (z - 5.0).abs() <= 5.0 + near), "{sized:?}");
+    assert!(sized.iter().any(|(_, z)| (z - 5.0).abs() > 4.0 + near), "deeper than the system's own 8 cells: {sized:?}");
+    let edge = motes("area_edge", "area_edge");
+    assert!(edge.len() == 8 && edge.iter().all(|(x, z)| (x.abs() - 6.0).abs() <= near || (z.abs() - 4.0).abs() <= near), "{edge:?}");
 }
 
 /// A planted fixture with one number changed fails the test, so the comparison bites.

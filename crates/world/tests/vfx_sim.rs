@@ -2,17 +2,20 @@
 //! its steps are run (in one go, in runs, a frame at a time, through a stall); its user
 //! parameters change what it plays; `extends` resolves one level with a written lane replacing
 //! the inherited one whole; the stages run in their order; names are read and written by their
-//! namespace's rules; and the step calls nothing in libm. The records are the design's worked
-//! examples (docs/vfx.md, docs/research/vfx-niagara-mapping.md D4) and a few made up here.
+//! namespace's rules; and the step calls nothing in libm. An area system spreads its particles
+//! over its rect as its distribution says, on the ground, its box and reach taking the rect in.
+//! The records are the design's worked examples (docs/vfx.md, docs/research/vfx-niagara-mapping.md
+//! D4) and a few made up here.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use content::{Content, Space, VfxEmitter, VfxLane, VfxNamespace, VfxSystem, VfxType};
+use content::{Content, Space, VfxEmitter, VfxLane, VfxNamespace, VfxSystem, VfxType, VFX_DISTRIBUTIONS};
 use glam::Vec3;
 use serde_json::{json, Value};
 use world::vfx_sim::*;
+use world::wfc::Dice;
 
 const FIRE_BURST: &str = r##"{
   "id": "fire_burst",
@@ -1559,4 +1562,270 @@ fn an_emitter_on_the_gpu_starts_over_keeps_its_last_steps_and_comes_back() {
     assert!(fx.get(on).unwrap().gpu(0).is_some() && fx.get(off).unwrap().gpu(0).is_none());
     assert_eq!(fx.get(on).unwrap().alive(), fx.get(off).unwrap().alive(), "the same count either way");
     assert_eq!(fx.programs().map(|p| p.record.id.as_str()).collect::<Vec<_>>(), ["drift"]);
+}
+
+/// A made-up area system: a burst of `count` still particles living 5 s, each at its point of
+/// the rect and half a cell up, spread as `distribute` says (1.5 cells apart, the default half
+/// jitter) over its own 8 by 4 cells; dormant past 20 cells.
+fn meadow(distribute: &str, count: u32) -> Value {
+    json!({ "id": "meadow", "duration": 1.0, "placement": "area",
+        "area": { "distribute": distribute, "spacing": 1.5, "size": [8, 4] },
+        "bounds": { "centre": [0, 1, 0], "extent": [1, 1, 1] },
+        "scalability": { "max_distance": 20 },
+        "emitters": [{ "id": "motes", "max_particles": 512, "spawn": [{ "module": "spawn_burst", "count": count }],
+            "particle_spawn": [{ "module": "initial_lifetime", "seconds": 5 }, { "module": "initial_position", "offset": [0, 0.5, 0] }] }] })
+}
+
+/// `n` points of `area`, drawn from one dice.
+fn draws(area: &Area, n: usize) -> Vec<(f32, f32)> {
+    let mut dice = Dice::new(5);
+    (0..n).map(|_| area.point(&mut dice)).collect()
+}
+
+/// The values met, in order, once each.
+fn distinct(xs: impl Iterator<Item = f32>) -> Vec<f32> {
+    let mut v: Vec<f32> = xs.collect();
+    v.sort_by(f32::total_cmp);
+    v.dedup();
+    v
+}
+
+/// An area system spreads its particles over its rect, centred on its anchor and turned with
+/// it, each distribution its way: random into every quarter, grid on its lattice 1.5 apart
+/// (centred: 6 points across 8 cells, 3 across 4), jittered within a quarter of that of the
+/// lattice, edge on the rect's edge. On flat ground they're level with the anchor, the offset up.
+#[test]
+fn an_area_spreads_its_particles_over_its_rect() {
+    // facing +x: its 8-cell width along the world's z (its right is -z), its depth along x
+    let anchor = Anchor { at: Vec3::new(10.0, 2.0, 6.0), forward: Vec3::X };
+    for d in VFX_DISTRIBUTIONS {
+        let mut i = Instance::new(made(meadow(d, 200)), &BTreeMap::new(), 3, anchor);
+        assert_eq!(i.area(), Some([8.0, 4.0]), "{d}: its own size");
+        i.step();
+        let local = i.emitter("motes").unwrap().particles.position().to_vec();
+        assert_eq!(local.len(), 200);
+        assert!(local.iter().all(|p| p.x.abs() <= 4.0 && p.z.abs() <= 2.0 && p.y == 0.5), "{d}: within the rect, level with the anchor: {local:?}");
+        assert!(local.iter().map(|p| anchor.to_world(*p)).all(|w| (8.0..=12.0).contains(&w.x) && (2.0..=10.0).contains(&w.z)), "{d}: turned with its anchor");
+        let span = |f: fn(&Vec3) -> f32| local.iter().map(f).fold(f32::MIN, f32::max) - local.iter().map(f).fold(f32::MAX, f32::min);
+        assert!(span(|p| p.x) >= 5.0 && span(|p| p.z) >= 2.0, "{d}: spread over it");
+        // how far off the lattice a coordinate is (its points at (k - half) * 1.5)
+        let off = |v: f32, half: f32| {
+            let k = v / 1.5 + half;
+            (k - k.round()).abs() * 1.5
+        };
+        match d {
+            "grid" => assert!(local.iter().all(|p| off(p.x, 2.5) < 1e-4 && off(p.z, 1.0) < 1e-4), "{local:?}"),
+            "jittered" => {
+                assert!(local.iter().all(|p| off(p.x, 2.5) <= 0.375 + 1e-4 && off(p.z, 1.0) <= 0.375 + 1e-4), "{local:?}");
+                assert!(local.iter().any(|p| off(p.x, 2.5) > 0.01), "moved off it");
+            }
+            "edge" => assert!(local.iter().all(|p| (p.x.abs() - 4.0).abs() < 1e-4 || (p.z.abs() - 2.0).abs() < 1e-4), "{local:?}"),
+            _ => assert!([(1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)].iter().all(|(sx, sz)| local.iter().any(|p| p.x * sx > 0.0 && p.z * sz > 0.0)), "into every quarter"),
+        }
+    }
+}
+
+/// The points each distribution draws, many of them, each within the rect: grid points exactly
+/// `spacing` apart and centred on it (as many as fit), a spacing finer than `MAX_LATTICE` a
+/// side spreading that many over it; jittered ones within half of `jitter` times the spacing
+/// of a lattice point; edge ones on its edge, as many as fit round it, evenly, from its corner
+/// at the least x and z; random ones anywhere, about evenly. Random and grid take two draws of
+/// the particle's dice, jittered four, edge two.
+#[test]
+fn each_distribution_draws_its_points() {
+    let area = |distribute, spacing, jitter, size| Area { distribute, spacing, jitter, size };
+    let inside = |pts: &[(f32, f32)], [w, d]: [f32; 2]| pts.iter().all(|(x, z)| x.abs() <= w / 2.0 && z.abs() <= d / 2.0);
+    // grid: 9 by 3 points 1 apart on 8 by 2, every one drawn; 6 points 1.5 apart across 8
+    let grid = draws(&area(Distribute::Grid, 1.0, 0.5, [8.0, 2.0]), 2000);
+    assert_eq!(distinct(grid.iter().map(|p| p.0)), [-4.0, -3.0, -2.0, -1.0, 0.0, 1.0, 2.0, 3.0, 4.0]);
+    assert_eq!(distinct(grid.iter().map(|p| p.1)), [-1.0, 0.0, 1.0]);
+    let wide = draws(&area(Distribute::Grid, 1.5, 0.5, [8.0, 2.0]), 2000);
+    assert_eq!(distinct(wide.iter().map(|p| p.0)), [-3.75, -2.25, -0.75, 0.75, 2.25, 3.75], "centred on the rect");
+    let fine = draws(&area(Distribute::Grid, 0.001, 0.5, [8.0, 8.0]), 20_000);
+    let xs = distinct(fine.iter().map(|p| p.0));
+    assert!(xs.len() <= MAX_LATTICE as usize && xs.len() > 200, "{} points across", xs.len());
+    assert!((xs[0] + 4.0).abs() < 1e-4 && (xs[xs.len() - 1] - 4.0).abs() < 1e-4, "spread over the whole side: {xs:?}");
+    // jittered: within a quarter cell of the lattice 1 apart (half of 0.5 of 1), most moved
+    let jittered = draws(&area(Distribute::Jittered, 1.0, 0.5, [8.0, 2.0]), 2000);
+    let off = |v: f32| (v - v.round()).abs();
+    assert!(jittered.iter().all(|(x, z)| off(*x) <= 0.25 && off(*z) <= 0.25));
+    assert!(jittered.iter().filter(|(x, _)| off(*x) > 0.01).count() > 1000, "moved off it");
+    // edge: 24 points 1 apart round 8 by 4, its corners among them; moved along it, still on it;
+    // 5 apart, 4 fit round 24 cells (6 apart)
+    let edge = draws(&area(Distribute::Edge, 1.0, 0.0, [8.0, 4.0]), 4000);
+    assert!(edge.iter().all(|(x, z)| x.abs() == 4.0 || z.abs() == 2.0), "on its edge");
+    let mut points = edge.clone();
+    points.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    points.dedup();
+    assert_eq!(points.len(), 24, "{points:?}");
+    assert!([(-4.0, -2.0), (4.0, -2.0), (4.0, 2.0), (-4.0, 2.0)].iter().all(|c| points.contains(c)), "its corners");
+    let moved = draws(&area(Distribute::Edge, 1.0, 1.0, [8.0, 4.0]), 2000);
+    assert!(moved.iter().all(|(x, z)| (x.abs() - 4.0).abs() < 1e-5 || (z.abs() - 2.0).abs() < 1e-5));
+    let mut few = draws(&area(Distribute::Edge, 5.0, 0.0, [8.0, 4.0]), 400);
+    few.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    few.dedup();
+    assert_eq!(few, [(-4.0, -2.0), (-2.0, 2.0), (2.0, -2.0), (4.0, 2.0)], "6 apart round it from its corner");
+    // random: anywhere in it, about evenly
+    let random = draws(&area(Distribute::Random, 1.0, 0.5, [8.0, 2.0]), 4000);
+    let (sx, sz) = random.iter().fold((0.0, 0.0), |m, p| (m.0 + p.0, m.1 + p.1));
+    assert!((sx / 4000.0f32).abs() < 0.2 && (sz / 4000.0f32).abs() < 0.1);
+    for (pts, size) in [(&grid, [8.0, 2.0]), (&wide, [8.0, 2.0]), (&fine, [8.0, 8.0]), (&jittered, [8.0, 2.0]), (&edge, [8.0, 4.0]), (&moved, [8.0, 4.0]), (&random, [8.0, 2.0])] {
+        assert!(inside(&pts[..], size), "within the rect");
+    }
+    // a rect of nothing: its middle
+    assert!(draws(&area(Distribute::Edge, 1.0, 0.5, [0.0, 0.0]), 10).iter().all(|&(x, z)| x == 0.0 && z == 0.0));
+    // the draws each takes from the particle's dice
+    for (distribute, n) in [(Distribute::Random, 2), (Distribute::Grid, 2), (Distribute::Jittered, 4), (Distribute::Edge, 2)] {
+        let (mut a, mut b) = (Dice::new(9), Dice::new(9));
+        area(distribute, 1.0, 0.5, [8.0, 2.0]).point(&mut a);
+        for _ in 0..n {
+            b.next_u64();
+        }
+        assert_eq!(a.next_u64(), b.next_u64(), "{distribute:?}: {n} draws");
+    }
+}
+
+/// An area's points follow the ground under them: each as high above the anchor as the ground
+/// under it is above the ground under the anchor (a step up shows), at the same points of the
+/// rect as on flat ground, where they're level with the anchor.
+#[test]
+fn an_areas_points_follow_the_ground_under_them() {
+    // the ground 1.5 higher from x 10 on, the anchor on the lower part at its height
+    let ground = |x: f32, _z: f32| if x < 10.0 { 1.0 } else { 2.5 };
+    let anchor = Anchor::at(Vec3::new(9.5, 1.0, 5.0));
+    let mut hilly = Instance::new(made(meadow("random", 300)), &BTreeMap::new(), 4, anchor);
+    let mut flat = Instance::new(made(meadow("random", 300)), &BTreeMap::new(), 4, anchor);
+    hilly.step_on(&ground);
+    flat.step_on(&Flat(1.0));
+    let (h, f) = (hilly.emitter("motes").unwrap().particles.position().to_vec(), flat.emitter("motes").unwrap().particles.position().to_vec());
+    assert!(h.iter().zip(&f).all(|(a, b)| a.x == b.x && a.z == b.z), "the same points of the rect");
+    assert!(f.iter().all(|p| p.y == 0.5), "on flat ground level with the anchor, the offset up");
+    let (low, high): (Vec<&Vec3>, Vec<&Vec3>) = h.iter().partition(|p| anchor.to_world(**p).x < 10.0);
+    assert!(low.len() > 50 && high.len() > 50, "{} low, {} high", low.len(), high.len());
+    assert!(low.iter().all(|p| p.y == 0.5) && high.iter().all(|p| p.y == 2.0), "up the step where the ground is");
+}
+
+/// The same seed plays the same bytes over an area, each distribution; another seed, or
+/// another size, plays otherwise.
+#[test]
+fn the_same_seed_gives_the_same_bytes_over_an_area() {
+    for d in VFX_DISTRIBUTIONS {
+        let run = |seed: u64, size: [f64; 2]| {
+            let at = Vec3::new(3.0, 0.0, 4.0);
+            let mut fx = Effects::new([made(meadow(d, 50))], Quality::MANY);
+            let key = fx.play_sized("meadow", &BTreeMap::new(), seed, Anchor::at(at), Some(size)).unwrap();
+            fx.set_focus(at);
+            fx.run(30, &Flat(0.0));
+            let i = fx.get(key).unwrap();
+            assert_eq!(i.alive(), 50);
+            i.bytes()
+        };
+        let pinned = run(7, [12.0, 6.0]);
+        assert_eq!(run(7, [12.0, 6.0]), pinned, "{d}: the same seed, the same bytes");
+        assert_ne!(run(8, [12.0, 6.0]), pinned, "{d}: another seed");
+        assert_ne!(run(7, [6.0, 12.0]), pinned, "{d}: another size");
+    }
+}
+
+/// An area's box takes in its rect (wider and deeper by half of it, turned with its anchor)
+/// and holds its particles; its reach is measured from the rect's nearest point, so the camera
+/// looking at its edge or its corner from its max distance keeps it playing where a point
+/// system would be dormant; dormant and back, it keeps its rect.
+#[test]
+fn an_areas_bounds_and_reach_take_in_its_rect() {
+    // facing +x: its 8-cell width along the world's z (cells 1 to 9), its 4-cell depth along x
+    let anchor = Anchor { at: Vec3::new(5.0, 0.0, 5.0), forward: Vec3::X };
+    let mut i = Instance::new(made(meadow("random", 100)), &BTreeMap::new(), 1, anchor);
+    assert_eq!(i.bounds(), (Vec3::new(5.0, 1.0, 5.0), Vec3::new(1.0 + 2.0, 1.0, 1.0 + 4.0)));
+    i.step();
+    let (centre, half) = i.bounds();
+    assert!(i.emitter("motes").unwrap().particles.position().iter().all(|p| (anchor.to_world(*p) - centre).abs().cmple(half).all()), "its particles within its box");
+    assert!(i.in_reach(Vec3::new(5.0, 0.0, -19.0)) && !i.in_reach(Vec3::new(5.0, 0.0, -19.5)), "20 cells from its edge, not its middle");
+    assert!(i.in_reach(Vec3::new(23.0, 0.0, -11.0)) && !i.in_reach(Vec3::new(23.5, 0.0, -11.0)), "20 from its corner");
+    assert!(i.in_reach(Vec3::new(6.0, 0.0, 8.0)), "within it");
+    let mut point = record(meadow("random", 100));
+    point.placement.clear();
+    let point = Instance::new(Arc::new(Program::new(&point, &shared).unwrap()), &BTreeMap::new(), 1, anchor);
+    assert_eq!(point.bounds(), (Vec3::new(5.0, 1.0, 5.0), Vec3::new(1.0, 1.0, 1.0)), "a point system's box: the record's");
+    assert!(!point.in_reach(Vec3::new(5.0, 0.0, -19.0)), "a point system there, 24 cells off");
+    // dormant past its reach and back: from its first step again, with the same rect
+    let mut fx = Effects::new([made(meadow("random", 100))], Quality::MANY);
+    let key = fx.play_sized("meadow", &BTreeMap::new(), 1, anchor, Some([16.0, 2.0])).unwrap();
+    fx.set_focus(Vec3::new(5.0, 0.0, -40.0));
+    fx.run(3, &Flat(0.0));
+    assert_eq!((fx.get(key).unwrap().clock(), fx.alive()), (0, 0), "out of reach, it waits");
+    fx.set_focus(Vec3::new(5.0, 0.0, -20.0));
+    fx.run(3, &Flat(0.0));
+    assert_eq!((fx.get(key).unwrap().clock(), fx.alive()), (3, 100), "17 cells from its edge: playing");
+    fx.set_focus(Vec3::new(5.0, 0.0, -40.0));
+    fx.run(1, &Flat(0.0));
+    let i = fx.get(key).unwrap();
+    assert_eq!((i.clock(), i.area()), (0, Some([16.0, 2.0])), "started over, its rect kept");
+}
+
+/// A size is an area system's alone: given to a point system it changes nothing (the same
+/// bytes, no rect, the same box); an area system played with none has its own, with one that
+/// one; `set_area` keeps a side a finite number of 0 or more, and a point system's rect stays
+/// none.
+#[test]
+fn a_size_is_an_area_systems_alone() {
+    let anchor = Anchor::at(Vec3::new(2.0, 0.0, -3.0));
+    let mut fx = Effects::new([program(FIRE_BURST), made(meadow("grid", 20))], Quality::MANY);
+    let plain = fx.play("fire_burst", &BTreeMap::new(), 5, anchor).unwrap();
+    let sized = fx.play_sized("fire_burst", &BTreeMap::new(), 5, anchor, Some([16.0, 16.0])).unwrap();
+    let own = fx.play("meadow", &BTreeMap::new(), 5, anchor).unwrap();
+    let given = fx.play_sized("meadow", &BTreeMap::new(), 5, anchor, Some([2.0, 12.0])).unwrap();
+    fx.set_focus(anchor.at);
+    fx.run(10, &Flat(0.0));
+    let (a, b) = (fx.get(plain).unwrap(), fx.get(sized).unwrap());
+    assert!(a.alive() > 0);
+    assert_eq!((a.bytes(), a.area(), a.bounds()), (b.bytes(), None, b.bounds()));
+    assert_eq!(b.area(), None);
+    assert_eq!((fx.get(own).unwrap().area(), fx.get(given).unwrap().area()), (Some([8.0, 4.0]), Some([2.0, 12.0])));
+    let mut point = Instance::new(program(FIRE_BURST), &BTreeMap::new(), 1, anchor);
+    point.set_area([4.0, 4.0]);
+    assert_eq!(point.area(), None);
+    let mut area = Instance::new(made(meadow("random", 10)), &BTreeMap::new(), 1, anchor);
+    area.set_area([3.0, -1.0]);
+    assert_eq!(area.area(), Some([3.0, 0.0]));
+    area.set_area([f64::NAN, 1e12]);
+    assert_eq!(area.area(), Some([0.0, 1e6]));
+    area.run(2);
+    assert!(area.emitter("motes").unwrap().particles.position().iter().all(|p| p.is_finite()));
+}
+
+/// What an event drives in an area system starts where its event was, at no other point of the
+/// rect: three shells spread over it pop as they die, and four bits come where each was.
+#[test]
+fn an_areas_driven_particles_start_where_their_event_was() {
+    let s = json!({ "id": "pop", "placement": "area", "area": { "size": [10, 6] }, "emitters": [
+        { "id": "shell", "max_particles": 3, "spawn": [{ "module": "spawn_burst", "count": 3 }], "particle_spawn": [{ "module": "initial_lifetime", "seconds": 0.5 }, { "module": "initial_position" }, { "module": "emit_on_death", "event": "Pop" }] },
+        { "id": "bits", "max_particles": 40, "spawn": [{ "module": "spawn_burst", "count": 4 }], "particle_spawn": [{ "module": "initial_lifetime", "seconds": 1 }, { "module": "initial_position" }], "on": [{ "event": "Pop", "from": "shell", "do": [] }] }
+    ] });
+    let mut i = Instance::new(made(s), &BTreeMap::new(), 2, Anchor::default());
+    i.run(30);
+    let shells = i.emitter("shell").unwrap().particles.position().to_vec();
+    assert!(shells.iter().all(|p| p.x.abs() <= 5.0 && p.z.abs() <= 3.0) && shells[0] != shells[1], "spread over the rect: {shells:?}");
+    i.run(2);
+    let bits = i.emitter("bits").unwrap().particles.position().to_vec();
+    assert_eq!(bits.len(), 12);
+    assert!(shells.iter().all(|s| bits.iter().filter(|b| *b == s).count() == 4), "four where each shell was: {bits:?}");
+}
+
+/// An area is read once with its program: its distribution must be one there is (a point
+/// system's block is inert, and plays). Its points are drawn in `initial_position` alone, so an
+/// emitter without one puts its particles at the anchor, the rect's middle.
+#[test]
+fn an_area_is_read_with_its_program_and_drawn_in_initial_position() {
+    assert_eq!(made(meadow("jittered", 1)).area, Some(Area { distribute: Distribute::Jittered, spacing: 1.5, jitter: 0.5, size: [8.0, 4.0] }));
+    let odd = json!({ "id": "odd", "placement": "area", "area": { "distribute": "ring" }, "emitters": [] });
+    assert_eq!(Program::new(&record(odd), &shared).unwrap_err(), "area.distribute \"ring\": random, grid, jittered or edge");
+    let inert = json!({ "id": "odd", "area": { "distribute": "ring" }, "emitters": [] });
+    assert_eq!(Program::new(&record(inert), &shared).unwrap().area, None);
+    let bare = json!({ "id": "bare", "placement": "area", "emitters": [{ "id": "e", "max_particles": 8, "spawn": [{ "module": "spawn_burst", "count": 8 }], "particle_spawn": [{ "module": "initial_lifetime", "seconds": 1 }] }] });
+    let mut i = Instance::new(made(bare), &BTreeMap::new(), 1, Anchor::default());
+    i.step();
+    assert_eq!(i.area(), Some([8.0, 8.0]), "the default size");
+    let ps = i.emitter("e").unwrap().particles;
+    assert!(ps.len() == 8 && ps.position().iter().all(|p| *p == Vec3::ZERO));
 }

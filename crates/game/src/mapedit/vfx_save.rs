@@ -50,15 +50,16 @@ impl MapEditor {
         self.vfx_content_changed();
     }
 
-    /// A new particle system, `id`, in `content/`: named after its id, two seconds long, no
-    /// emitter yet (the panel's Add emitter adds them); opened in the panel. False when the id
-    /// won't do (the status line says why).
+    /// A new particle system, `id`, in `content/`: named after its id, a two-second loop (a
+    /// system plays as a loop unless its author unticks it; a file with no `loop` still plays
+    /// once), no emitter yet (the panel's Add emitter adds them); opened in the panel. False when
+    /// the id won't do (the status line says why).
     pub(super) fn new_vfx(&mut self, id: &str) -> bool {
         if !slug_ok(id) || self.content.vfx.contains(id) {
             self.status = "A visual effect's id: lowercase letters, digits, _ or -, and not taken".into();
             return false;
         }
-        let s = VfxSystem { id: id.to_string(), name: super::assets::title(id), duration: 2.0, ..Default::default() };
+        let s = VfxSystem { id: id.to_string(), name: super::assets::title(id), duration: 2.0, looping: true, ..Default::default() };
         let mut c = (*self.content).clone();
         c.vfx.put(s, Space::Content);
         self.content = Arc::new(c);
@@ -161,6 +162,8 @@ mod tests {
         assert!(ed.new_vfx("saved_sparks"));
         assert!(!ed.new_vfx("saved_sparks"), "taken");
         assert!(ed.unsaved());
+        let new = ed.content.vfx.get("saved_sparks").unwrap();
+        assert_eq!((new.duration, new.looping, new.is_area()), (2.0, true, false), "a two-second loop, at a point");
         frame(&ctx, &mut ed);
         assert_eq!(crate::platform::hook("vfxedit").as_deref(), Some("saved_sparks"));
         // what the panel's buttons and canvas ask, as they'd ask it
@@ -187,7 +190,9 @@ mod tests {
         assert!(ed.vfx_dirty.is_empty() && !ed.unsaved());
         assert_eq!(ed.saved.vfx.get("saved_sparks"), Some(&made), "noted as saved");
         let file = root.join("content/data/vfx/saved_sparks.json");
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), content::to_text(&made));
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(text, content::to_text(&made));
+        assert!(text.contains("\"loop\": true") && !text.contains("placement") && !text.contains("\"area\""), "{text}");
 
         // reloaded from the disk: the same record, the same graph in both views
         let back = content::disk::load(&root);

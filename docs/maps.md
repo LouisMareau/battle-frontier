@@ -728,13 +728,7 @@ It takes about 26 seconds with the site built, 9 of them the harness. Each part 
   (or the view), fading with distance (`crates/game/src/audio.rs`: Web Audio in the
   browser, which plays nothing before the first click or key, rodio on the desktop). The
   sample sounds are made from scratch by `tools/make_sounds.py`.
-- **Particle systems**: a map's `vfx` list holds the systems the place plays of itself
-  (fireflies over a meadow: `system`, `at` in cells on the ground, `lift` above it, `params`
-  for the system's user parameters), and a prop's `vfx` list those it plays where it stands
-  (`system`, `at` from its feet, turned with it, `params`). They play as long as the map is
-  open; a system that doesn't loop plays once. Not to be mistaken for `ambience`, which is
-  sounds. The test meadow has fireflies at night and a glow on the well. What a system is
-  made of is in [vfx.md](vfx.md).
+- **Particle systems**: a map's `vfx` list holds the systems the place plays of itself (fireflies over a meadow: `system`, `at` in cells on the ground, `lift` above it, `size` the rect an area system covers, `[w, d]` cells centred on `at` along the map's axes, left out for the system's own size, and `params` for the system's user parameters), and a prop's `vfx` list those it plays where it stands (`system`, `at` from its feet, turned with it, `params`; an area system at its own size). They play as long as the map is open; a system that doesn't loop plays once. Not to be mistaken for `ambience`, which is sounds. The editor's **Effects** tool puts a map's entries down, moves, resizes and deletes them, each change one undo step ([editor.md](editor.md), **Effects**); a prop's are written in its record. The test meadow has fireflies at night and a glow on the well. What a system is made of, and how a point or an area system is placed, is in [vfx.md](vfx.md). <!-- checked: afa5613+work | crates/content/src/model.rs, crates/world/src/vfx_places.rs, crates/game/src/mapedit/vfx_place.rs -->
 - **Animation**: a prop whose model has a rig plays its "idle" animation (else its first)
   where it stands, skinned on the GPU with shadows (`crates/world/src/anim.rs` samples the
   pose, the renderer's skinned pipelines draw it, its joints read from a storage buffer on

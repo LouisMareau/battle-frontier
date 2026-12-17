@@ -582,6 +582,20 @@ mod tests {
     /// bar: `docs/research/vfx-gpu-simulation.md`). The widest gap of each is printed.
     #[test]
     fn the_gpu_follows_the_cpu_step_by_step() {
+        follows_the_cpu_step_by_step(FOUNTAIN);
+    }
+
+    /// The same over an area: the fountain spread over a jittered 6 by 4 rect turned with its
+    /// anchor, each particle's point of it drawn on the CPU as it spawns and handed over there.
+    #[test]
+    fn the_gpu_follows_the_cpu_step_by_step_over_an_area() {
+        let area = r#""duration": 3.0, "placement": "area", "area": { "distribute": "jittered", "spacing": 1.5, "size": [6, 4] },"#;
+        let text = FOUNTAIN.replace(r#""duration": 3.0,"#, area);
+        assert!(text.contains(r#""placement": "area""#), "the fountain made an area");
+        follows_the_cpu_step_by_step(&text);
+    }
+
+    fn follows_the_cpu_step_by_step(text: &str) {
         use render::particles_gpu::ParticleSim;
         use std::collections::BTreeMap;
         use std::sync::Arc;
@@ -590,7 +604,7 @@ mod tests {
             eprintln!("no GPU here: the GPU's particles not followed step by step");
             return;
         };
-        let program = Arc::new(Program::new(&serde_json::from_str(FOUNTAIN).unwrap(), &|_| None).unwrap());
+        let program = Arc::new(Program::new(&serde_json::from_str(text).unwrap(), &|_| None).unwrap());
         let (mut cpu, mut gpu) = (Effects::new([program.clone()], Quality::MANY), Effects::new([program], Quality::MANY));
         gpu.set_gpu("fountain", vec![0]);
         let anchor = Anchor { at: Vec3::new(4.0, 1.0, -2.0), forward: Vec3::new(1.0, 0.0, 1.0).normalize() };

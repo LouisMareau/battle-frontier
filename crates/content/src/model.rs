@@ -2279,7 +2279,9 @@ pub struct Map {
 /// A particle system the place plays of itself (fireflies over a meadow, embers over a
 /// camp): the `vfx` system `system`, at `at` (x, z in cells) on the ground there and `lift`
 /// cells above it, with `params` for its user parameters (none: their defaults). It plays
-/// as long as the map is open; one that doesn't loop plays once.
+/// as long as the map is open; one that doesn't loop plays once. An area system covers the
+/// rect `size` cells wide (x) and deep (z) centred on `at`, axis-aligned to the map (unwritten,
+/// [0, 0]: the system's own `area.size`; a point system ignores it).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MapVfx {
@@ -2287,6 +2289,8 @@ pub struct MapVfx {
     pub at: [f64; 2],
     #[serde(skip_serializing_if = "is_default")]
     pub lift: f64,
+    #[serde(skip_serializing_if = "is_default")]
+    pub size: [f64; 2],
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub params: BTreeMap<String, serde_json::Value>,
 }

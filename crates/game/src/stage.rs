@@ -1229,6 +1229,30 @@ mod vfx_tests {
         assert!(s.systems().is_none());
     }
 
+    /// An area system on the stage plays at its own size (nothing there gives another): its
+    /// motes over its 6 by 2 cells round where it was spawned, level with it on the stage's flat
+    /// ground, half a cell up.
+    #[test]
+    fn an_area_system_plays_at_its_own_size_on_the_stage() {
+        const MEADOW: &str = r##"{ "id": "meadow_check", "placement": "area", "area": { "size": [6, 2] }, "bounds": { "centre": [0, 1, 0], "extent": [1, 1, 1] },
+          "emitters": [{ "id": "motes", "max_particles": 64, "spawn": [{ "module": "spawn_burst", "count": 40 }],
+            "particle_spawn": [{ "module": "initial_position", "offset": [0, 0.5, 0] }, { "module": "initial_lifetime", "seconds": 2.0 }],
+            "renderers": [{ "type": "sprite", "texture": "#glow", "blend": "additive", "glow": 2 }] }] }"##;
+        let mut s = stage();
+        let mut c = (**s.content.as_ref().unwrap()).clone();
+        c.vfx.put(serde_json::from_str(MEADOW).unwrap(), content::Space::Content);
+        s.content = Some(Arc::new(c));
+        s.particles = 1.0;
+        let at = Vec3::new(8.0, 0.0, 8.0);
+        assert!(s.spawn_vfx("meadow_check", VfxAt::At(at), &BTreeMap::new()).is_some());
+        s.update(0.0, 1.0 / 30.0);
+        let (_, i) = s.systems().unwrap().instances().next().unwrap();
+        assert_eq!(i.area(), Some([6.0, 2.0]));
+        let ps = i.emitter("motes").unwrap().particles;
+        assert_eq!(ps.len(), 40);
+        assert!(ps.position().iter().map(|p| i.anchor().to_world(*p)).all(|p| (p.x - 8.0).abs() <= 3.0 && (p.z - 8.0).abs() <= 1.0 && p.y == 0.5), "{:?}", ps.position());
+    }
+
     /// A `vfx` clip at 0.3 s starts as the playhead passes it and not before, on its battler's
     /// feet; the timeline played again gives the same particles (its seed is the clip's place).
     #[test]
