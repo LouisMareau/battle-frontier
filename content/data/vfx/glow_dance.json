@@ -1,0 +1,163 @@
+{
+  "id": "glow_dance",
+  "name": "Glow Dance",
+  "duration": 0.8,
+  "seed": 17,
+  "bounds": {
+    "centre": [0.0, 1.0, 0.0],
+    "extent": [1.5, 1.5, 1.5]
+  },
+  "user": {
+    "Colour": {
+      "type": "color",
+      "default": "#ffe27a"
+    },
+    "Size": {
+      "type": "float",
+      "default": 1.0,
+      "min": 0.5,
+      "max": 2.0
+    }
+  },
+  "scalability": {
+    "max_distance": 30.0
+  },
+  "emitters": [
+    {
+      "id": "motes",
+      "max_particles": 40,
+      "update": [
+        { "module": "spawn_rate", "per_second": 30.0 }
+      ],
+      "particle_spawn": [
+        { "module": "initial_position", "shape": "disc", "radius": 0.5, "offset": [0, 0.1, 0] },
+        {
+          "module": "initial_velocity",
+          "shape": "cone",
+          "axis": [0, 1, 0],
+          "angle": 20,
+          "speed": {
+            "range": [0.6, 1.2]
+          }
+        },
+        {
+          "module": "initial_lifetime",
+          "seconds": {
+            "range": [0.6, 1.2]
+          }
+        },
+        {
+          "module": "initial_size",
+          "size": {
+            "range": [0.08, 0.14]
+          },
+          "scale": {
+            "user": "Size"
+          }
+        },
+        {
+          "module": "initial_color",
+          "color": {
+            "user": "Colour"
+          }
+        }
+      ],
+      "particle_update": [
+        { "module": "curl_noise", "strength": 0.6, "frequency": 0.8 },
+        {
+          "module": "colour_by_age",
+          "alpha": {
+            "curve": [
+              [0, 0],
+              [0.2, 1],
+              [0.7, 1],
+              [1, 0]
+            ]
+          }
+        }
+      ],
+      "renderers": [
+        { "type": "sprite", "texture": "fx/glow_dot.png", "facing": "camera", "blend": "additive", "glow": 2.0, "lit": false }
+      ]
+    },
+    {
+      "id": "core",
+      "max_particles": 1,
+      "spawn": [
+        { "module": "spawn_burst", "count": 1, "at": 0.0 }
+      ],
+      "particle_spawn": [
+        { "module": "initial_position", "shape": "point", "offset": [0, 0.8, 0] },
+        { "module": "initial_lifetime", "seconds": 0.8 },
+        {
+          "module": "initial_size",
+          "size": 0.3,
+          "scale": {
+            "user": "Size"
+          }
+        },
+        {
+          "module": "initial_color",
+          "color": {
+            "user": "Colour"
+          }
+        },
+        { "module": "emit_on_death", "event": "core_end" }
+      ],
+      "particle_update": [
+        {
+          "module": "scale_by_age",
+          "curve": [
+            [0, 0.4],
+            [0.8, 1.2],
+            [1, 0.6]
+          ]
+        }
+      ],
+      "renderers": [
+        { "type": "sprite", "texture": "fx/glow_dot.png", "facing": "camera", "blend": "additive", "glow": 3.0, "lit": false }
+      ]
+    },
+    {
+      "id": "flare",
+      "extends": "twinkle",
+      "max_particles": 8,
+      "particle_spawn": [
+        { "module": "initial_position", "shape": "sphere", "radius": 0.5 },
+        {
+          "module": "initial_lifetime",
+          "seconds": {
+            "range": [0.4, 0.6]
+          }
+        },
+        {
+          "module": "initial_size",
+          "size": {
+            "range": [0.15, 0.25]
+          },
+          "scale": {
+            "user": "Size"
+          }
+        },
+        { "module": "initial_color", "color": "#fff1b0" }
+      ],
+      "on": [
+        {
+          "event": "core_end",
+          "from": "core",
+          "do": [
+            {
+              "action": "spawn_system",
+              "system": "glow_flash",
+              "params": {
+                "Colour": {
+                  "user": "Colour"
+                }
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

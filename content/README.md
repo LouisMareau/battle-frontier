@@ -11,6 +11,7 @@ like code. This is what the public game ships.
   A `vfx` record is one particle system with its emitters inside; an `emitters` record is an emitter shared between systems, which a system's emitter `extends` (one level only: a lane it writes replaces the shared one whole). An emitter's `sim` is `"cpu"` when unwritten, and `"gpu"` is accepted for the later GPU path. The renderer type `ribbon` is reserved in the format and the check refuses it until it is built. The design is in `docs/vfx.md`.
 - `assets/`: the pictures and sounds the records name. Paths in records are relative to
   this folder (`"front": "creatures/emberkit/front.png"` is `content/assets/creatures/emberkit/front.png`).
+  The particle pictures in `assets/fx/` (a glow dot, an ember, a spark, a smoke puff and the six-frame flipbook `twinkle.png`) are original, drawn by `python tools/make_vfx_art.py`, white with their shape in the alpha (the particle's colour tints them), under this folder's licence like the rest.
 - `bundle.json`: generated for the browser (`cargo run -p engine-content --bin content -- bundle content`,
   run by Trunk before each web build); not committed.
 

@@ -9,5 +9,21 @@
   "pp": 20,
   "target": "user",
   "effect": "special_attack_up",
-  "description": "A glowing dance that raises its Sp. Attack."
+  "description": "A glowing dance that raises its Sp. Attack.",
+  "timeline": {
+    "seconds": 1.6,
+    "clips": [
+      { "kind": "motion", "who": "user", "at": 0.0, "seconds": 0.6, "what": "pulse", "value": 0.15 },
+      {
+        "kind": "vfx",
+        "who": "user",
+        "at": 0.1,
+        "what": "glow_dance",
+        "params": {
+          "Colour": "#ffe27a",
+          "Size": 1.0
+        }
+      }
+    ]
+  }
 }

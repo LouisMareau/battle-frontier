@@ -245,7 +245,8 @@ pub fn draw_one(i: &Instance, space: Space, hours: f32, out: &mut Drawn) {
                         let intensity = bound(i, r.intensity.as_ref(), VfxType::Float, at, age).map_or(1.0, Val::float);
                         let range = bound(i, r.range.as_ref(), VfxType::Float, at, age).map_or(4.0, Val::float);
                         let pos = anchor.to_world(ps.position()[k]);
-                        out.lights.push(crate::lights::particle_light(Vec3::new(color[0], color[1], color[2]), intensity, range, pos, r.night_only, hours));
+                        // (a night-only light by day is no light: nothing pushed, no slot of the budget)
+                        out.lights.extend(crate::lights::particle_light(Vec3::new(color[0], color[1], color[2]), intensity, range, pos, r.night_only, hours));
                     }
                 }
                 "sprite" | "mesh" => {

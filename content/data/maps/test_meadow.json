@@ -372,5 +372,8 @@
   "ambience": [
     { "file": "sounds/wind.wav", "volume": 0.25, "when": "always" },
     { "file": "sounds/crickets.wav", "volume": 0.5, "when": "night" }
+  ],
+  "vfx": [
+    { "system": "meadow_fireflies", "at": [18.0, 18.0] }
   ]
 }

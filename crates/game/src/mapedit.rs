@@ -43,6 +43,7 @@ mod strokes;
 mod terrains;
 mod templates;
 mod timeline;
+mod timeline_vfx;
 mod trample;
 mod underwater;
 mod vfx;
@@ -397,6 +398,10 @@ pub struct MapEditor {
     vfx_resolver: render::particles_gpu::Resolver,
     systems: Option<world::vfx_sim::Effects>,
     vfx_spawned: u64,
+    /// the systems the map and its props play of themselves, where they stand, and their keys
+    /// among `systems`; worked out again when `placed_vfx_stale` (as the lamps are)
+    placed_vfx: (Vec<world::vfx_places::PlacedVfx>, Vec<u64>),
+    placed_vfx_stale: bool,
     vfx_failed: std::collections::BTreeSet<String>,
     /// the moving things' mesh must be sent again
     extra_changed: bool,
@@ -1013,6 +1018,8 @@ impl MapEditor {
             vfx_resolver: render::particles_gpu::Resolver::new(false),
             systems: None,
             vfx_spawned: 0,
+            placed_vfx: (vec![], vec![]),
+            placed_vfx_stale: true,
             vfx_failed: Default::default(),
             extra_changed: false,
             files,
@@ -1317,6 +1324,7 @@ impl MapEditor {
     fn after_load(&mut self) -> bool {
         self.map.know_doors(&self.content);
         (self.placed_lights, self.placed_sounds, self.along_hook) = (None, None, None);
+        self.placed_vfx_stale = true;
         self.load_spawns();
         self.zone_sel = None;
         self.water_sel = None;
@@ -1396,6 +1404,7 @@ impl MapEditor {
         // what the map before gave off (the new one's squares came with it: `stream` sees
         // nothing of them change)
         (self.placed_lights, self.placed_sounds, self.along_hook) = (None, None, None);
+        self.placed_vfx_stale = true;
         self.everything_changed();
         self.need_cells = true;
         self.status = format!("{}: {}", if self.walker.is_some() { "Walking on" } else { "Editing" }, self.map.name);

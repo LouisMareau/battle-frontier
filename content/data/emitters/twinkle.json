@@ -1,0 +1,40 @@
+{
+  "id": "twinkle",
+  "name": "Twinkle",
+  "max_particles": 8,
+  "spawn": [
+    { "module": "spawn_burst", "count": 6, "at": 0.0 }
+  ],
+  "particle_spawn": [
+    { "module": "initial_position", "shape": "sphere", "radius": 0.6, "offset": [0, 0.8, 0] },
+    {
+      "module": "initial_lifetime",
+      "seconds": {
+        "range": [0.4, 0.6]
+      }
+    },
+    {
+      "module": "initial_size",
+      "size": {
+        "range": [0.15, 0.25]
+      }
+    },
+    { "module": "initial_color", "color": "#fff1b0" }
+  ],
+  "renderers": [
+    {
+      "type": "sprite",
+      "texture": "fx/twinkle.png",
+      "flipbook": {
+        "columns": 6,
+        "frames": 6,
+        "fps": 12.0,
+        "mode": "by_age"
+      },
+      "facing": "camera",
+      "blend": "additive",
+      "glow": 3.0,
+      "lit": false
+    }
+  ]
+}

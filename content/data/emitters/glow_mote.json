@@ -1,0 +1,55 @@
+{
+  "id": "glow_mote",
+  "name": "Glow mote",
+  "max_particles": 32,
+  "update": [
+    { "module": "spawn_rate", "per_second": 8.0 }
+  ],
+  "particle_spawn": [
+    { "module": "initial_position", "shape": "disc", "radius": 0.3 },
+    {
+      "module": "initial_velocity",
+      "shape": "cone",
+      "axis": [0, 1, 0],
+      "angle": 15,
+      "speed": {
+        "range": [0.3, 0.6]
+      }
+    },
+    {
+      "module": "initial_lifetime",
+      "seconds": {
+        "range": [1.5, 2.5]
+      }
+    },
+    {
+      "module": "initial_size",
+      "size": {
+        "range": [0.06, 0.12]
+      }
+    },
+    {
+      "module": "initial_color",
+      "color": {
+        "user": "Tint"
+      }
+    }
+  ],
+  "particle_update": [
+    { "module": "curl_noise", "strength": 0.2, "frequency": 0.5 },
+    {
+      "module": "colour_by_age",
+      "alpha": {
+        "curve": [
+          [0, 0],
+          [0.2, 1],
+          [0.7, 1],
+          [1, 0]
+        ]
+      }
+    }
+  ],
+  "renderers": [
+    { "type": "sprite", "texture": "fx/glow_dot.png", "facing": "camera", "blend": "additive", "glow": 2.0, "lit": false }
+  ]
+}

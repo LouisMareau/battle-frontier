@@ -1769,6 +1769,23 @@ pub struct Prop {
     /// it lies along ramps (stairs, a mud slide; category "ramp"): see `RampFit`
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ramp: Option<crate::ramp::RampFit>,
+    /// the particle systems it plays where it stands: see `PropVfx`
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub vfx: Vec<PropVfx>,
+}
+
+/// A particle system a prop plays where it stands, for as long as it stands there (a well's
+/// glowing mist): the `vfx` system `system`, at `at` from the prop's feet (x right, y up, z
+/// forward, in cells, as a `Light`'s `at`), turned with it, with `params` for its user
+/// parameters (none: their defaults).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PropVfx {
+    pub system: String,
+    #[serde(skip_serializing_if = "is_default")]
+    pub at: [f64; 3],
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub params: BTreeMap<String, serde_json::Value>,
 }
 
 /// How a prop's stand-in (its parts, which have no paint) moves in the wind: `sway`, bending
@@ -2254,6 +2271,24 @@ pub struct Map {
     /// the sounds of the place: see `Ambience`
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub ambience: Vec<Ambience>,
+    /// the particle systems the place plays of itself: see `MapVfx`
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub vfx: Vec<MapVfx>,
+}
+
+/// A particle system the place plays of itself (fireflies over a meadow, embers over a
+/// camp): the `vfx` system `system`, at `at` (x, z in cells) on the ground there and `lift`
+/// cells above it, with `params` for its user parameters (none: their defaults). It plays
+/// as long as the map is open; one that doesn't loop plays once.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MapVfx {
+    pub system: String,
+    pub at: [f64; 2],
+    #[serde(skip_serializing_if = "is_default")]
+    pub lift: f64,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub params: BTreeMap<String, serde_json::Value>,
 }
 
 /// Someone or something on a map with a life of its own: a creature, a picture or a prop

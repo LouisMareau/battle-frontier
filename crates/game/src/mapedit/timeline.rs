@@ -3,8 +3,9 @@
 //! the camera); a playhead scrubs or plays them, and a stand-in user and target act them
 //! out where the view looks (any prop with a model, a rigged one playing its animations,
 //! or a creature's picture): motions move them, FX frames play on their meshes round
-//! them, sounds sound, input cues shrink onto their mark (Z, the A button, is judged
-//! against the window), the camera shakes or comes closer.
+//! them, vfx clips play their particle systems on them (`timeline_vfx`), sounds sound,
+//! input cues shrink onto their mark (Z, the A button, is judged against the window), the
+//! camera shakes or comes closer.
 //!
 //! An fx clip's "Edit the FX" holds the timeline still and opens the FX editor: the FX's
 //! meshes (a billboard, a flat quad, a sphere, a dome, a ring) placed round the actor,
@@ -99,6 +100,8 @@ pub(super) struct Timelines {
     pub new_fx: String,
     /// a clip dragged: which, and where it was grabbed from its start (seconds)
     drag: Option<(usize, f64)>,
+    /// the vfx clips' systems, played up to the playhead (`timeline_vfx`)
+    pub vfx: Option<super::timeline_vfx::TimelineVfx>,
 }
 
 impl Default for Timelines {
@@ -125,6 +128,7 @@ impl Default for Timelines {
             scale: 160.0,
             new_fx: String::new(),
             drag: None,
+            vfx: None,
         }
     }
 }
@@ -134,7 +138,7 @@ fn track_of(kind: &str, who: &str) -> usize {
         "animation" if who == "target" => 1,
         "animation" => 0,
         "motion" => 2,
-        "fx" => 3,
+        "fx" | "vfx" => 3,
         "sound" => 4,
         _ => 5,
     }
@@ -145,6 +149,7 @@ fn clip_color(kind: &str) -> Color32 {
         "animation" => Color32::from_rgb(90, 150, 230),
         "motion" => Color32::from_rgb(120, 200, 120),
         "fx" => Color32::from_rgb(230, 150, 70),
+        "vfx" => Color32::from_rgb(240, 120, 170),
         "sound" => Color32::from_rgb(190, 120, 220),
         "input" => Color32::from_rgb(240, 200, 80),
         _ => Color32::from_rgb(160, 160, 160),
@@ -208,7 +213,7 @@ impl MapEditor {
         self.extra_changed = true;
     }
 
-    fn tl_move(&self) -> Option<content::Move> {
+    pub(super) fn tl_move(&self) -> Option<content::Move> {
         self.tl.of.as_deref().and_then(|id| self.content.moves.get(id)).cloned()
     }
 
@@ -222,7 +227,7 @@ impl MapEditor {
 
     /// Where someone stands at a moment: their feet, which way they face (degrees clockwise
     /// from south), their scale, and how much they flash; the motions move them.
-    fn tl_pose(&self, who: &str, t: f64) -> (Vec3, f32, f32, f32) {
+    pub(super) fn tl_pose(&self, who: &str, t: f64) -> (Vec3, f32, f32, f32) {
         let base = self.tl.at.unwrap_or(Vec3::ZERO);
         let (feet, facing) = if who == "target" { (base + Vec3::new(0.0, 0.0, APART), 180.0) } else { (base, 0.0) };
         let other = if who == "target" { base } else { base + Vec3::new(0.0, 0.0, APART) };
@@ -443,9 +448,13 @@ impl MapEditor {
             self.tl.zoomed = false;
         }
         if !self.tl.open {
+            self.tl.vfx = None;
             return;
         }
-        let Some(m) = self.tl_move() else { return };
+        let Some(m) = self.tl_move() else {
+            self.tl.vfx = None;
+            return;
+        };
         let len = m.timeline.seconds.max(0.1);
         let dt = ((now - self.tl.last_tick) / 1000.0).clamp(0.0, 0.1);
         self.tl.last_tick = now;
@@ -505,6 +514,8 @@ impl MapEditor {
             self.cam.zoom = zoom;
             self.tl.zoomed = true;
         }
+        // the vfx clips' systems, up to the playhead
+        self.timeline_vfx_tick();
         self.extra_changed = true;
         crate::platform::set_hook("tlt", &format!("{:.2}", self.tl.t));
         crate::platform::set_hook("tlplaying", if self.tl.playing { "1" } else { "" });

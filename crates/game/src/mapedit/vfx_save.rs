@@ -47,6 +47,7 @@ impl MapEditor {
         }
         self.content = Arc::new(c);
         self.vfx_dirty.insert(k);
+        self.vfx_content_changed();
     }
 
     /// A new particle system, `id`, in `content/`: named after its id, two seconds long, no
@@ -62,6 +63,7 @@ impl MapEditor {
         c.vfx.put(s, Space::Content);
         self.content = Arc::new(c);
         self.vfx_dirty.insert(("vfx", id.to_string()));
+        self.vfx_content_changed();
         self.open_vfx(Picked::System(id.to_string()));
         self.status = format!("{id}: a new visual effect, for content/");
         true

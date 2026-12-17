@@ -33,6 +33,7 @@ pub mod stroke_ground;
 pub mod stroke_layer;
 pub mod templates;
 pub mod trees;
+pub mod vfx_places;
 pub mod vfx_sim;
 pub mod volume;
 pub mod water;
@@ -66,7 +67,7 @@ pub mod solves {
 use std::collections::{BTreeMap, HashMap};
 use std::hash::{BuildHasherDefault, Hasher};
 
-use content::{side_step, Actor, Ambience, Building, Cells, Chunk, Content, Event, Level, Map, Placed, Ramp, SpawnLink, TreeArea, Void, Zone};
+use content::{side_step, Actor, Ambience, Building, Cells, Chunk, Content, Event, Level, Map, MapVfx, Placed, Ramp, SpawnLink, TreeArea, Void, Zone};
 
 /// Whether two runs of cells are the same: a big map's rows are looked over after each edit
 /// for what changed, so eight bytes at a time.
@@ -167,6 +168,8 @@ pub struct WorldMap {
     pub actors: Vec<Actor>,
     pub events: Vec<Event>,
     pub ambience: Vec<Ambience>,
+    /// the particle systems the place plays of itself
+    pub vfx: Vec<MapVfx>,
     /// the props that are doors (openings you can walk through), from `know_doors`
     pub door_props: Vec<String>,
     /// the volume modules one walks up (`Module::stairs`) and the blocks each fills, from
@@ -209,6 +212,7 @@ impl WorldMap {
             actors: vec![],
             events: vec![],
             ambience: vec![],
+            vfx: vec![],
             door_props: vec![],
             stair_modules: vec![],
             legend: BTreeMap::new(),
@@ -251,6 +255,7 @@ impl WorldMap {
             actors: m.actors.clone(),
             events: m.events.clone(),
             ambience: m.ambience.clone(),
+            vfx: m.vfx.clone(),
             door_props: vec![],
             stair_modules: vec![],
             legend: m.legend.clone(),
@@ -313,6 +318,7 @@ impl WorldMap {
             actors: self.actors.clone(),
             events: self.events.clone(),
             ambience: self.ambience.clone(),
+            vfx: self.vfx.clone(),
             ..Default::default()
         };
         let cells = Cells {

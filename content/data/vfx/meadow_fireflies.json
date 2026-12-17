@@ -1,0 +1,126 @@
+{
+  "id": "meadow_fireflies",
+  "name": "Meadow fireflies",
+  "duration": 0.0,
+  "loop": true,
+  "seed": 3,
+  "bounds": {
+    "centre": [0.0, 1.0, 0.0],
+    "extent": [8.0, 3.0, 8.0]
+  },
+  "user": {
+    "Count": {
+      "type": "int",
+      "default": 24,
+      "min": 0,
+      "max": 200
+    }
+  },
+  "scalability": {
+    "max_distance": 40.0,
+    "spawn_scale": {
+      "low": 0.25,
+      "medium": 0.6,
+      "high": 1.0
+    }
+  },
+  "emitters": [
+    {
+      "id": "flies",
+      "max_particles": 200,
+      "update": [
+        {
+          "module": "spawn_rate",
+          "per_second": {
+            "attr": "User.Count"
+          },
+          "while": {
+            "attr": "Engine.Night"
+          }
+        }
+      ],
+      "particle_spawn": [
+        { "module": "initial_position", "shape": "box", "size": [16, 2, 16], "offset": [0, 1, 0] },
+        {
+          "module": "initial_lifetime",
+          "seconds": {
+            "range": [3, 6]
+          }
+        },
+        { "module": "initial_size", "size": 0.08 },
+        { "module": "initial_color", "color": "#d6ff7a" }
+      ],
+      "particle_update": [
+        { "module": "curl_noise", "strength": 0.4, "frequency": 0.3 },
+        {
+          "module": "colour_by_age",
+          "alpha": {
+            "curve": [
+              [0, 0],
+              [0.2, 1],
+              [0.8, 1],
+              [1, 0]
+            ]
+          }
+        }
+      ],
+      "renderers": [
+        { "type": "sprite", "texture": "fx/glow_dot.png", "facing": "camera", "blend": "additive", "glow": 3.0, "lit": false }
+      ]
+    },
+    {
+      "id": "pulses",
+      "max_particles": 4,
+      "update": [
+        {
+          "module": "spawn_rate",
+          "per_second": 1.0,
+          "while": {
+            "attr": "Engine.Night"
+          }
+        }
+      ],
+      "particle_spawn": [
+        { "module": "initial_position", "shape": "box", "size": [12, 1, 12], "offset": [0, 1, 0] },
+        {
+          "module": "initial_lifetime",
+          "seconds": {
+            "range": [2, 4]
+          }
+        },
+        { "module": "initial_size", "size": 0.14 },
+        { "module": "initial_color", "color": "#e4ff9a" }
+      ],
+      "particle_update": [
+        { "module": "curl_noise", "strength": 0.3, "frequency": 0.3 },
+        {
+          "module": "colour_by_age",
+          "alpha": {
+            "curve": [
+              [0, 0],
+              [0.5, 1],
+              [1, 0]
+            ]
+          }
+        }
+      ],
+      "renderers": [
+        { "type": "sprite", "texture": "fx/glow_dot.png", "facing": "camera", "blend": "additive", "glow": 3.5, "lit": false },
+        {
+          "type": "light",
+          "kind": "point",
+          "color": "#d6ff7a",
+          "intensity": {
+            "curve": [
+              [0, 0],
+              [0.5, 1.2],
+              [1, 0]
+            ]
+          },
+          "range": 3,
+          "night_only": true
+        }
+      ]
+    }
+  ]
+}

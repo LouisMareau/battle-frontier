@@ -1,0 +1,81 @@
+{
+  "id": "well_glow",
+  "name": "Well glow",
+  "duration": 4.0,
+  "loop": true,
+  "seed": 11,
+  "bounds": {
+    "centre": [0.0, 1.5, 0.0],
+    "extent": [1.5, 2.0, 1.5]
+  },
+  "user": {
+    "Tint": {
+      "type": "color",
+      "default": "#7fe0d0"
+    }
+  },
+  "scalability": {
+    "max_distance": 30.0
+  },
+  "emitters": [
+    {
+      "id": "motes",
+      "extends": "glow_mote",
+      "max_particles": 24,
+      "update": [
+        { "module": "spawn_rate", "per_second": 6.0 }
+      ]
+    },
+    {
+      "id": "halo",
+      "max_particles": 2,
+      "spawn": [
+        { "module": "spawn_burst", "count": 1, "at": 0.0 }
+      ],
+      "particle_spawn": [
+        { "module": "initial_position", "shape": "point", "offset": [0, 0.6, 0] },
+        { "module": "initial_lifetime", "seconds": 4.0 },
+        { "module": "initial_size", "size": 0.9 },
+        {
+          "module": "initial_color",
+          "color": {
+            "user": "Tint"
+          }
+        }
+      ],
+      "particle_update": [
+        {
+          "module": "colour_by_age",
+          "alpha": {
+            "curve": [
+              [0, 0.2],
+              [0.3, 0.6],
+              [0.7, 0.6],
+              [1, 0.2]
+            ]
+          }
+        }
+      ],
+      "renderers": [
+        { "type": "sprite", "texture": "fx/glow_dot.png", "facing": "camera", "blend": "additive", "glow": 1.0, "lit": false },
+        {
+          "type": "light",
+          "kind": "point",
+          "color": {
+            "user": "Tint"
+          },
+          "intensity": {
+            "curve": [
+              [0, 0.6],
+              [0.3, 1.2],
+              [0.7, 1.2],
+              [1, 0.6]
+            ]
+          },
+          "range": 5,
+          "night_only": true
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,50 @@
+{
+  "id": "ember_drift",
+  "name": "Ember drift",
+  "max_particles": 24,
+  "update": [
+    { "module": "spawn_rate", "per_second": 6.0 }
+  ],
+  "particle_spawn": [
+    { "module": "initial_position", "shape": "disc", "radius": 0.4 },
+    {
+      "module": "initial_velocity",
+      "shape": "cone",
+      "axis": [0, 1, 0],
+      "angle": 25,
+      "speed": {
+        "range": [0.8, 1.6]
+      }
+    },
+    {
+      "module": "initial_lifetime",
+      "seconds": {
+        "range": [1.0, 2.0]
+      }
+    },
+    {
+      "module": "initial_size",
+      "size": {
+        "range": [0.05, 0.1]
+      }
+    },
+    { "module": "initial_color", "color": "#ff9a3c" }
+  ],
+  "particle_update": [
+    { "module": "wind", "strength": 0.5 },
+    { "module": "drag", "amount": 0.4 },
+    {
+      "module": "colour_by_age",
+      "alpha": {
+        "curve": [
+          [0, 1],
+          [0.7, 1],
+          [1, 0]
+        ]
+      }
+    }
+  ],
+  "renderers": [
+    { "type": "sprite", "texture": "fx/ember.png", "facing": "velocity", "blend": "additive", "glow": 2.5, "lit": false }
+  ]
+}

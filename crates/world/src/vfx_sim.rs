@@ -200,7 +200,8 @@ fn in_cone(axis: Vec3, angle: f32, dice: &mut Dice) -> Vec3 {
 
 /// `n` particles scaled by `scale` (0 to 1), the part of one left over made a whole one by a
 /// draw from `dice` as often as it is big: 25 at a half gives 12 or 13, each half the time. A
-/// whole scale draws nothing.
+/// whole scale draws nothing. Some particles at any scale above 0 keep at least one: a burst
+/// of 1 (a core, a halo, a light) is never scaled away, whatever the seed.
 fn scaled(n: u32, scale: f32, dice: &mut Dice) -> u32 {
     if scale >= 1.0 {
         return n;
@@ -208,7 +209,12 @@ fn scaled(n: u32, scale: f32, dice: &mut Dice) -> u32 {
     let x = n as f32 * scale.max(0.0);
     let whole = x as u32;
     let part = x - whole as f32;
-    whole + u32::from(part > 0.0 && unit(dice) < part)
+    let out = whole + u32::from(part > 0.0 && unit(dice) < part);
+    if n > 0 && scale > 0.0 {
+        out.max(1)
+    } else {
+        out
+    }
 }
 
 /// What spawn counts are multiplied by: the Options' particles scale (`Engine.Quality`: 0.25 Few,

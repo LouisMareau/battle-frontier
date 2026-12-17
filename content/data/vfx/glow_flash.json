@@ -1,0 +1,87 @@
+{
+  "id": "glow_flash",
+  "name": "Glow flash",
+  "duration": 0.5,
+  "seed": 5,
+  "bounds": {
+    "centre": [0.0, 0.5, 0.0],
+    "extent": [2.0, 1.0, 2.0]
+  },
+  "user": {
+    "Colour": {
+      "type": "color",
+      "default": "#ffe27a"
+    }
+  },
+  "scalability": {
+    "max_distance": 30.0
+  },
+  "emitters": [
+    {
+      "id": "ring",
+      "max_particles": 1,
+      "spawn": [
+        { "module": "spawn_burst", "count": 1, "at": 0.0 }
+      ],
+      "particle_spawn": [
+        { "module": "initial_position", "shape": "point", "offset": [0, 0.05, 0] },
+        { "module": "initial_lifetime", "seconds": 0.5 },
+        { "module": "initial_size", "size": 0.5 },
+        {
+          "module": "initial_color",
+          "color": {
+            "user": "Colour"
+          }
+        }
+      ],
+      "particle_update": [
+        {
+          "module": "scale_by_age",
+          "curve": [
+            [0, 1],
+            [1, 4]
+          ]
+        },
+        {
+          "module": "colour_by_age",
+          "alpha": {
+            "curve": [
+              [0, 1],
+              [1, 0]
+            ]
+          }
+        }
+      ],
+      "renderers": [
+        { "type": "sprite", "texture": "fx/glow_dot.png", "facing": "ground", "blend": "additive", "glow": 2.0, "lit": false }
+      ]
+    },
+    {
+      "id": "lamp",
+      "max_particles": 1,
+      "spawn": [
+        { "module": "spawn_burst", "count": 1, "at": 0.0 }
+      ],
+      "particle_spawn": [
+        { "module": "initial_position", "shape": "point", "offset": [0, 0.5, 0] },
+        { "module": "initial_lifetime", "seconds": 0.5 }
+      ],
+      "renderers": [
+        {
+          "type": "light",
+          "kind": "point",
+          "color": {
+            "user": "Colour"
+          },
+          "intensity": {
+            "curve": [
+              [0, 1.5],
+              [1, 0]
+            ]
+          },
+          "range": 4
+        }
+      ]
+    }
+  ]
+}

@@ -1257,4 +1257,55 @@ mod vfx_tests {
         assert!(a.iter().all(|p| (Vec3::from(*p) - Vec3::new(6.0, 1.0, 9.0)).length() < 0.5), "on its battler's feet");
         assert_eq!(a, b, "the same particles twice");
     }
+
+    /// The committed Glow Dance as a battle plays it: its move's own timeline, from the content
+    /// on disk, on the user's feet. Its motes and core draw the sample's glow dot from the
+    /// clip's start, then past the core's end the flare's twinkle flipbook and the nested glow
+    /// flash with its light; done, it's let go. At every Particles level: a burst of 1 (the
+    /// core, the flash's ring and lamp) is never scaled away.
+    #[test]
+    fn the_committed_glow_dance_plays_in_a_battle() {
+        glow_dance_plays_at(1.0);
+    }
+
+    #[test]
+    fn the_committed_glow_dance_plays_in_a_battle_at_normal() {
+        glow_dance_plays_at(0.5);
+    }
+
+    #[test]
+    fn the_committed_glow_dance_plays_in_a_battle_at_few() {
+        glow_dance_plays_at(0.25);
+    }
+
+    fn glow_dance_plays_at(particles: f32) {
+        let c = content::disk::load(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../..")));
+        let timeline = c.moves.get("glow_dance").expect("the move").timeline.clone();
+        let mut s = Stage::new(Spot { x: 8.0, z: 8.0, depth: 9 }, 23.0);
+        s.content = Some(Arc::new(c));
+        s.particles = particles;
+        s.vis.insert(1, vis_at(Vec3::new(6.0, 0.0, 9.0)));
+        s.vis.insert(2, vis_at(Vec3::new(6.0, 0.0, 3.0)));
+        s.start_timeline("glow_dance", 1, vec![2], timeline, 0.0);
+        fn run_to(s: &mut Stage, now: &mut f64, until: f64) {
+            while *now < until {
+                *now += 1000.0 / 60.0;
+                s.update(*now, 1.0 / 60.0);
+            }
+        }
+        fn textures(s: &mut Stage, now: f64) -> std::collections::BTreeSet<String> {
+            s.frame(now, rect()).particles.iter().map(|b| b.texture.rsplit('/').next().unwrap_or("").to_string()).collect()
+        }
+        let ids = |s: &Stage| s.systems().map(|x| x.instances().map(|(_, i)| i.program().record.id.clone()).collect::<Vec<_>>()).unwrap_or_default();
+        let mut now = 0.0;
+        run_to(&mut s, &mut now, 500.0);
+        assert_eq!(textures(&mut s, now).into_iter().collect::<Vec<_>>(), ["glow_dot.png"], "the motes and the core");
+        assert_eq!(ids(&s), ["glow_dance"]);
+        run_to(&mut s, &mut now, 1050.0);
+        assert!(textures(&mut s, now).contains("twinkle.png"), "the flare the core's end drives");
+        assert_eq!(ids(&s), ["glow_dance", "glow_flash"], "the flash it nests");
+        assert!(!s.frame(now, rect()).light.lights.is_empty(), "the flash's light");
+        run_to(&mut s, &mut now, 3500.0);
+        assert_eq!(s.systems().map_or(0, |x| x.len()), 0, "done and let go");
+    }
 }

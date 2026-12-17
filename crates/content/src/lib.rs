@@ -1031,6 +1031,9 @@ impl Content {
             if let Some(s) = &p.sound {
                 out.extend(s.problems().into_iter().map(|e| format!("props/{}: {e}", p.id)));
             }
+            for (i, v) in p.vfx.iter().enumerate() {
+                out.extend(self.vfx_spawned(&format!("props/{}: vfx {i} ({})", p.id, v.system), &v.system, &v.params));
+            }
             for (what, v) in [("sway", p.wind.sway), ("flutter", p.wind.flutter)] {
                 if !(0.0..=1.0).contains(&v) {
                     out.push(format!("props/{}: wind: {what} {v}: 0 to 1", p.id));
@@ -1701,7 +1704,28 @@ impl Content {
                 out.push(format!("{what}: its area {:?} must be cells on the map (x, z, width, height)", s.area));
             }
         }
+        // the particle systems it plays of itself
+        for (i, v) in m.vfx.iter().enumerate() {
+            let what = format!("{at}: vfx {i} ({})", v.system);
+            out.extend(self.vfx_spawned(&what, &v.system, &v.params));
+            if v.at[0] < 0.0 || v.at[1] < 0.0 || v.at[0] > m.width as f64 || v.at[1] > m.height as f64 {
+                out.push(format!("{what}: at {:?}, off the map", v.at));
+            }
+        }
         out
+    }
+
+    /// What's wrong with a particle system a map or a prop plays (`what` saying which): a
+    /// system there is, and `params` it has, of their types.
+    fn vfx_spawned(&self, what: &str, system: &str, params: &BTreeMap<String, serde_json::Value>) -> Vec<String> {
+        let Some(s) = self.vfx.get(system) else { return vec![format!("{what}: no such vfx system")] };
+        params
+            .iter()
+            .filter_map(|(k, v)| match s.user.get(k) {
+                None => Some(format!("{what}: parameter \"{k}\": the system has no such user parameter")),
+                Some(p) => p.refuses(v).map(|why| format!("{what}: parameter \"{k}\": {why}")),
+            })
+            .collect()
     }
 
     /// What's wrong with a place's actors and events (`w` × `h` cells): ids, looks, ways,

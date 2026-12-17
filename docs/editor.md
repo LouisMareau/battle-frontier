@@ -272,7 +272,7 @@ the playhead, drag it along its track, set what it is and for how long; Play run
 map with a stand-in user and target (any prop with a model, a rigged one playing its
 animations, or a creature's picture; "Stand here" puts them where the view looks): motions
 move them, FX frames play round them, sounds sound, input cues shrink onto their mark (Z is
-judged against the window), the camera shakes or comes closer. An fx clip's "Edit the FX"
+judged against the window), the camera shakes or comes closer. A `vfx` clip plays a particle system on the actor's feet with its own values for the system's parameters, on the FX track in a colour of its own, the same particles at the same moment after a scrub back (`mapedit/timeline_vfx.rs`; see [vfx.md](vfx.md)). An fx clip's "Edit the FX"
 holds the timeline still and opens the **FX editor**: the FX's meshes (a billboard, a flat
 quad, a sphere, a dome, a ring) placed round the actor, dragged on the map or set by hand,
 each with a flipbook of hand-drawn frames; the **Drawing** window paints the frame shown

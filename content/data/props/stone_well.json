@@ -14,5 +14,8 @@
     "range": 7.0,
     "at": [0.0, 1.0, 0.0]
   },
-  "toon": true
+  "toon": true,
+  "vfx": [
+    { "system": "well_glow", "at": [0.0, 1.0, 0.0] }
+  ]
 }

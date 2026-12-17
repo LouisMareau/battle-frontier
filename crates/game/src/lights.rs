@@ -21,12 +21,16 @@ pub fn merge<L>(mut lamps: Vec<(f32, L)>, mut particles: Vec<(f32, SpotLight)>, 
 
 /// A particle system's light (a `light` renderer's, its colour, intensity and range as they
 /// are this frame) at `pos`: a point light, as a lamp of kind "point" is. A `night_only` one is
-/// as lit as the lamps are at `hours` (none by day); any other whatever the time. (The bridge
-/// from the particle runtime to the frame, `vfx_draw`, makes them.)
-pub fn particle_light(color: Vec3, intensity: f32, range: f32, pos: Vec3, night_only: bool, hours: f32) -> SpotLight {
-    let k = intensity * if night_only { crate::stage::lamps_at(hours) } else { 1.0 };
+/// as lit as the lamps are at `hours`, and none at all by day (not a dark light that counts
+/// against the budget); any other whatever the time. (The bridge from the particle runtime to
+/// the frame, `vfx_draw`, makes them.)
+pub fn particle_light(color: Vec3, intensity: f32, range: f32, pos: Vec3, night_only: bool, hours: f32) -> Option<SpotLight> {
+    let on = if night_only { crate::stage::lamps_at(hours) } else { 1.0 };
+    if on <= 0.0 {
+        return None;
+    }
     let outer = std::f32::consts::PI;
-    SpotLight { pos, dir: Vec3::NEG_Y, color: color * k, range, inner: outer - 0.001, outer }
+    Some(SpotLight { pos, dir: Vec3::NEG_Y, color: color * (intensity * on), range, inner: outer - 0.001, outer })
 }
 
 #[cfg(test)]
@@ -34,7 +38,7 @@ mod tests {
     use super::*;
 
     fn light(x: f32) -> SpotLight {
-        particle_light(Vec3::ONE, 1.0, 4.0, Vec3::new(x, 1.0, 0.0), false, 12.0)
+        particle_light(Vec3::ONE, 1.0, 4.0, Vec3::new(x, 1.0, 0.0), false, 12.0).expect("not night-only")
     }
 
     /// 40 lamps and 4 particle lights (budget 4): 32 in all, the 4 particle lights kept, the
@@ -62,14 +66,17 @@ mod tests {
         assert!(merge(Vec::<(f32, ())>::new(), particles, 0).1.is_empty());
     }
 
-    /// A particle's light is a point light (every way), at its intensity; a night-only one out
-    /// by day and full at night.
+    /// A particle's light is a point light (every way), at its intensity; a night-only one is
+    /// no light at all by day (noon, and the day's edge at 7:00), dim at dusk and full at night.
     #[test]
     fn a_particle_light_is_a_point_light_lit_by_night_when_it_says() {
-        let l = particle_light(Vec3::new(1.0, 0.5, 0.0), 2.0, 6.0, Vec3::ZERO, false, 12.0);
+        let l = particle_light(Vec3::new(1.0, 0.5, 0.0), 2.0, 6.0, Vec3::ZERO, false, 12.0).unwrap();
         assert_eq!((l.color, l.range), (Vec3::new(2.0, 1.0, 0.0), 6.0));
         assert!(l.outer >= std::f32::consts::PI - 1e-6 && l.inner < l.outer);
-        assert_eq!(particle_light(Vec3::ONE, 2.0, 6.0, Vec3::ZERO, true, 13.0).color, Vec3::ZERO);
-        assert_eq!(particle_light(Vec3::ONE, 2.0, 6.0, Vec3::ZERO, true, 23.0).color, Vec3::splat(2.0));
+        assert!(particle_light(Vec3::ONE, 2.0, 6.0, Vec3::ZERO, true, 12.0).is_none(), "none by day");
+        assert!(particle_light(Vec3::ONE, 2.0, 6.0, Vec3::ZERO, true, 7.0).is_none(), "none at the day's edge");
+        let dusk = particle_light(Vec3::ONE, 2.0, 6.0, Vec3::ZERO, true, 19.25).expect("dim at dusk");
+        assert!(dusk.color.x > 0.0 && dusk.color.x < 2.0, "{dusk:?}");
+        assert_eq!(particle_light(Vec3::ONE, 2.0, 6.0, Vec3::ZERO, true, 23.5).unwrap().color, Vec3::splat(2.0));
     }
 }

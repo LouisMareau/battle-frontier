@@ -1,5 +1,7 @@
 //! Particle systems played on the map, in the editor and the overworld alike (`spawn_vfx`, the
-//! `vfx:` page command): stepped each frame at the runtime's pace over the map's ground,
+//! `vfx:` page command, and those the map and its props play of themselves: `Map::vfx`,
+//! `Prop::vfx`, spawned where they stand when the map opens and again when it or the content
+//! changes them): stepped each frame at the runtime's pace over the map's ground,
 //! dormant past their `max_distance` from the camera's target (the runtime's), culled by their
 //! `bounds` against the camera's view, drawn as the renderer's particle batches, their lights
 //! kept beside the lamps (`lights::merge`).
@@ -15,6 +17,10 @@ use super::MapEditor;
 use crate::platform::Load;
 use crate::vfx_draw::Drawn;
 
+/// The first seed of the systems the map and its props play of themselves (apart from those
+/// spawned one by one, which count up from 0).
+const PLACED_SEEDS: u64 = 1 << 32;
+
 impl MapEditor {
     /// Plays particle system `id` at `at` with `params` (its user parameters' values), as long as
     /// it plays of itself: its key, or none when there's no such system or too many play
@@ -23,19 +29,68 @@ impl MapEditor {
         let seed = self.vfx_spawned;
         self.vfx_spawned += 1;
         if self.systems.is_none() {
-            let mut fx = Effects::from_content(&self.content, self.vfx_quality()).0;
-            if self.vfx_resolver.can_compute() != self.particles_gpu {
-                self.vfx_resolver = render::particles_gpu::Resolver::new(self.particles_gpu);
-            }
-            crate::vfx_draw::place_on_gpu(&mut fx, &mut self.vfx_resolver);
-            self.systems = Some(fx);
+            self.systems = Some(self.new_effects());
         }
         self.systems.as_mut()?.play(id, params, seed, Anchor::at(at))
     }
 
-    /// Every particle system playing let go at once.
+    /// The content's systems made ready to play at the Options' quality, each emitter that asks
+    /// for the GPU put there where the renderer can (`vfx_draw::place_on_gpu`): what every
+    /// `Effects` of the editor is made from (the map's, the Timeline panel's).
+    pub(super) fn new_effects(&mut self) -> Effects {
+        let mut fx = Effects::from_content(&self.content, self.vfx_quality()).0;
+        if self.vfx_resolver.can_compute() != self.particles_gpu {
+            self.vfx_resolver = render::particles_gpu::Resolver::new(self.particles_gpu);
+        }
+        crate::vfx_draw::place_on_gpu(&mut fx, &mut self.vfx_resolver);
+        fx
+    }
+
+    /// The content's systems changed (a `vfx` or `emitters` record edited, made or saved):
+    /// every `Effects` made from them is made anew, the map's and its props' own playing
+    /// again from their seeds, the Timeline panel's from its start.
+    pub(super) fn vfx_content_changed(&mut self) {
+        self.clear_vfx();
+        self.tl.vfx = None;
+    }
+
+    /// Every particle system playing let go at once (the map's and its props' own start again).
     pub fn clear_vfx(&mut self) {
         self.systems = None;
+        self.placed_vfx = (vec![], vec![]);
+        self.placed_vfx_stale = true;
+    }
+
+    /// The systems the map and its props play of themselves, spawned where they stand when
+    /// they've changed (those before let go): each with a seed of its own, its place among them.
+    fn spawn_placed_vfx(&mut self) {
+        if !self.placed_vfx_stale {
+            return;
+        }
+        self.placed_vfx_stale = false;
+        let places = world::vfx_places::places(&self.map, &self.content, self.level_height);
+        if places == self.placed_vfx.0 {
+            return;
+        }
+        if let Some(fx) = self.systems.as_mut() {
+            for &key in &self.placed_vfx.1 {
+                if let Some(i) = fx.get_mut(key) {
+                    i.stop();
+                }
+            }
+        }
+        let mut keys = vec![];
+        if !places.is_empty() {
+            if self.systems.is_none() {
+                self.systems = Some(self.new_effects());
+            }
+            let fx = self.systems.as_mut().expect("just made");
+            for (i, p) in places.iter().enumerate() {
+                keys.extend(fx.play(&p.system, &p.params, PLACED_SEEDS + i as u64, Anchor { at: p.at, forward: p.forward }));
+            }
+        }
+        crate::platform::set_hook("vfxplaced", &keys.len().to_string());
+        self.placed_vfx = (places, keys);
     }
 
     /// The particle systems playing (none before the first is spawned).
@@ -65,6 +120,7 @@ impl MapEditor {
     pub(super) fn tick_vfx(&mut self, dt: f64) {
         // the Visual effects panel's preview, played apart
         self.tick_preview(dt);
+        self.spawn_placed_vfx();
         if self.systems.is_none() {
             return;
         }
@@ -85,13 +141,13 @@ impl MapEditor {
     }
 
     /// What the systems playing draw, those the camera sees (the Visual effects panel's preview
-    /// with them); `view_proj` none: all of them.
+    /// and the Timeline's vfx clips with them); `view_proj` none: all of them.
     fn vfx_drawn_by(&self, view_proj: Option<glam::Mat4>) -> Drawn {
         let mut out = match &self.systems {
             Some(fx) => crate::vfx_draw::draw(fx, &self.content, self.hours, view_proj),
             None => Drawn::default(),
         };
-        if let Some(fx) = self.vfx_edit.preview.drawn() {
+        for fx in [self.vfx_edit.preview.drawn(), self.timeline_effects()].into_iter().flatten() {
             let d = crate::vfx_draw::draw(fx, &self.content, self.hours, view_proj);
             out.batches.extend(d.batches);
             out.lights.extend(d.lights);
@@ -110,7 +166,7 @@ impl MapEditor {
     /// The pictures the systems playing draw, read from their files and sent to the GPU (one
     /// that can't be read is left out).
     pub(super) fn load_vfx(&mut self, r: &mut SceneRenderer, rs: &RenderState) {
-        if self.systems.is_none() && self.vfx_edit.preview.drawn().is_none() {
+        if self.systems.is_none() && self.vfx_edit.preview.drawn().is_none() && self.timeline_effects().is_none() {
             return;
         }
         let wanted = self.vfx_drawn_by(None).textures;
@@ -201,6 +257,36 @@ mod tests {
         assert!(b.instances.iter().all(|p| (Vec3::from(p.pos) - (at + Vec3::Y)).length() < 0.6), "round where it was spawned");
         ed.clear_vfx();
         assert!(ed.systems().is_none() && ed.frame(0.0, rect()).particles.is_empty());
+    }
+
+    /// The systems the map and its props play of themselves start with it, where they stand:
+    /// the map's on its ground, the prop's from its feet. Worked out again with nothing changed,
+    /// they play on as they were; the prop moved, its system goes with it (the one before let
+    /// go); every system let go, they start again.
+    #[test]
+    fn the_maps_and_its_props_systems_play_where_they_stand() {
+        let mut ed = editor();
+        let mut c = (*ed.content).clone();
+        let lamp = content::Prop { id: "glow_post".into(), category: "decoration".into(), footprint: [1, 1], vfx: vec![content::PropVfx { system: "motes_check".into(), at: [0.0, 1.0, 0.0], ..Default::default() }], ..Default::default() };
+        c.props.put(lamp, content::Space::Content);
+        ed.content = Arc::new(c);
+        ed.map.vfx = vec![content::MapVfx { system: "motes_check".into(), at: [4.5, 4.5], ..Default::default() }];
+        ed.map.props.push(content::Placed { prop: "glow_post".into(), at: [10.5, 10.5], level: 2, ..Default::default() });
+        ed.tick_vfx(1.0 / 30.0);
+        let places = |ed: &MapEditor| ed.systems().map(|s| s.instances().filter(|(_, i)| i.spawning()).map(|(_, i)| i.anchor().at).collect::<Vec<_>>()).unwrap_or_default();
+        let lh = ed.level_height;
+        assert_eq!(places(&ed), [Vec3::new(4.5, 2.0 * lh, 4.5), Vec3::new(10.5, 2.0 * lh + 1.0, 10.5)]);
+        let keys = ed.placed_vfx.1.clone();
+        ed.placed_vfx_stale = true;
+        ed.tick_vfx(1.0 / 30.0);
+        assert_eq!(ed.placed_vfx.1, keys, "nothing changed: played on");
+        ed.map.props[0].at = [12.5, 10.5];
+        ed.placed_vfx_stale = true;
+        ed.tick_vfx(1.0 / 30.0);
+        assert_eq!(places(&ed), [Vec3::new(4.5, 2.0 * lh, 4.5), Vec3::new(12.5, 2.0 * lh + 1.0, 10.5)]);
+        ed.clear_vfx();
+        ed.tick_vfx(1.0 / 30.0);
+        assert_eq!(places(&ed).len(), 2, "started again");
     }
 
     /// Out of the camera's view a system isn't drawn; past its `max_distance` from where the

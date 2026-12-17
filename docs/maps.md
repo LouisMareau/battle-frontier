@@ -589,7 +589,9 @@ It takes about 26 seconds with the site built, 9 of them the harness. Each part 
   nothing jumping.
 - **Abilities** (`moves`) hold what an ability does in battle, its level-ups, what it
   becomes and its timeline; **FX** records hold hand-drawn flipbooks on simple meshes
-  (sheets under `assets/fx/`), made in the editor's FX editor.
+  (sheets under `assets/fx/`), made in the editor's FX editor. A timeline can also play a
+  particle system with a `vfx` clip (Glow Dance does), see [vfx.md](vfx.md); `fx` records
+  and their clips work as before.
 - **Props** are the asset database: footprint in cells, height, whether they block, whether
   they are `unstackable` (nothing overlaps them and they overlap nothing: stairs, beds,
   shelves, wells...), the asset browser's `folders` they're in, a `light` they give off (a
@@ -726,6 +728,13 @@ It takes about 26 seconds with the site built, 9 of them the harness. Each part 
   (or the view), fading with distance (`crates/game/src/audio.rs`: Web Audio in the
   browser, which plays nothing before the first click or key, rodio on the desktop). The
   sample sounds are made from scratch by `tools/make_sounds.py`.
+- **Particle systems**: a map's `vfx` list holds the systems the place plays of itself
+  (fireflies over a meadow: `system`, `at` in cells on the ground, `lift` above it, `params`
+  for the system's user parameters), and a prop's `vfx` list those it plays where it stands
+  (`system`, `at` from its feet, turned with it, `params`). They play as long as the map is
+  open; a system that doesn't loop plays once. Not to be mistaken for `ambience`, which is
+  sounds. The test meadow has fireflies at night and a glow on the well. What a system is
+  made of is in [vfx.md](vfx.md).
 - **Animation**: a prop whose model has a rig plays its "idle" animation (else its first)
   where it stands, skinned on the GPU with shadows (`crates/world/src/anim.rs` samples the
   pose, the renderer's skinned pipelines draw it, its joints read from a storage buffer on

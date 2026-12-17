@@ -1,0 +1,50 @@
+{
+  "id": "spark_burst",
+  "name": "Spark burst",
+  "max_particles": 16,
+  "spawn": [
+    { "module": "spawn_burst", "count": 12, "at": 0.0 }
+  ],
+  "particle_spawn": [
+    { "module": "initial_position", "shape": "sphere", "radius": 0.1 },
+    {
+      "module": "initial_velocity",
+      "shape": "sphere",
+      "speed": {
+        "range": [1.5, 3.0]
+      }
+    },
+    {
+      "module": "initial_lifetime",
+      "seconds": {
+        "range": [0.3, 0.6]
+      }
+    },
+    {
+      "module": "initial_size",
+      "size": {
+        "range": [0.08, 0.14]
+      }
+    },
+    {
+      "module": "initial_rotation",
+      "angle": {
+        "range": [0, 90]
+      }
+    },
+    { "module": "initial_color", "color": "#fff4c2" }
+  ],
+  "particle_update": [
+    { "module": "drag", "amount": 3.0 },
+    {
+      "module": "scale_by_age",
+      "curve": [
+        [0, 1],
+        [1, 0]
+      ]
+    }
+  ],
+  "renderers": [
+    { "type": "sprite", "texture": "fx/spark.png", "facing": "camera", "blend": "additive", "glow": 2.5, "lit": false }
+  ]
+}

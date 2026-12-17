@@ -1,192 +1,325 @@
-# VFX: the particle systems
+# VFX: particle systems as data
 
-A VFX system is a particle effect written as data: a burst of sparks when a move hits, fireflies over a meadow at night, smoke from a chimney. It is modelled on Unreal's Niagara. This page is the design the build cards work from, decided with the code in front of us. **Built so far:** the record, its two collections, its checks and its review diff, in the content crate (see **What the content crate does now** below); the simulation, in the world crate (**Simulation**, **Budget** and **Tests** below say what the runtime does today); and the renderers, the lights, the Options row and the spawning from a timeline clip or by id in battles, the map editor and the overworld (**Playing a system**, **Glow, bloom and light** and **Day and night, fog, pixelation, order and depth** below say what the renderer does today); and the optional GPU simulation for cosmetic emitters, in the render and world crates (**The optional GPU simulation** below). **Not built yet:** the spawning from a map or a prop, the editor pane and the converter for the old flipbooks. Where it says what the code does today, that was read at commit `66ab016`, for the runtime in the work of F-255 on top of commit `0d7e7c4`, and for the renderers in the work of F-256 on top of commit `3186cd7`. The findings behind every decision, with their stamps, are in `docs/research/vfx-niagara-mapping.md`. How a move's timeline plays an effect today is in [editor.md](editor.md) (**Abilities, the Timeline, the FX editor and the World view**); what glows and how is in [maps.md](maps.md) (**Terrains, meadows, water, wind and the rest of a map's data**) and [engine.md](engine.md) (**Light**).
+A particle system is an effect written as data: the motes and the flash of a move, fireflies over a meadow at night, the glow of a well. You write a system as a JSON file of emitters, each a short list of modules from a catalogue the engine knows, and the game simulates and draws it the same way on the desktop, on WebGPU and on WebGL 2. The model is Unreal's Niagara, without its scripting. This page is for whoever writes one: the records and every field, the module library, how a move, a map or a prop plays a system, a worked example copied from the committed samples, how a system is simulated and drawn, the budget, the editor, and what the check says when something is wrong.
 
-## The decisions in short
+The code is `crates/content/src/vfx.rs` (the records, the catalogue and the check), `crates/world/src/vfx_sim.rs` (the simulation), `crates/game/src/vfx_draw.rs` with `crates/render/src/scene.rs` and `shader.wgsl` (the drawing), `crates/game/src/stage.rs`, `crates/game/src/mapedit/vfx.rs` and `crates/world/src/vfx_places.rs` (where systems play) and `crates/game/src/mapedit/vfx_edit.rs` with its neighbours (the editor). The editor's panel is described in [editor.md](editor.md) (**Visual effects**); the samples and why they were chosen are in `docs/research/vfx-first-samples.md`. The design and its history are in `docs/research/vfx-niagara-mapping.md` (with its **As built** sections), `docs/research/vfx-content-model.md` and `docs/research/vfx-node-editor.md`, and in the vault's `VFX system design` notes.
 
-- A **new collection `vfx`**, one system per file, its emitters inside; a second collection `emitters` for emitters shared between systems, which a system's emitter `extends` field by field and lane by lane. The old `fx` flipbooks, every battle timeline and every map stay exactly as they are.
-- A move plays a system from its timeline through a **new clip kind `"vfx"`**, with user parameters on the clip. Maps and props get their own spawner lists later, in that order.
-- Niagara's stages are **ordered module lists** from a fixed catalogue the engine knows. There is no scripting. Every number can be a constant, a user parameter, a seeded random range, a curve over age or an attribute.
-- The simulation runs **on the CPU at a fixed step of 1/60 s**, as a pure function of the record, the parameters, the seed and the step count, and never calls the maths library, so the desktop, WebGPU, WebGL 2 and the tests give the same particles. Particles are drawn **instanced**. The CPU step is the reference and the fallback everywhere; a **GPU path** is an optional accelerator on the desktop and WebGPU for cosmetic emitters, chosen per emitter and built as its own card, F-259, after the simulation and renderer cards.
-- A glowing particle uses the **same `glow` scale as the terrain (0 to 4)**, is drawn additively and is also written to the target the bloom reads, so it blooms like terrain glow; on WebGPU that also feeds the indirect light near the ground. A **particle light** is a point lamp from a small reserved budget.
-- **Day and night** come from one `lit` flag per renderer: additive particles are full bright by default, alpha-blended ones take the tint, the lamps and the fog. Pixelation needs only a one-pixel minimum size and a dither option. Soft edges read the distance the solid pass already stores.
-- The **editor is a pane of the map editor**: a stack graph of module nodes in one lane per stage, typed pins, a draft with its own undo, a live preview on the open map as the Timeline has, and Save, Publish and Review through the existing flow.
-- The **budget** is one Options row (Particles: Few, Normal, Many) and hard caps. The **tests** pin a golden fixture natively and in WebAssembly, a fuzz harness bounds the cost by deterministic counts, and the editor is tested headlessly.
+The check, `cargo run -p engine-content --bin content -- check`, reads every system and shared emitter and says what is wrong. Everything quoted below as a message is what it prints, copied from its tests.
 
-## The record
+## From Niagara to a record
 
-A system is `content/data/vfx/<id>.json`, Rust type `VfxSystem`. It has `spawn` and `update` module lists (the system stage), a `user` parameter table, `bounds`, `scalability`, `duration`, `loop` and `seed`, and `emitters`. Each emitter has an `id`, `max_particles`, `sim` (where it is simulated: `"cpu"`, the default, or `"gpu"`, which only a cosmetic emitter may ask for; **Simulation** below), `spawn` and `update` (the emitter stage), `particle_spawn`, `particle_update`, `on` (event handlers) and `renderers`, or `extends` a shared emitter from `content/data/emitters/`, one level only: a shared emitter does not itself extend another, so the check is that the name exists and the chain is one long. **The override rule:** a field the system's emitter writes wins; a module list it writes (`spawn`, `particle_update`, `renderers`, any lane) **replaces the inherited lane whole**, never merges by module id, so what plays is always one list read in one place and the review diff shows the lane as one change; `id` and `extends` are never inherited. A shared emitter may bind `User.` parameters, and the check requires every system that extends it to declare them. The content card pins the rule with a test. A module is `{ "module": "<name>", ...inputs }`; list order is execution order. Attribute names carry a namespace: `System.`, `Emitter.`, `Particle.`, `User.` and the read-only `Engine.` (`Engine.Age`, `Engine.Owner.Position`, `Engine.Target`, `Engine.Night`, `Engine.Hours`, `Engine.Quality`). An event handler's action `spawn_system` nests another system; the check refuses cycles and a nesting deeper than 3.
+| Niagara | Here |
+| --- | --- |
+| System | a `vfx` record, `content/data/vfx/<id>.json` (Rust `VfxSystem`), its emitters inside |
+| Emitter; emitter assets that other emitters inherit from | `emitters[]` inside the system; or a shared emitter, `content/data/emitters/<id>.json` (`VfxEmitter`), which a system's emitter `extends`, one level deep |
+| System Spawn, System Update | the system's own `spawn` and `update` lanes (no module of the catalogue stands in them yet) |
+| Emitter Spawn, Emitter Update | an emitter's `spawn` and `update` lanes |
+| Particle Spawn, Particle Update | an emitter's `particle_spawn` and `particle_update` lanes |
+| Modules in a stack, scratch pads | `{ "module": "<name>", ...inputs }` from a fixed catalogue of 19 (`VFX_CATALOGUE`), list order being run order; there is no scripting and no module you write yourself |
+| Namespaces `System.`, `Emitter.`, `Particle.`, `User.`, `Engine.` | the same five, as the names a binding reads: `{"attr": "Particle.Age"}`; `Engine.` is read-only, set by the stage each frame |
+| User parameters | the system's `user` table, set by a timeline clip's `params`, a map's or a prop's list entry, or the action that nests the system |
+| Renderers | `renderers[]` on the emitter: `sprite`, `mesh` and `light`; `ribbon` is reserved in the format and refused by the check until it is built |
+| Events and event handlers | `emit_on_death` and `emit_on_collision` raise a named event from a particle; a handler in an emitter's `on` listens for it and drives that emitter; only those two kinds of event exist |
+| Nested systems | a handler's action `spawn_system`, with `params` for the nested system's user parameters |
+| Bounds and scalability | `bounds`, and `scalability` (`max_distance`, `spawn_scale`) |
+| Deterministic seeds | the record's `seed` plus an instance seed from the clip's place or the spawn order, never the clock |
+| CPU or GPU simulation | an emitter's `sim`: `"cpu"` when unwritten, or `"gpu"` for a cosmetic emitter (**The optional GPU simulation** below) |
 
-Types are `float`, `int`, `bool`, `vec2`, `vec3`, `color` (linear RGBA, may exceed 1) and `enum`. A bare JSON value is a constant; the other bindings are one-key objects: `{"user": "Colour"}`, `{"range": [a, b]}`, `{"curve": [[0,0],[0.2,1],[1,0]]}` (by normalised age, piecewise linear), `{"attr": "Particle.Age"}`. Units are the world's: cells, seconds, degrees; a position is local to the anchor, x right, y up, z forward, as an `fx` mesh's is.
+## A system file
 
-The first catalogue: `spawn_rate`, `spawn_burst`, `initial_position` (point, sphere, box, disc, cone), `initial_velocity`, `initial_lifetime`, `initial_size`, `initial_color`, `initial_rotation`, `gravity`, `drag`, `curl_noise`, `wind`, `attractor`, `scale_by_age`, `colour_by_age`, `kill_below_ground`, `ground_bounce`, `emit_on_death`, `emit_on_collision`. The catalogue says which stage a module may stand in.
-
-Renderers are `sprite`, `mesh` and `light`; `ribbon` is reserved in the format and refused by the check until it is built. A sprite or mesh renderer has `texture`, an optional `flipbook` (the same sheet layout as an `fx`), `blend` (`"alpha"`, `"additive"` or `"cutout"`), `glow` (0 to 4), `lit`, `pixelated`, `facing` (`"camera"`, `"upright"`, `"velocity"`, `"ground"`), `soft` (cells), `pixel_style` and, for lights, `night_only`. A `light` renderer carries the prop light's fields (kind, colour, intensity, range) with bindable values. Every module, renderer and handler may carry an `id`; the editor writes them, and a `layout` map on the system keeps the node positions by id. The comments and groups drawn on a graph are `notes` (the system's for its view, an emitter's for its own; each an `id`, its `text`, its place `at` and, for a group, a `size`, in grid units), left out when there are none.
-
-One of the three worked examples, a hit burst with the colour and size a move can set:
+`content/data/vfx/<id>.json`. The id is lowercase letters, digits and `_`, and the file name is the id. This is the committed `glow_flash.json`, the flash that Glow Dance nests: a ring that grows and fades on the ground, and a point light that dims over half a second, both in the colour the parent passes down.
 
 ```json
 {
-  "id": "fire_burst",
-  "name": "Fire burst",
-  "duration": 0.6,
-  "seed": 7,
-  "bounds": { "centre": [0, 1, 0], "extent": [2, 2, 2] },
-  "user": {
-    "Colour": { "type": "color", "default": "#ff8a3d" },
-    "Size": { "type": "float", "default": 1.0, "min": 0.2, "max": 3.0 }
+  "id": "glow_flash",
+  "name": "Glow flash",
+  "duration": 0.5,
+  "seed": 5,
+  "bounds": {
+    "centre": [0.0, 0.5, 0.0],
+    "extent": [2.0, 1.0, 2.0]
   },
-  "scalability": { "max_distance": 30 },
+  "user": {
+    "Colour": {
+      "type": "color",
+      "default": "#ffe27a"
+    }
+  },
+  "scalability": {
+    "max_distance": 30.0
+  },
   "emitters": [
     {
-      "id": "sparks",
-      "max_particles": 64,
-      "spawn": [{ "module": "spawn_burst", "count": 24, "at": 0.0 }],
+      "id": "ring",
+      "max_particles": 1,
+      "spawn": [
+        { "module": "spawn_burst", "count": 1, "at": 0.0 }
+      ],
       "particle_spawn": [
-        { "module": "initial_position", "shape": "sphere", "radius": 0.15, "offset": [0, 0.8, 0.5] },
-        { "module": "initial_velocity", "shape": "cone", "axis": [0, 1, 0], "angle": 70, "speed": { "range": [1.5, 3.5] } },
-        { "module": "initial_lifetime", "seconds": { "range": [0.3, 0.6] } },
-        { "module": "initial_size", "size": { "range": [0.06, 0.14] }, "scale": { "user": "Size" } },
-        { "module": "initial_color", "color": { "user": "Colour" } }
+        { "module": "initial_position", "shape": "point", "offset": [0, 0.05, 0] },
+        { "module": "initial_lifetime", "seconds": 0.5 },
+        { "module": "initial_size", "size": 0.5 },
+        {
+          "module": "initial_color",
+          "color": {
+            "user": "Colour"
+          }
+        }
       ],
       "particle_update": [
-        { "module": "gravity", "accel": -4.0 },
-        { "module": "drag", "amount": 1.2 },
-        { "module": "scale_by_age", "curve": [[0, 1], [1, 0]] }
+        {
+          "module": "scale_by_age",
+          "curve": [
+            [0, 1],
+            [1, 4]
+          ]
+        },
+        {
+          "module": "colour_by_age",
+          "alpha": {
+            "curve": [
+              [0, 1],
+              [1, 0]
+            ]
+          }
+        }
       ],
       "renderers": [
-        { "type": "sprite", "texture": "fx/glow.png", "facing": "camera", "blend": "additive", "glow": 2.0, "lit": false }
+        { "type": "sprite", "texture": "fx/glow_dot.png", "facing": "ground", "blend": "additive", "glow": 2.0, "lit": false }
       ]
     },
     {
-      "id": "flash",
+      "id": "lamp",
       "max_particles": 1,
-      "spawn": [{ "module": "spawn_burst", "count": 1, "at": 0.0 }],
+      "spawn": [
+        { "module": "spawn_burst", "count": 1, "at": 0.0 }
+      ],
       "particle_spawn": [
-        { "module": "initial_lifetime", "seconds": 0.15 },
-        { "module": "initial_position", "shape": "point", "offset": [0, 0.8, 0.5] }
+        { "module": "initial_position", "shape": "point", "offset": [0, 0.5, 0] },
+        { "module": "initial_lifetime", "seconds": 0.5 }
       ],
       "renderers": [
-        { "type": "light", "kind": "point", "color": { "user": "Colour" }, "intensity": { "curve": [[0, 1.5], [1, 0]] }, "range": 4 }
+        {
+          "type": "light",
+          "kind": "point",
+          "color": {
+            "user": "Colour"
+          },
+          "intensity": {
+            "curve": [
+              [0, 1.5],
+              [1, 0]
+            ]
+          },
+          "range": 4
+        }
       ]
     }
   ]
 }
 ```
 
-The other two examples (a looping night ambience with the scalability fields, and a projectile with a nested system spawned on an event) are in the research note, decision D4.
+Units everywhere are the world's: cells, seconds and degrees. A position is local to the system's anchor, x right, y up, z forward (the way the actor or the prop faces), as an `fx` mesh's is. A field with its default value is left out when the file is saved; `cargo run -p engine-content --bin content -- format` keeps the standard layout (run it on a copy: it rewrites every record that is not in that layout, not only yours).
 
-A shared emitter, `content/data/emitters/ember_sparks.json`:
+| Field | What it says |
+| --- | --- |
+| `id` | the system's name; clips, lists and `spawn_system` actions refer to it |
+| `name` | what the editor shows |
+| `duration` | how long it spawns, in seconds, 0 to 60. 0 means until it is stopped: a loop, or as long as its clip; the live particles then finish |
+| `loop` | `true` to start over at the end of each `duration` (an ambience); left out when `false` |
+| `seed` | salts every random draw, together with the seed of the instance playing it; left out when 0 |
+| `bounds` | `centre` and `extent` (half its size each way), in cells round the anchor; a system whose box the camera cannot see is stepped but not drawn. Default centre `[0, 0, 0]`, extent `[1, 1, 1]`; left out when so |
+| `user` | its user parameters by name, at most 32 (below); left out when empty |
+| `scalability` | `max_distance` (cells from the camera's target beyond which it is dormant; 0, the default, is no limit) and `spawn_scale` (`low`, `medium`, `high`, each 0 to 1: what its spawn counts are multiplied by at the Options' Few, Normal and Many; default 1, 1, 1) |
+| `spawn`, `update` | the system's own two lanes. No module of the catalogue stands in them yet, so they are written empty or left out |
+| `emitters` | 1 to 8 emitters (below) |
+| `layout` | where the editor drew each node, in grid units of 8 pixels, keyed by the node: `System`, `User.<name>`, an emitter's id for its box, and `<emitter>.<node id>` for what is inside it; left out when empty, and never read by the engine |
+| `notes` | the comments and groups drawn on the system's graph: each an `id`, its `text`, its place `at` and, for a group, a `size` (grid units) and a `color`; left out when there are none |
+| anything else | kept as written, after the fields above, so a later build's file and an editor save lose nothing |
+
+A **user parameter** is `"<Name>": { "type": "...", "default": ..., "min": ..., "max": ..., "values": [...] }`. Its name starts with a letter and has letters, digits and `_`. `type` is one of `float`, `int`, `bool`, `vec2`, `vec3`, `color` (linear RGBA, which may go over 1) and `enum`; `default` is a value of that type (an enum's one of its `values`); `min` and `max` bound a number, and a clip's or a list's value is kept within them. `default`, `min` and `max` are kept as written (an int's `30` stays `30`, a float's `1.0` stays `1.0`).
+
+## An emitter
+
+An emitter is a pool of up to `max_particles` particles and the lanes that spawn and move them. It lives inside a system (`emitters[]`, its `id` naming it there) or is a shared record, `content/data/emitters/<id>.json`, with the same fields, for a system's emitter to extend.
+
+| Field | What it says |
+| --- | --- |
+| `id` | names it in the system; the only field always written |
+| `extends` | the id of a shared emitter it builds on (**Shared emitters** below); left out when none |
+| `name` | left out when empty |
+| `max_particles` | the most particles alive at once, at most 512; the emitters of one system add up to 1024 at most. A burst bigger than it is refused |
+| `sim` | where it is simulated: `"cpu"` when unwritten, or `"gpu"` (**The optional GPU simulation** below); anything else is refused, and a written `"cpu"` stays written |
+| `scalability` | its own, with the fields a system's has; left out when none |
+| `spawn` | the lane run as the system starts and as each loop starts: `spawn_burst` modules. In an emitter with handlers, run at each event instead |
+| `update` | the lane run every step while the system spawns: `spawn_rate` |
+| `particle_spawn` | run once for each new particle: `initial_*` and the two event modules |
+| `particle_update` | run every step for every live particle: the forces, `*_by_age`, the ground modules and the two event modules |
+| `on` | its event handlers (below) |
+| `renderers` | how its particles are drawn (below) |
+| `notes` | the comments and groups on its own view in the editor; never inherited |
+
+Every lane is either unwritten or written. The difference matters for an emitter that extends: an unwritten lane is inherited from the shared emitter, a written one, even `[]`, replaces the inherited one whole. An emitter that extends nothing runs an unwritten lane as empty.
+
+## Modules, inputs and bindings
+
+A module is `{ "id": "m3", "module": "drag", "amount": 1.2 }`: its catalogue name in `module`, then its inputs by name. `id` names the node for the editor's layout and the review's diff; the editor writes one (`m7`, `r2`, `h1`: the lane's letter and the lowest free number), a file written by hand may leave it out, and an id names one node in a system. An input left out takes the catalogue's default (**The module library** below). Modules, renderers and handlers all keep inputs and keys they do not know, in file order, so a record reads and writes back the same.
+
+Every input is a constant or a **binding**:
+
+| Written as | What it is |
+| --- | --- |
+| bare JSON: `0.4`, `[0, 1, 0]`, `"#ffd59a"`, `true`, `"cone"`, `[[0, 1], [1, 0]]` | a constant: a float takes any number, an int a whole one, a vec2 two numbers, a vec3 three, a color `"#rrggbb"`, `"#rrggbbaa"` or four numbers (the only way to write a colour over 1), an enum one of the input's names, a curve a list of `[age, value]` points; a float input also takes an int, nothing else is widened |
+| `{"user": "Colour"}` | the system's user parameter `Colour`, of its type |
+| `{"range": [a, b]}` | a number drawn from `a` to `b` each time it is read: with the particle's dice in a particle lane, the emitter's elsewhere; a float, or an int when both ends are whole numbers (both ends in) |
+| `{"curve": [[age, value], ...]}` | piecewise linear over the particle's normalised age (outside a particle lane, over the system's age within its duration or its loop); 2 to 16 points, ages from 0 to 1 in order; a float input takes it, and a curve input takes a bare list of points as well |
+| `{"attr": "Particle.Age"}` | an attribute, by its namespace and name (below); `{"attr": "User.Count"}` is the user parameter `Count` |
+
+Any other object (another key, or two keys) is refused. `initial_velocity`'s `toward` takes an attribute's name bare, `"Engine.Target"`.
+
+The 16 **attributes**, and where a binding may read them: `Engine.`, `User.` and `System.` names anywhere; `Emitter.` names in an emitter's lanes; `Particle.` names in `particle_spawn` and `particle_update` only. A renderer's own bound values (a light's `color`, `intensity` and `range`) may read `User.` and `Engine.` names only: what a particle has reaches a renderer through the modules. A handler's action may read any.
+
+| Attribute | Type | What it is |
+| --- | --- | --- |
+| `Engine.Age` | float | the system's age in seconds |
+| `Engine.Hours` | float | the clock's hours, 0 to 24 |
+| `Engine.Quality` | float | the Options' Particles scale: 0.25, 0.5 or 1 |
+| `Engine.Night` | bool | night, by the lamps' clock |
+| `Engine.Owner.Position` | vec3 | where the system's owner stands, in the anchor's frame |
+| `Engine.Target` | vec3 | what it aims at: in a battle the first target's feet, or 5 cells ahead when there is none; on a map, the camera's target |
+| `System.Age` | float | the system's age |
+| `Emitter.Age` | float | the emitter's age in its loop |
+| `Emitter.Alive` | int | its particles alive as its turn began |
+| `Particle.Age`, `Particle.NormalizedAge`, `Particle.Lifetime` | float | seconds; 0 to 1 over its life; how long it lives |
+| `Particle.Size` | float | cells |
+| `Particle.Position`, `Particle.Velocity` | vec3 | in the anchor's frame |
+| `Particle.Color` | color | linear RGBA |
+
+<!-- checked: fdae1a0+work | crates/content/src/vfx.rs, crates/world/src/vfx_sim.rs -->
+
+## Handlers and actions
+
+An emitter's `on` is a list of handlers: `{ "id": "h1", "event": "core_end", "from": "core", "do": [ { "action": "spawn_system", "system": "glow_flash", "params": { "Colour": { "user": "Colour" } } } ] }`. A handler listens for `event` from the emitter `from` names (from any emitter of the system when `from` is left out), and must have at least one action; `spawn_system` is the only action, and it plays the named system, nested, where the particle that raised the event was, with its `params` each a constant or a binding read in this system (`{"user": "Colour"}` passes this system's own `Colour` down). Events stay within a system: a module that raises one needs a handler in the same system listening for it, and a handler needs a module raising its event.
+
+**A handler drives its emitter.** An emitter with handlers does not run its `spawn` lane as the system starts: at each event it listens for, its `spawn` lane runs and its bursts come due `at` seconds after the event, placed where the event was. So the flare of Glow Dance spawns only when the core dies (**A worked example** below). An emitter may exist only to listen: with no `spawn` lane it spawns nothing of its own and only nests what its handler says.
+
+## Renderers
+
+An emitter's `renderers` say how its live particles are drawn: one batch per renderer per emitter. A renderer is `{ "type": "sprite", ... }`, `{ "type": "mesh", ... }` or `{ "type": "light", ... }`; `{ "type": "ribbon", ... }` is kept in the file but refused by the check until ribbons are built.
+
+| Field | sprite, mesh | What it says |
+| --- | --- | --- |
+| `texture` | needed | a PNG under the space's `assets/` (`"fx/glow_dot.png"`), the particle's picture or its flipbook's sheet. A name starting with `#` is a built-in that needs no file: `#glow` (the renderer's glow orb) or `#white`; empty is the white one. Every picture is multiplied by the particle's colour and its glow, so draw it white |
+| `flipbook` | optional | `{ "columns": 6, "frames": 6, "fps": 12.0, "mode": "by_age" }`: `frames` pictures `columns` across in the sheet (an `fx` sheet's layout); `"by_age"` spreads the frames over the particle's life, `"loop"` plays them at `fps` round and round. 1 to 64 frames, 1 or more columns, `fps` over 0 up to 60. Default 4, 8, 12, `by_age` |
+| `shape` | mesh | one of the `fx` shapes: `quad`, `sphere`, `dome`, `ring`, a cell each way, scaled by the particle's size. `billboard` passes the check (it is an `fx` shape) but is no particle mesh: such a renderer is drawn as a sprite's quad is |
+| `blend` | optional | `"additive"` (unwritten), `"alpha"` or `"cutout"` (solid, cut out where the picture's alpha is under 0.4, drawn with the billboards) |
+| `glow` | optional | 0 to 4, the terrain's scale: the colour is drawn times this and the particle blooms like a terrain of the same glow; under 1 the colour is drawn as it is. Left out when 0 |
+| `lit` | optional | lit like the world (the time's tint, the lamps, the fog) or full bright. Unwritten, it goes by the blend: `false` for additive, `true` for alpha and cutout. An additive batch is never lit whatever it says |
+| `pixelated` | optional | pixel-sharp sampling of the picture (nearest), else smoothed |
+| `pixel_style` | optional | how alpha is drawn while the game's Pixelation is on: `"auto"` (unwritten: blended batches are dithered), `"dither"` (added ones too) or `"smooth"` (none); a cut-out batch is dithered by its colour's alpha whatever the style |
+| `soft` | optional | soft edges where the particle meets something solid, in cells, 0 to 4. Unwritten: 0.3 for a blended renderer, 0 for the others; always 0 for a cut-out one |
+| `facing` | optional | `"camera"` (unwritten), `"upright"` (turned about the vertical only, as a billboard), `"velocity"` (its top the way it goes) or `"ground"` (flat, its top to the north) |
+| `id` | optional | its node's id |
+
+| Field | light | What it says |
+| --- | --- | --- |
+| `kind` | optional | `"point"`, the only kind: a point lamp per live particle, at the particle's place |
+| `color`, `intensity`, `range` | optional | the lamp's, each a constant or a binding: a `range` binding is read at its middle so a light does not flicker, a `curve` at the particle's normalised age; `intensity` 0 or more, `range` over 0, in cells |
+| `night_only` | optional | `true`: as lit by day as the lamps are (none); unwritten: lit whatever the time |
+
+The particle's own colour (from `initial_color` and `colour_by_age`) is a sprite's or a mesh's tint; a light has none of it and takes its `color` from the renderer. A light renderer pushes no glow orb beside its lamp as the stage does for every map lamp: the system draws its own sprite.
+
+<!-- checked: fdae1a0+work | crates/content/src/vfx.rs, crates/game/src/vfx_draw.rs, crates/game/src/lights.rs, crates/render/src/shader.wgsl -->
+
+## Shared emitters and `extends`
+
+A shared emitter is `content/data/emitters/<id>.json`, an emitter on its own with the fields above, for systems to reuse. This is the committed `glow_mote.json`, a rising mote whose colour is left to the system (`User.Tint`):
 
 ```json
 {
-  "id": "ember_sparks",
-  "name": "Ember sparks",
-  "max_particles": 64,
-  "spawn": [{ "module": "spawn_burst", "count": 24, "at": 0.0 }],
-  "particle_spawn": [
-    { "module": "initial_position", "shape": "sphere", "radius": 0.15 },
-    { "module": "initial_velocity", "shape": "cone", "axis": [0, 1, 0], "angle": 70, "speed": { "range": [1.5, 3.5] } },
-    { "module": "initial_lifetime", "seconds": { "range": [0.3, 0.6] } },
-    { "module": "initial_size", "size": { "range": [0.06, 0.14] } },
-    { "module": "initial_color", "color": "#ff8a3d" }
-  ],
-  "particle_update": [{ "module": "gravity", "accel": -4.0 }, { "module": "drag", "amount": 1.2 }],
-  "renderers": [{ "type": "sprite", "texture": "fx/glow.png", "facing": "camera", "blend": "additive", "glow": 2.0 }]
-}
-```
-
-An emitter inside a system that extends it, keeping the shared spawn modules and renderer, halving the particle count and replacing the update lane whole (gravity and drag repeated, a fade added):
-
-```json
-{
-  "id": "sparks",
-  "extends": "ember_sparks",
+  "id": "glow_mote",
+  "name": "Glow mote",
   "max_particles": 32,
+  "update": [
+    { "module": "spawn_rate", "per_second": 8.0 }
+  ],
+  "particle_spawn": [
+    { "module": "initial_position", "shape": "disc", "radius": 0.3 },
+    {
+      "module": "initial_velocity",
+      "shape": "cone",
+      "axis": [0, 1, 0],
+      "angle": 15,
+      "speed": {
+        "range": [0.3, 0.6]
+      }
+    },
+    {
+      "module": "initial_lifetime",
+      "seconds": {
+        "range": [1.5, 2.5]
+      }
+    },
+    {
+      "module": "initial_size",
+      "size": {
+        "range": [0.06, 0.12]
+      }
+    },
+    {
+      "module": "initial_color",
+      "color": {
+        "user": "Tint"
+      }
+    }
+  ],
   "particle_update": [
-    { "module": "gravity", "accel": -4.0 },
-    { "module": "drag", "amount": 1.2 },
-    { "module": "scale_by_age", "curve": [[0, 1], [1, 0]] }
+    { "module": "curl_noise", "strength": 0.2, "frequency": 0.5 },
+    {
+      "module": "colour_by_age",
+      "alpha": {
+        "curve": [
+          [0, 0],
+          [0.2, 1],
+          [0.7, 1],
+          [1, 0]
+        ]
+      }
+    }
+  ],
+  "renderers": [
+    { "type": "sprite", "texture": "fx/glow_dot.png", "facing": "camera", "blend": "additive", "glow": 2.0, "lit": false }
   ]
 }
 ```
 
-## What the content crate does now
+A system's emitter extends it by name. The committed `well_glow.json` declares `"Tint": { "type": "color", "default": "#7fe0d0" }` in its `user` table and has this emitter, which keeps the mote's `particle_spawn`, `particle_update` and `renderers`, and writes its own cap and `update` lane (a slower rate):
 
-The record, the checks and the review diff are built in `crates/content` (`vfx.rs`, with `lib.rs`, `model.rs` and `diff.rs`); the runtime and the renderers read them at play time (**Simulation** and **Playing a system**). The examples above are pinned by tests, apart from number spelling: the writer prints `30.0` where an example says `30`, and the tests pin that list.
+```json
+    {
+      "id": "motes",
+      "extends": "glow_mote",
+      "max_particles": 24,
+      "update": [
+        { "module": "spawn_rate", "per_second": 6.0 }
+      ]
+    },
+```
 
-- **Types.** `VfxSystem` and `VfxEmitter` (one type, used as a shared record and as a system's element). An emitter's lanes are unwritten or written, so an unwritten lane is inherited through `extends` and a written one, even `[]`, replaces it whole. `sim` unwritten reads as `"cpu"` and is inherited through `extends` like the other fields, and a `"cpu"` written stays written, so a file writes back as it was. A renderer keeps keys it does not know, so a reserved `ribbon` reads and writes back as it was. Every record keeps the fields it does not know, as written (after its own), so a later build's file and an editor save lose nothing. The module catalogue, with the stage each module may stand in and each input's type, is in the code (`VFX_CATALOGUE`).
-- **Collections.** `vfx` and `emitters` load from `content/` and `temporary/` and from bundles like every other collection, the game's record winning over the temporary one. A timeline clip has an optional `params` map, skipped when empty, so no existing clip is written differently, and `"vfx"` is a clip kind. A golden test pins an `fx`-only move's JSON.
-- **Checks.** `content check` reports every problem with a path to the emitter, module or renderer, for example `emitters[a].renderers[0]: type "ribbon" isn't built yet: ribbons come later (use sprite or mesh)`. It covers: an unknown module, or one in a stage it may not stand in; an unknown parameter or a wrong type, against the catalogue and the `user` table; the limits (512 particles an emitter, 1024 a system, 8 emitters, 32 modules a lane, 16 curve points, 32 user parameters, a nesting depth of 3 hops); a `sim` that is not `cpu` or `gpu`, and `"gpu"` on an emitter that is not cosmetic (below); an event raised and no handler for it; a `ribbon` renderer; a missing texture or flipbook sheet under `assets/`; a `spawn_system` target that does not exist, nested systems that loop back and nesting that is too deep; an `extends` that names no shared emitter, a shared emitter that itself extends another (one level only) and an `extends` loop; a `User.` parameter a shared emitter binds that the extending system does not declare; and a vfx clip whose `params` do not match the system's `user` table (a vfx clip needs a system; `params` on any other clip is refused). Every message has a test that pins its exact words. **An emitter on the GPU must be cosmetic** (F-259): when an emitter as it plays has `sim: "gpu"`, the check refuses, each on its own node, every module the GPU does not run (`emit_on_death` and `emit_on_collision` raise events, `kill_below_ground` and `ground_bounce` meet the ground, and `attractor` is not on the GPU yet), every `light` renderer (its lamps are made on the CPU) and every handler, for example `emitters[sparks].particle_spawn[m2]: module "emit_on_death" needs the CPU (it raises an event): sim "gpu" is for cosmetic emitters`. What the GPU takes is two lists, `VFX_GPU_MODULES` (`spawn_rate`, `spawn_burst`, the six `initial_` modules, `gravity`, `drag`, `curl_noise`, `wind`, `scale_by_age` and `colour_by_age`) and `VFX_GPU_RENDERERS` (`sprite` and `mesh`), so a module or a renderer built later stays on the CPU until it is put on them. A shared emitter that asks for the GPU is told on its own record, once; a system's emitter that writes `sim: "gpu"` itself answers for all it plays, inherited parts included, and one that inherits the `"gpu"` answers only for the lanes, renderers and handlers it writes. `VfxEmitter::cpu_parts` gives the same list for an emitter as it plays (each part's path and why; empty, it is cosmetic), so the runtime can make sure of it before it hands an emitter to the GPU; the check does not look at bindings, so what the GPU can read (an `Emitter.` attribute, for one) is the compute pass's to settle. <!-- checked: 1a4dc4b+work | crates/content/src/vfx.rs -->
-- **Review diff.** A system's or an emitter's changes show field by field: emitters by id, module lists lane by lane (a module by its `id`), parameters by name. A reordered lane gets its own `order` line, and short lists are printed as they are. A change to `layout` alone, the nodes moved on the canvas, is one line. `vfx` and `emitters` are in the review's list of edited collections.
+**The override rule.** As it plays, a field the system's emitter writes wins (`name`, `max_particles`, `sim`, `scalability`); a lane, the `renderers` or the `on` list it writes replaces the shared one whole, never merged module by module, and one written `[]` clears it; `id` is its own; `extends` is one level only, so a shared emitter does not itself extend another; `notes` are never inherited. A shared emitter may bind `User.` parameters, and every system that extends it must declare them with a type the binding takes. The check looks at what the shared emitter writes on the shared record, once, and at what the system's emitter writes on the system; the user parameters an inherited lane binds and the events it raises are checked in each system that extends it. The editor shows what an emitter inherits dimmed and read only until it is overridden ([editor.md](editor.md), **Visual effects**).
 
-Layout keys are still the editor card's to write; the research note `docs/research/vfx-content-model.md` recommends `<emitter>.<node>`, `System.<id>` and `User.<Name>` so emitters that extend the same shared emitter do not collide.
+<!-- checked: fdae1a0+work | crates/content/src/vfx.rs, content/data/emitters/glow_mote.json, content/data/vfx/well_glow.json -->
 
-## Playing a system
+## The module library
 
-A timeline clip `{ "kind": "vfx", "who": "target", "at": 0.3, "seconds": 0.8, "what": "fire_burst", "params": { "Colour": "#ff7733" } }` plays the system anchored on its actor's feet. `seconds` 0 means the system's own `duration`; at the end spawning stops and the live particles finish. `Clip` has a `params` map, skipped when empty, so no existing clip serialises differently, and the content check verifies every key against the system's `user` table and every value's type. A system has an optional `seed`, and the spawner adds an instance seed from the clip's place in the timeline, never the wall clock, so one clip plays the same particles every time. A map's `ambience` list and a prop's `vfx` list come as later slices.
+The 19 modules the engine knows, as the catalogue (`VFX_CATALOGUE`) declares them and the simulation plays them. Units are cells, seconds and degrees; an input left out takes the default in brackets, and a bounded one must stay in its range. The system's own two lanes take no module yet.
 
-This is built. In a battle the stage starts a `vfx` clip as the playhead passes its `at`, once per clip, on its battler's feet and facing the way they face (the system moves with them), with the clip's index as the instance seed; `seconds` over 0 stops it after that much of its own age. The stage can also play a system by hand, `spawn_vfx(id, on a battler or at a point, params)`, each such spawn seeded by a counter of how many came before it, and `clear_vfx` lets every system go. The systems are stepped in the stage's `update` through the runtime's accumulator (1/60 s, at most 4 steps a frame) on flat ground at level 0, told `Engine.Hours`, `Engine.Night` (the lamps' clock), `Engine.Quality` (the Options' Particles), `Engine.Owner.Position` (their anchor) and `Engine.Target` (the first target's feet, or 5 cells ahead when there is none); the wind is not set. The map editor and the overworld have the same `spawn_vfx(id, at, params)` and `clear_vfx`, in play mode too: the systems are stepped from `begin_frame` over the map's own ground, with the camera's target as the runtime's focus (who spawns first at the frame cap, who is dormant past `scalability.max_distance`), and each frame draws only the systems whose `bounds` box the camera may see. The page command `vfx:<id>[@x,z][&Name=value...]` spawns one at that point of the ground (where the camera looks when no point is given) with its user parameters, each value read as JSON or kept as a word such as `#ff8800`, in a battle, the editor and the overworld alike; `vfx:off` clears them; the hooks `vfx` and `vfxalive` say how many systems play and how many particles are alive. The parameters are separated by `&`, not `;`, because the page splits its commands on `;`. The textures a system names are loaded as the `fx` flipbooks are (a battle's loader, the editor's files), a texture starting with `#` naming a built-in (`#glow`, `#white`) so a system needs no asset to show. <!-- checked: 3186cd7+work | crates/game/src/stage.rs, crates/game/src/mapedit/vfx.rs, crates/game/src/vfx_draw.rs, crates/game/src/app.rs -->
-
-What the renderer takes is in `Frame.particles`: one batch per sprite or mesh renderer per emitter, with the renderer's texture key, `blend`, `lit`, `glow`, `soft`, `facing`, `pixelated`, `pixel_style` and mesh name, and one instance per live particle (its position, width and height, rotation, velocity, linear HDR colour with alpha as coverage, and the part of the texture it shows: the flipbook's frame by age or looping). The bridge from the runtime's view to those batches is the game crate's `crates/game/src/vfx_draw.rs`, since the render crate does not depend on the world crate; it also makes a point light per live particle of a `light` renderer and evaluates a renderer's own bound values (a constant, a user parameter or an attribute as written, a `range` at its middle so a light does not flicker, a `curve` at the particle's normalised age), and registers the four `fx` shapes (`quad`, `sphere`, `dome`, `ring`) as the particle meshes once. <!-- checked: 3186cd7+work | crates/game/src/vfx_draw.rs, crates/render/src/scene.rs -->
-
-The renderer draws the instances as the grass and the blades are drawn: one unit quad (or the mesh) and one per-particle instance buffer, grown and reused, so WebGL 2 draws them as WebGPU does. A particle is 84 bytes in that buffer (its own 68 and 16 of how its batch draws it). The quad is expanded in the vertex shader by the batch's `facing` (`"camera"`: the eye's right and up; `"upright"`: turned about the vertical alone, as the billboards; `"velocity"`: its top the way it goes, as wide as it is seen across it; `"ground"`: flat, its top to the north), turned in its own plane by the rotation, and never drawn under one of the scene's pixels across, so a spark far off does not flicker away as it moves. A mesh particle is a copy of its mesh turned as the quad would be (the mesh's x along the quad's right, y its up, z toward the eye), except flat on the ground, where it stands as modelled (y up, z south) and turns about the vertical, so a ring lies flat and a dome stands on its rim; it is scaled by the particle's width every way, its uv mapped over the particle's frame, its colour the particle's times the vertex's. <!-- checked: 3186cd7+work | crates/render/src/scene.rs, crates/render/src/shader.wgsl -->
-
-## The old `fx` flipbooks
-
-Today an `fx` record is a hand-drawn flipbook on a few meshes (billboard, quad, sphere, dome, ring) anchored on an actor, and the only thing that names one is a move's timeline clip of kind `"fx"`; the game's own content has no `fx` record and no such clip, so every existing one lives in the author's local placeholders. Their record, check, editor and clip kind stay exactly as they are, and an old file reads and writes the same bytes after the change, because every record type takes unknown fields in its stride. <!-- checked: 66ab016 | crates/content/src/model.rs, crates/content/src/lib.rs, content/data -->
-
-Nothing is converted automatically. An opt-in editor action, "Convert to system", writes a *new* `vfx` record from an `fx` and leaves the `fx` alone: per mesh, one emitter of one particle whose lifetime is `frames / fps`, a sprite renderer (`facing: "upright"`, `blend: "cutout"` so the billboard keeps its cut-out look, `lit` carried over) or a mesh renderer with the same sheet, columns, frames, fps and `pixelated`. Two tests guard the old path: a golden of an `fx`-only move's JSON, unchanged before and after, and a `vfx` clip naming a missing system failing with the check's message. The battle effects written in code (`Effect::Orb`, `Burst`, `Gather`, `Wave`, `Pocket`) stay until a system matches each.
-
-## Simulation
-
-The step is built: `crates/world/src/vfx_sim.rs`, `world::vfx_sim`, with no dependency on the renderer, the map or the platform. It plays a `vfx` record on the CPU at a fixed step of 1/60 s, with an accumulator that runs at most 4 steps a frame and drops the time owed past them (a stall never spirals), an integer clock (a time in seconds is steps over 60) and every random draw from the solver's `Dice` (splitmix64): one stream per emitter for spawn counts and each new particle's seed, one per particle for its own bindings, one for the system's lanes. The step calls nothing in libm, only `+`, `-`, `*`, `/` and the square root: directions come from a 256-entry table of unit vectors worked out as the crate builds (a Fibonacci sphere; a draw takes an entry, nudges it a little and makes it unit again), the cosine a cone needs is a Taylor polynomial, curves are piecewise linear, the noise is hashed, a `#rrggbb` colour is made linear by Newton's method, and a test greps the module for 37 banned spellings (`.sin(`, `.powf(`, `.mul_add(`, `HashMap`, `Instant`, `std::env` and the rest). So the state after `n` steps is a pure function of the record, the user parameters, the seed, what the stage told it and `n`, the same bytes natively and in WebAssembly; `Instance::bytes` and `hash` give that state. The runtime draws nothing: its output is a read-only view of each emitter's live particles and the renderers to draw them with. The instance batches, the lights and the textures the renderer takes in `Frame` are the game crate's bridge, `crates/game/src/vfx_draw.rs` (**Playing a system** above); sprites and meshes are drawn instanced, from a per-particle instance buffer, a pattern the grass and the blades already use on every backend. <!-- checked: 0d7e7c4+work | crates/world/src/vfx_sim.rs, crates/world/tests/vfx_sim.rs -->
-
-Why not on the GPU first: WebGL 2 has no compute shaders and no storage reads in vertex shaders, the renderer's rule is that a GPU-only feature exists only as a faster path with a CPU twin that draws the same, and two implementations of one random stream do not stay bit-equal across drivers, so review diffs, golden tests and the editor's scrubbing would disagree between machines. **The user asked for a GPU simulation in the first cut, and the director decided how it fits:** the CPU step stays the reference and the fallback everywhere; the GPU path is an optional accelerator on the desktop and WebGPU for cosmetic emitters, chosen by an emitter `sim` field that defaults to `"cpu"`; it is its own card, F-259 ("Optional GPU simulation path for cosmetic emitters"), after the simulation and renderer cards, inside the goal. `sim` takes `"cpu"` or `"gpu"`, nothing else: `"gpu"` asks for the accelerator, and the game grants it only on a backend with compute shaders and only for an emitter the check accepts as cosmetic (no event raised or handled, no light renderer, no collision module); everywhere else, and on WebGL 2 always, that emitter runs the CPU step. The check refuses `"gpu"` on a non-cosmetic emitter. The golden tests stay on the CPU path. How it was built is in the next section.
-
-### The optional GPU simulation
-
-An emitter can ask for the GPU with `"sim": "gpu"`. It is a request, never a promise, and the picture is the same either way: the GPU path is an accelerator, not a different effect. The speed gain is **not measured** yet: the CPU step already costs only about 0.27 ms for 3800 particles (**Budget**), so expect a gain only for emitters that are many and cosmetic. Leave it unwritten (`"cpu"`) for anything else, and for anything the tests pin.
-
-**What may ask for it.** A cosmetic emitter: no event raised or handled (`emit_on_death`, `emit_on_collision`, an `on` handler), no ground module (`kill_below_ground`, `ground_bounce`), no `attractor`, and only `sprite` and `mesh` renderers (no `light`). The content check refuses `"gpu"` on any other, naming the part (**What the content crate does now**). The game is stricter, because it must keep to what the compute pass can read (`vfx_draw::gpu_ready`): the update lane may use only `gravity`, `drag`, `curl_noise`, `wind`, `scale_by_age` and `colour_by_age`, with each number a constant, a user parameter or a curve over age (not a `range` drawn each step, not an `attr` binding; a `colour_by_age` colour a constant or a user parameter), at most 32 modules, 32 curves and 8 drawn renderers. An emitter past one of these stays on the CPU with one log line naming why: `vfx: emitter <system>/<emitter> wants the GPU, which can't run it (<why>): simulating on the CPU`. Its spawn lane may hold any module the check allows, since the CPU still runs it.
-
-**Where it runs.** `render::particles_gpu::can_compute(device)` says yes when the device has compute workgroups, a workgroup of at least 64 and at least 3 storage buffers a stage: the same test as the grass and the blades. That is true on the desktop and on WebGPU and false on WebGL 2, where there is no compute. One resolver, `backend(sim, can_compute)`, makes the choice: the GPU only when the emitter asks and the device can, else the CPU. An emitter that asks and falls back says so once: `vfx: emitter <id> wants the GPU, no compute here: simulating on the CPU`. So on WebGL 2, or on a machine whose GPU lacks compute, every emitter plays exactly as `"cpu"` does, with no error and no change in the files. The game places emitters when it makes its effects (`vfx_draw::place_on_gpu`: the battle stage and the map editor); an emitter is on the GPU for the instances played from then on.
-
-**How it splits the work.** The CPU keeps the schedule and the spawning: the system's clock, the lanes, `spawn_rate` and `spawn_burst`, the caps, the frame budget, dormancy, `Emitter.Alive` and `done()` all behave as for a CPU emitter, and each new particle is made by the CPU's own spawn lane, so it starts bit-identical to a CPU particle. The CPU hands the GPU each new particle (`GpuSpawn`: where it starts, its colour, size, speed, lifetime and the slot it takes) and keeps only a count per particle (slot, age and the age it dies at). The GPU runs the rest: the pass `render::particles_gpu::ParticleSim` (`particles_gpu.wgsl`, kernels `spawn_particles` and `update_particles`) runs the update lane on every live particle by the CPU step's formulas, then the step's end (one that has reached its death age dies; the others move, turn and age), and writes the 84-byte instance the particle renderers draw. The pass runs in `SceneRenderer::prepare`, before any draw, once per step the frame owes (at most 4 a frame; an emitter keeps its last 16 steps, so a renderer that falls further behind starts its pool again, which shows as a pop). The same buffer is drawn by the existing particle pipelines, so nothing is read back and the draw is the CPU path's (blend, glow, soft edges, bloom). Empty slots are drawn at size 0, which draws nothing.
-
-**What differs from the CPU.** The positions, speeds and colours match the CPU's within 1e-4 (a float's rounding, measured about a millionth over 180 steps), which is not bit for bit: so a GPU emitter is not in `Instance::hash`, the golden, the fuzz harness and the bench never use `"gpu"`, and what a particle plays on a GPU may differ in the last bits between machines. Its particles draw in slot order, so **blended GPU particles are not sorted back to front** (added and cut-out ones are not affected). A GPU particle that goes non-finite is not killed early; the CPU's count frees it when its lifetime ends. A `wind` module reads the air's velocity as the CPU's does (`Engine::wind`).
-
-**Checking it.** `crates/world/tests/vfx_sim.rs`: the CPU's counts beside a GPU emitter over 120 steps, restart, the 16-step limit, the switch back to the CPU. `crates/render` (`particles_gpu.rs`, `scene.rs`): the shader parses and its structs match the Rust side, the resolver in each of its four cases, 10 steps on the real GPU against the CPU's arithmetic within 1e-4 (death, empty slots, a restart, the pool's release), a frame drawn from the pool on WebGPU and unchanged on WebGL 2 limits, the probe saying yes and no. `crates/game` (`vfx_draw.rs`): placement, and 32 sparks with curl noise and drag through the runtime, the bridge and the compute pass, landing within 1e-4 of the CPU; the GPU's output also matches the CPU's across 180 steps within about a millionth. In the browser, `node tools/vfxgpucheck.mjs` plays a fountain with `"gpu"` and with `"cpu"` in the map editor: on WebGPU the `vfxgpu` hook counts the emitter simulated on the GPU and both draw alike; with `--webgl` the GPU one falls back (`vfxgpu` 0) and plays as the CPU one does. <!-- checked: 1a4dc4b+work | crates/render/src/particles_gpu.rs, crates/render/src/particles_gpu.wgsl, crates/world/src/vfx_sim.rs, crates/game/src/vfx_draw.rs, tools/vfxgpucheck.mjs -->
-
-### The runtime's API
-
-- **`Program`** is a record made ready to play, made once per record and shared by every instance playing it (`Arc<Program>`). `Program::new(&system, &shared)` resolves `extends` through `shared`, a closure giving a shared emitter by id (one level: a lane the emitter writes, even empty, replaces the inherited one whole; `id` is its own), and reads every module's inputs into typed bindings. It refuses, with the path of what is wrong first, an emitter extending a shared emitter there isn't or one that itself extends another, a module not in the catalogue or in a lane it does not stand in, an input a module lacks or a value an input cannot take, a user parameter or an attribute there isn't, a handler whose `from` names no emitter of the system, an action other than `spawn_system` and one that names no system. `Program::from_content(&content, id)` does the same from the content, its shared emitters included, and refuses first whatever the content check says of the record. `max_particles` is clamped to 512.
-- **`Instance`** is a system playing. `Instance::new(program, &params, seed, anchor)` takes a clip's `params` (JSON by name, each read as its user parameter's type and kept within its `min` and `max`; one the system lacks or cannot take leaves the default), the instance `seed` (mixed with the record's `seed`; never the clock) and an `Anchor` (`at` and `forward`: the frame its particles live in, x right, y up, z forward, so they move with it). `Instance::spawn(&system, &shared, &params, seed, anchor)` does both at once. `advance(dt)` runs a frame's whole steps and says how many ran; `run(n)` and `step()` run them as asked; `advance_on(dt, &ground)` and `step_on(&ground)` do the same with the map's ground: a `Ground` is anything with `height(x, z)`, a closure `|x, z| height` is one, and without one the ground is flat and level with the anchor (`Flat`). `stop()` ends spawning and lets the live particles finish; `spawning()`, `done()`, `alive()`, `clock()`, `age()`, `seed()` and `depth()` say where it stands; `restart()` puts it back at its first step with nothing alive. `set_engine(Engine)` is what the stage tells it, read from the next step on: `hours`, `night`, `quality` (the Options' particles scale, 0.25, 0.5 or 1), `owner` and `target` (in the anchor's frame) and `wind` (the air's velocity in the anchor's frame; `Anchor::local_way` turns the world's into it). `set_anchor` moves it. `set_user(name, Val)` and `user(name)` set and read a user parameter; `read(name, At)` and `write(name, At, Val)` read and write any name by its namespace (below). `set_trace(true)` keeps the lanes each step runs (`trace()`), for the tests.
-- **The view.** `emitters()` gives an `EmitterView` per emitter in the record's order (`emitter(id)` one by id): its `index`, its `program` (the emitter as it plays; `renderers()` are its renderers, inherited ones included) and its `particles`. `Particles` is a structure of lists in spawn order, read-only outside the step: `position()` and `velocity()` in the anchor's frame (`Anchor::to_world` places one), `color()` (linear RGBA, may exceed 1), `size()`, `rotation()` (degrees) and `spin()` (degrees a second), `age()` in steps (`age_seconds(i)`, `normalized_age(i)`), `lifetime()` in seconds, `collided()` (met the ground in the last step), `len()`, `cap()`, `get(i, attr)`, and `frame(i, &flipbook)` for the frame a flipbook renderer shows ("by_age" spreads the frames over the life, "loop" plays them at `fps` round and round).
-- **For culling.** `bounds()` is the record's `bounds` box placed at the anchor and turned with it, as a centre and half-extents along the world's axes; `particle_bounds()` the box the live particles fill (half their size round each), as its least and greatest corners, or none with nothing alive; `max_distance()` the record's `scalability.max_distance` (0: no limit) and `in_reach(focus)` whether the anchor is within it of the camera's target. The runtime steps whatever is in reach; drawing or not drawing a system in sight is the renderer's.
-- **For events and nesting.** `events()` are the last step's events (`Event`: `kind` Death or Collision, `name`, the `emitter` it came from, the particle's `position` and `velocity`, and a `draw` from its dice), `events_dropped()` how many went past the cap, `take_nests()` the nested systems its handlers asked for since last taken (`Nest`: the system, its parameters, where, the seed, the depth, the stage) and `nests_cut()` how many were refused.
-- **`Effects`** plays every system at once (a battle's clips, a map's ambiences, the systems they nest), at most 16. `Effects::new(programs, quality)`, or `Effects::from_content(&content, quality)`, which also returns what the check says of the systems it cannot play, `vfx/<id>: ` in front of each line. `play(id, &params, seed, anchor)` gives a key, or none when 16 play already or there is no such system (counted in `refused()`); `get(key)` and `get_mut(key)` reach the instance, to stop it, move it or tell it what the stage says; `instances()` lists them oldest first with their keys; `alive()` and `len()` count. `set_focus(at)` is the camera's target: who spawns first at the frame cap and who is dormant. `set_quality(Quality)` is the Options' level from the next step on. `step(&ground)`, `run(n, &ground)` and `advance(dt, &ground)` step every system together at the fixed pace, nearest the focus first, then play the nested systems asked for and let go of the systems that are done.
-- **`Quality`**: `FEW`, `NORMAL` and `MANY` carry `particles` (0.25, 0.5, 1) and `particle_lights` (1, 4, 8), and `frame_cap()` is 1024, 2048 and 4096 particles alive in all. It is the runtime's own type: the Options row sets `render::scene::Quality`, and the stage and the map editor map that onto this one each frame (**Budget** below).
-- **Values and names.** `Val` is a value of one of the record's types (`Float`, `Int`, `Bool`, `Vec2`, `Vec3`, `Color`, `Enum(Name)`; a `Name` is the 64-bit hash of an enum's text, `Name::of("sphere")`). `Attr` is one of the 16 attributes, `Curve` a piecewise-linear curve (`at(t)`), `Bind` an input as the step reads it (`Const`, `User`, `Range`, `Curve`, `Attr`), `Module` a module of the catalogue with its inputs, `Op` one module of a lane with its node `id`. `constant(json, type)`, `hex("#rrggbb")`, `seconds(steps)`, `steps_of(seconds)`, `nested_seed(parent, draw)`, `spawn_scale(program, quality)`, `direction(dice)` with `DIRECTIONS`, `cos_deg`, `curl(seed, p)` and `flipbook_frame` are public for the renderer, the editor and the tests. Constants: `STEPS_A_SECOND` 60, `MAX_STEPS_A_FRAME` 4, `MAX_EVENTS_A_STEP` 256, `MAX_INSTANCES` 16, `DEFAULT_LIFETIME` 1 s and `DEFAULT_SIZE` 0.1 cells.
-
-### A step, in order
-
-The system's `spawn` lane runs on its first step and its `update` lane every step (no module of the catalogue stands in either yet, so both run nothing). Then each emitter in the record's order: its `spawn` lane as the system starts and as each loop starts, scheduling the loop's bursts (not for an emitter with handlers, which spawns at its events instead; below); its `update` lane every step while the system spawns, where a rate owes particles; then the particles it spawns now, the bursts due this step and what its events drove, each new one running the `particle_spawn` lane with its own dice (and placed where the event was, if an event made it), as far as there is room (its `max_particles`, the system's 1024, the frame's budget); then `particle_update` on every live particle, the new ones too; and last the step's own end for each particle: one that met the ground raises its collision event, one that has lived its lifetime (or that a module killed, or that a force pushed past what a float holds) raises its death event and dies, and every other one moves by its velocity, turns by its spin and ages a step, in order. The step's events are then handled (below) and the clock ticks. Spawning lasts the system's `duration` (0: until `stop`), over and over for a loop, and the live particles then finish. A particle with lifetime L is seen in ceil(L × 60) steps. A new particle starts at the anchor, still, white, 0.1 cells across and living 1 s, until its lane says otherwise.
-
-### Bindings and namespaces
-
-An input is a constant of its type, `{"user": "Name"}`, `{"range": [a, b]}` (drawn each time it is read, with the particle's dice in a particle lane and the emitter's elsewhere; a whole number, both ends in, for an int), `{"curve": [[age, value], ...]}` (piecewise linear over the particle's normalised age; outside a particle, over the system's age within its duration, or its loop's) or `{"attr": "Namespace.Name"}`. The 16 attributes: `Engine.Age`, `Engine.Hours`, `Engine.Quality`, `Engine.Night`, `Engine.Owner.Position` and `Engine.Target` (the stage's, read-only), `System.Age`, `Emitter.Age` (its loop's) and `Emitter.Alive` (as its turn began), `Particle.Age`, `Particle.NormalizedAge`, `Particle.Lifetime`, `Particle.Size`, `Particle.Position`, `Particle.Velocity` and `Particle.Color`. `Instance::read(name, at)` reads a name where it is readable (`Emitter.` at `At::Emitter(e)` or `At::Particle(e, i)`, `Particle.` at a particle, the rest and `User.Name` anywhere) as the next step would. `Instance::write` takes a `User.` parameter anywhere and a particle's own `Lifetime`, `Size`, `Position`, `Velocity` and `Color` at a particle, typed (an int widens to a float); it refuses, saying why, the stage's `Engine.` names, the ages and `Emitter.Alive` (worked out by the step), a value of another type and a particle there isn't.
-
-### The modules, as they play
-
-The catalogue's 19 modules all play. Units are cells, seconds and degrees; an unwritten input takes the catalogue's default, in brackets.
-
-| Module | Lane | Inputs (default) | What it does |
-|---|---|---|---|
+| Module | Lane | Inputs (default; range) | What it does |
+| --- | --- | --- | --- |
 | `spawn_rate` | emitter `update` | `per_second` (10), `while` (true) | Owes `per_second` times the spawn scale particles a second while `while` holds; the whole ones spawn this step and the part of one stays owed. That part starts at a value drawn from the emitter's dice, so two emitters of one rate do not spawn in step. |
-| `spawn_burst` | emitter `spawn` | `count` (1; 0 to 512), `at` (0 s) | Schedules `count` times the spawn scale particles `at` seconds into the loop, the part of one rounded by one draw. In a driven emitter, `at` seconds after the event. |
+| `spawn_burst` | emitter `spawn` | `count` (1; 0 to 512), `at` (0; 0 to 60) | Schedules `count` times the spawn scale particles `at` seconds into the loop; the part of one is rounded to a whole one by one draw, as often as it is big, and a burst above 0 keeps at least one particle at any scale above 0 (a burst of 1 spawns its one at Few and Normal as at Many; a burst of 3 at the Normal scale of 0.5 spawns 1 or 2, by the seed; at a whole scale no draw is spent). In a driven emitter, `at` seconds after the event. |
 | `initial_position` | `particle_spawn` | `shape` (point; sphere, box, disc, cone), `radius` (0), `size` ([1, 1, 1]), `offset` ([0, 0, 0]) | Where it starts, around `offset`: a point; evenly through a ball of `radius`; evenly through a box with edges `size`; evenly over a disc of `radius` flat on the ground; evenly through a cone with its tip at `offset`, `size.y` high and `radius` out from its axis at the top. |
-| `initial_velocity` | `particle_spawn` | `shape` (cone; direction, sphere), `axis` ([0, 1, 0]), `angle` (30; 0 to 180), `speed` (1), `toward` (none: a vec3 attribute's name) | `speed` along a way: within `angle` degrees of `axis`, spread evenly over that cap of the sphere (180 is every way); toward `toward` from where it is (`axis` when unwritten, or when it stands there); any way at all. |
+| `initial_velocity` | `particle_spawn` | `shape` (cone; direction, sphere), `axis` ([0, 1, 0]), `angle` (30; 0 to 180), `speed` (1), `toward` (none: a vec3 attribute's name) | `speed` along a way: `cone`, within `angle` degrees of `axis`, spread evenly over that cap of the sphere (180 is every way); `direction`, toward `toward` from where the particle is (`axis` when unwritten, or when it stands there); `sphere`, any way at all. |
 | `initial_lifetime` | `particle_spawn` | `seconds` (1; 0 to 60) | How long it lives. |
 | `initial_size` | `particle_spawn` | `size` (0.1), `scale` (1) | Its size, `size` times `scale`. |
 | `initial_color` | `particle_spawn` | `color` (#ffffff) | Its colour, linear RGBA; a `#rrggbb` is sRGB made linear; a component may exceed 1. |
@@ -194,86 +327,610 @@ The catalogue's 19 modules all play. Units are cells, seconds and degrees; an un
 | `gravity` | `particle_update` | `accel` (-9.8) | Its upward speed changes by `accel` a second (below 0 pulls down). |
 | `drag` | `particle_update` | `amount` (0) | Slows it by `amount` a second whatever its speed, as the velocity over 1 + `amount` times the step: it never stops dead or turns back; below 0 does nothing. |
 | `curl_noise` | `particle_update` | `strength` (0.5), `frequency` (0.5) | Pushes it along a swirling flow that neither gathers nor spreads particles (the curl of three hashed value noises, the instance's own field by its seed), its swirls about 1 / `frequency` cells across, as a force of `strength`. |
-| `wind` | `particle_update` | `strength` (1) | Draws its speed across the ground toward the air's (`Engine::wind`, the stage's), `strength` a second (1: it catches up in about a second); up and down are left to the other forces. |
+| `wind` | `particle_update` | `strength` (1) | Draws its speed across the ground toward the air's, `strength` a second (1: it catches up in about a second); up and down are left to the other forces. Neither the battle stage nor the map editor sets the air's speed yet, so today it does nothing in the game. |
 | `attractor` | `particle_update` | `at` ([0, 0, 0]), `strength` (1), `radius` (2) | Pulls it toward `at` (in the anchor's frame), `strength` at the centre fading to nothing at `radius` and beyond; below 0 pushes away; nothing exactly at the centre. |
 | `scale_by_age` | `particle_update` | `curve` ([[0, 1], [1, 1]]) | Its size is the size it was spawned with times `curve` at its normalised age. |
-| `colour_by_age` | `particle_update` | `color` (unwritten: kept), `alpha` (unwritten: kept) | Its colour goes from the one it was spawned with to `color` over its life, and its alpha is the spawned one's times `alpha` (a curve, mostly). |
+| `colour_by_age` | `particle_update` | `color` (unwritten: kept), `alpha` (unwritten: kept) | Its colour goes from the one it was spawned with to `color` over its life, and its alpha is the spawned one's times `alpha` (a curve, mostly). A colour over 1 glows more: emissive over life. |
 | `kill_below_ground` | `particle_update` | `height` (0) | Dies, and counts as meeting the ground, as it would end this step lower than `height` above the ground. |
 | `ground_bounce` | `particle_update` | `restitution` (0.5; 0 to 1) | As it would end this step under the ground: put back on it if it was under, its fall turned up times `restitution` (0: it rests on the ground); counts as meeting the ground. |
 | `emit_on_death` | `particle_spawn`, `particle_update` | `event` (needed) | It raises `event` as it dies. |
 | `emit_on_collision` | `particle_spawn`, `particle_update` | `event` (needed) | It raises `event` as it meets the ground. |
 
-The ground is the one the stage hands in with each step (`step_on`, `advance_on`), else flat and level with the anchor; both ground modules test where the particle would be at the step's end, so it is never drawn under the ground. Emissive over life is `colour_by_age` with a colour over 1: nothing clamps a colour, and the renderer draws it times its glow. The flipbook frame by age is `Particles::frame`, read by the renderer. Neither has a module of its own, and no module stands in the system's own two lanes.
+The ground is the map's where a system plays on a map (the editor and the overworld) and flat at level 0 on the battle stage; both ground modules test where the particle would be at the step's end, so it is never drawn under the ground. The flipbook frame by age is the renderer's (`flipbook`), not a module's.
+
+<!-- checked: fdae1a0+work | crates/content/src/vfx.rs, crates/world/src/vfx_sim.rs, crates/game/src/vfx_draw.rs -->
+
+## Playing a system
+
+Three things name a system: a move's timeline, a map and a prop. The page command `vfx:` spawns one by hand.
+
+### From a move: the clip kind `"vfx"`
+
+A move's `timeline` has clips, and a clip of kind `"vfx"` plays a system (the other kinds are in [editor.md](editor.md), **Abilities, the Timeline, the FX editor and the World view**). This is the clip of the committed `content/data/moves/glow_dance.json`, with the pulse that goes with it:
+
+```json
+  "timeline": {
+    "seconds": 1.6,
+    "clips": [
+      { "kind": "motion", "who": "user", "at": 0.0, "seconds": 0.6, "what": "pulse", "value": 0.15 },
+      {
+        "kind": "vfx",
+        "who": "user",
+        "at": 0.1,
+        "what": "glow_dance",
+        "params": {
+          "Colour": "#ffe27a",
+          "Size": 1.0
+        }
+      }
+    ]
+  }
+```
+
+| Field | What it says |
+| --- | --- |
+| `kind` | `"vfx"` |
+| `who` | `"user"` or `"target"`: whose feet the system is anchored on, facing the way they face; the system moves with them |
+| `at` | when it starts, seconds into the timeline |
+| `seconds` | over 0: the system is stopped after that much of its own age, and its live particles finish. 0 or left out: it plays until it ends of itself |
+| `what` | the system's id |
+| `params` | values for the system's user parameters, by name: constants of their types, kept within `min` and `max`; one left out takes the default. Left out when empty, and only a `vfx` clip has it |
+
+In a battle the stage starts each `vfx` clip as the playhead passes its `at`, once per clip, with the clip's index as the instance seed, so the same clip plays the same particles every time. The systems are stepped at the runtime's pace on flat ground at level 0 and told `Engine.Hours`, `Engine.Night` (the lamps' clock), `Engine.Quality` (the Options' Particles), `Engine.Owner.Position` (their anchor) and `Engine.Target` (the first target's feet, or 5 cells ahead when there is none). The editor's **Timeline** panel plays `vfx` clips the same way on the stand-in user or target, by steps from the timeline's start, so a scrub back, the loop or an edited clip replays them from their seeds and a moment of the timeline always shows the same particles; its hook is `tlvfxalive`. `vfx` clips sit on the FX track in a colour of their own.
+
+<!-- checked: fdae1a0+work | crates/content/src/model.rs, crates/game/src/stage.rs, crates/game/src/mapedit/timeline_vfx.rs, crates/game/src/mapedit/timeline.rs, content/data/moves/glow_dance.json -->
+
+### From a map: the `vfx` list
+
+A map plays systems of itself (fireflies over a meadow, embers over a camp): its `vfx` list, left out when empty, so every map without one writes back as before. The committed `content/data/maps/test_meadow.json` ends with:
+
+```json
+  "vfx": [
+    { "system": "meadow_fireflies", "at": [18.0, 18.0] }
+  ]
+```
+
+| Field | What it says |
+| --- | --- |
+| `system` | the system's id |
+| `at` | `[x, z]` in cells; the system stands on the ground there, its forward along the map's z (south, the camera's side) |
+| `lift` | cells above the ground; left out when 0 |
+| `params` | values for its user parameters, as a clip's; left out when empty |
+
+It plays as long as the map is open; one that does not loop plays once. The map editor has no row for the list yet: it is written in the map's JSON (the editor's JSON panel, or the file).
+
+### From a prop: the `vfx` list
+
+A prop plays systems where it stands, for as long as it stands there, turned with it. The committed `content/data/props/stone_well.json` ends with:
+
+```json
+  "vfx": [
+    { "system": "well_glow", "at": [0.0, 1.0, 0.0] }
+  ]
+```
+
+| Field | What it says |
+| --- | --- |
+| `system` | the system's id |
+| `at` | `[x, y, z]` in cells from the prop's feet (x right, y up, z forward), as a prop `light`'s `at`; left out when `[0, 0, 0]` |
+| `params` | as a clip's; left out when empty |
+
+**Where the placed systems play.** `world::vfx_places::places(map, content, level_height)` lists every system a map plays of itself: its own first, on the ground at their cell plus `lift`, then its placed props' (`map.props`, through the prop's placement, as the prop's lamp is placed), in the order they are placed. The map editor and the overworld spawn them when the map opens, again when it is loaded or streamed anew (`spawn_placed_vfx`, from each frame's `tick_vfx`), each with a seed of its own, `1 << 32` plus its place in the list, so the same map plays the same particles; an unchanged list keeps playing undisturbed, a changed one stops the old systems and spawns the new; `vfx:off` lets them go, and they start again since they belong to the map. A `vfx` or `emitters` record edited, made or saved in the Visual effects panel (`commit_vfx`, `new_vfx`) throws every system of the map away and spawns them anew from the changed content, from their seeds (`vfx_content_changed`), and the Timeline panel's with them; a map's own `vfx` list edited in its JSON is read as the map is loaded again. The hook `vfxplaced` says how many were spawned. A building's own props (its floors, outside and anchors) do not spawn their systems yet; only props placed on the map do.
+
+<!-- checked: fdae1a0+work | crates/content/src/model.rs, crates/content/src/lib.rs, crates/world/src/vfx_places.rs, crates/game/src/mapedit/vfx.rs, content/data/maps/test_meadow.json, content/data/props/stone_well.json -->
+
+### By hand: the page command and the hooks
+
+In a battle, the editor and the overworld alike, the page command `vfx:<id>[@x,z][&Name=value...]` spawns a system by id: at that point of the ground, or where the camera looks when no point is given, with its user parameters after `&` (not `;`, which the page splits its commands on), each value read as JSON or kept as a word such as `#ff8800`. `vfx:off` clears every system playing. Each system spawned by hand is seeded by a counter of how many came before it. The hooks `vfx` and `vfxalive` say how many systems play and how many particles are alive (`data-vfx`, `data-vfxalive` in [development.md](development.md)); the map editor's `lights` hook counts the lights it draws, the particles' included.
+
+<!-- checked: fdae1a0+work | crates/game/src/app.rs, crates/game/src/vfx_draw.rs, crates/game/src/stage.rs, crates/game/src/mapedit.rs -->
+
+## A worked example: Glow Dance
+
+Wickmoth's status move Glow Dance plays `content/data/vfx/glow_dance.json`. It shows most of the format in one file: three emitters, two user parameters set from the clip above, an event raised by one particle that drives a second emitter, a shared emitter extended, and a nested system with a light. Copied as committed:
+
+```json
+{
+  "id": "glow_dance",
+  "name": "Glow Dance",
+  "duration": 0.8,
+  "seed": 17,
+  "bounds": {
+    "centre": [0.0, 1.0, 0.0],
+    "extent": [1.5, 1.5, 1.5]
+  },
+  "user": {
+    "Colour": {
+      "type": "color",
+      "default": "#ffe27a"
+    },
+    "Size": {
+      "type": "float",
+      "default": 1.0,
+      "min": 0.5,
+      "max": 2.0
+    }
+  },
+  "scalability": {
+    "max_distance": 30.0
+  },
+  "emitters": [
+    {
+      "id": "motes",
+      "max_particles": 40,
+      "update": [
+        { "module": "spawn_rate", "per_second": 30.0 }
+      ],
+      "particle_spawn": [
+        { "module": "initial_position", "shape": "disc", "radius": 0.5, "offset": [0, 0.1, 0] },
+        {
+          "module": "initial_velocity",
+          "shape": "cone",
+          "axis": [0, 1, 0],
+          "angle": 20,
+          "speed": {
+            "range": [0.6, 1.2]
+          }
+        },
+        {
+          "module": "initial_lifetime",
+          "seconds": {
+            "range": [0.6, 1.2]
+          }
+        },
+        {
+          "module": "initial_size",
+          "size": {
+            "range": [0.08, 0.14]
+          },
+          "scale": {
+            "user": "Size"
+          }
+        },
+        {
+          "module": "initial_color",
+          "color": {
+            "user": "Colour"
+          }
+        }
+      ],
+      "particle_update": [
+        { "module": "curl_noise", "strength": 0.6, "frequency": 0.8 },
+        {
+          "module": "colour_by_age",
+          "alpha": {
+            "curve": [
+              [0, 0],
+              [0.2, 1],
+              [0.7, 1],
+              [1, 0]
+            ]
+          }
+        }
+      ],
+      "renderers": [
+        { "type": "sprite", "texture": "fx/glow_dot.png", "facing": "camera", "blend": "additive", "glow": 2.0, "lit": false }
+      ]
+    },
+    {
+      "id": "core",
+      "max_particles": 1,
+      "spawn": [
+        { "module": "spawn_burst", "count": 1, "at": 0.0 }
+      ],
+      "particle_spawn": [
+        { "module": "initial_position", "shape": "point", "offset": [0, 0.8, 0] },
+        { "module": "initial_lifetime", "seconds": 0.8 },
+        {
+          "module": "initial_size",
+          "size": 0.3,
+          "scale": {
+            "user": "Size"
+          }
+        },
+        {
+          "module": "initial_color",
+          "color": {
+            "user": "Colour"
+          }
+        },
+        { "module": "emit_on_death", "event": "core_end" }
+      ],
+      "particle_update": [
+        {
+          "module": "scale_by_age",
+          "curve": [
+            [0, 0.4],
+            [0.8, 1.2],
+            [1, 0.6]
+          ]
+        }
+      ],
+      "renderers": [
+        { "type": "sprite", "texture": "fx/glow_dot.png", "facing": "camera", "blend": "additive", "glow": 3.0, "lit": false }
+      ]
+    },
+    {
+      "id": "flare",
+      "extends": "twinkle",
+      "max_particles": 8,
+      "particle_spawn": [
+        { "module": "initial_position", "shape": "sphere", "radius": 0.5 },
+        {
+          "module": "initial_lifetime",
+          "seconds": {
+            "range": [0.4, 0.6]
+          }
+        },
+        {
+          "module": "initial_size",
+          "size": {
+            "range": [0.15, 0.25]
+          },
+          "scale": {
+            "user": "Size"
+          }
+        },
+        { "module": "initial_color", "color": "#fff1b0" }
+      ],
+      "on": [
+        {
+          "event": "core_end",
+          "from": "core",
+          "do": [
+            {
+              "action": "spawn_system",
+              "system": "glow_flash",
+              "params": {
+                "Colour": {
+                  "user": "Colour"
+                }
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
+```
+
+The `flare` extends the shared `content/data/emitters/twinkle.json`, keeping its `spawn` lane (a burst of 6) and its flipbook renderer, and writing its own `particle_spawn` and `on`:
+
+```json
+{
+  "id": "twinkle",
+  "name": "Twinkle",
+  "max_particles": 8,
+  "spawn": [
+    { "module": "spawn_burst", "count": 6, "at": 0.0 }
+  ],
+  "particle_spawn": [
+    { "module": "initial_position", "shape": "sphere", "radius": 0.6, "offset": [0, 0.8, 0] },
+    {
+      "module": "initial_lifetime",
+      "seconds": {
+        "range": [0.4, 0.6]
+      }
+    },
+    {
+      "module": "initial_size",
+      "size": {
+        "range": [0.15, 0.25]
+      }
+    },
+    { "module": "initial_color", "color": "#fff1b0" }
+  ],
+  "renderers": [
+    {
+      "type": "sprite",
+      "texture": "fx/twinkle.png",
+      "flipbook": {
+        "columns": 6,
+        "frames": 6,
+        "fps": 12.0,
+        "mode": "by_age"
+      },
+      "facing": "camera",
+      "blend": "additive",
+      "glow": 3.0,
+      "lit": false
+    }
+  ]
+}
+```
+
+What happens when the clip starts, 0.1 s into the move, on the user's feet:
+
+1. **The motes.** `motes` has no `spawn` lane and a `spawn_rate` of 30 a second in `update`, so while the system spawns (its `duration`, 0.8 s) it owes 30 particles a second times the spawn scale: about 24 motes at Many, 12 at Normal, 6 at Few, never more than 40 alive. Each starts on a disc half a cell across, 0.1 cells up, rising within 20 degrees of straight up at 0.6 to 1.2 cells a second, lives 0.6 to 1.2 s, is 0.08 to 0.14 cells across times the clip's `Size`, in the clip's `Colour`; the curl noise makes it wander and the alpha curve fades it in over the first fifth of its life and out over the last three tenths. Its glow dot is drawn additively at glow 2, so it blooms and, on WebGPU, lights the ground near it a little.
+2. **The core.** One particle, a burst of 1 at 0 s, at chest height (0.8 cells up), 0.3 cells across times `Size`, in `Colour`, living exactly 0.8 s; `scale_by_age` grows it from 0.4 to 1.2 of its size and shrinks it to 0.6; `emit_on_death` marks it to raise `core_end` as it dies. Below Many the burst of 1 is scaled to 0.5 or 0.25, but a burst keeps at least one particle at any scale above 0, so the core is there at every Particles level, and the flare and the flash after it.
+3. **The flare, driven.** `flare` has a handler, so it does not spawn as the system starts. At 0.8 s the core dies and raises `core_end`; the handler listens for it `from` `core`, so the flare's inherited `spawn` lane runs where the core was: a burst of 6 (times the spawn scale), each a sphere's throw of half a cell, 0.4 to 0.6 s long, 0.15 to 0.25 cells across times `Size`, pale yellow, drawn with the six-frame twinkle flipbook spread over its life (a dot, a plus, a star, a cross, a small plus, a fade). The check requires the handler to have an action, so this one also nests the flash.
+4. **The nested flash.** The same handler's `spawn_system` plays `glow_flash` (the file at the top of this page) where the core died, facing as the dance does, one deep, with the dance's `Colour` passed down and a seed derived from the dance's seed and the event's draw. Its ring grows from 0.5 to 2 cells across flat on the ground and fades over 0.5 s at glow 2; its lamp is a point light of range 4 whose intensity falls from 1.5 to 0, within the Particles' light budget.
+5. **The end.** Spawning stops at 0.8 s; the motes, the flare and the flash finish, and each system is let go once it spawns no more, has nothing alive and nothing driven still due. At most 40 + 1 + 8 particles play in the dance and 2 in the flash, with one light.
+
+The move's timeline is 1.6 s, so the whole effect fits inside it. The art is `content/assets/fx/glow_dot.png` and `twinkle.png`, white with the shape in the alpha alone, drawn by `python tools/make_vfx_art.py` (with the ember, the spark and the smoke puff the other shared emitters use).
+
+**The other two samples.** `content/data/vfx/meadow_fireflies.json` is a loop (`"duration": 0.0`, `"loop": true`) whose `flies` emitter binds its rate to a user parameter and to the night, so by day nothing spawns and the map plays nothing visible:
+
+```json
+      "update": [
+        {
+          "module": "spawn_rate",
+          "per_second": {
+            "attr": "User.Count"
+          },
+          "while": {
+            "attr": "Engine.Night"
+          }
+        }
+      ],
+```
+
+with `"Count": { "type": "int", "default": 24, "min": 0, "max": 200 }`, `"max_particles": 200`, a box 16 by 2 by 16 cells to start in, lives of 3 to 6 s and a glow of 3; its `scalability` thins it at the lower levels (`"max_distance": 40.0`, `"spawn_scale": { "low": 0.25, "medium": 0.6, "high": 1.0 }`); and a second emitter, `pulses` (4 at most, 1 a second at night), carries a sprite at glow 3.5 and a light that lights the grass under it at night only:
+
+```json
+        {
+          "type": "light",
+          "kind": "point",
+          "color": "#d6ff7a",
+          "intensity": {
+            "curve": [
+              [0, 0],
+              [0.5, 1.2],
+              [1, 0]
+            ]
+          },
+          "range": 3,
+          "night_only": true
+        }
+```
+
+`content/data/vfx/well_glow.json` (the well's, above) loops every 4 s with its shared motes and a `halo`: one long-lived particle at glow 1, 0.9 cells across, whose alpha breathes, with a `night_only` point light of range 5 in `Tint`.
+
+<!-- checked: fdae1a0+work | content/data/vfx/glow_dance.json, content/data/vfx/glow_flash.json, content/data/vfx/meadow_fireflies.json, content/data/vfx/well_glow.json, content/data/emitters/twinkle.json, content/data/moves/glow_dance.json, crates/world/src/vfx_sim.rs, tools/make_vfx_art.py -->
+
+## Adding a system
+
+1. **Make it in the editor** (the Visual effects panel: New, Add emitter, Add, the preview; [editor.md](editor.md)) or write the file in `content/data/vfx/`, and any shared emitter in `content/data/emitters/`. The panel saves the record as `content format` writes it.
+2. **Make its pictures** under `content/assets/` (a white PNG with the shape in the alpha; the samples' come from `tools/make_vfx_art.py`), or use the built-ins `#glow` and `#white`.
+3. **Run the check**, `cargo run -p engine-content --bin content -- check`, and read every line it prints about `vfx/` and `emitters/` (**What the check says** below). The editor paints the same lines on the nodes.
+4. **Wire it:** a `vfx` clip on a move's timeline, an entry in a map's `vfx` list or in a prop's.
+5. **Update the tests that pin the committed content** (**Tests that pin the committed samples** below) and run `cargo test --workspace`, then the browser checks before a pull request.
+
+## Simulation
+
+The simulation is `crates/world/src/vfx_sim.rs` (`world::vfx_sim`), with no dependency on the renderer, the map or the platform. It plays a record on the CPU at a fixed step of 1/60 s, with an accumulator that runs at most 4 steps a frame and drops the time owed past them, so a stall never spirals. The state after `n` steps is a pure function of the record, the user parameters, the seed, what the stage told it and `n`, the same bytes natively and in WebAssembly: an integer clock (a time in seconds is steps over 60), every random draw from the solver's `Dice` (splitmix64: one stream per emitter for spawn counts and each new particle's seed, one per particle for its own bindings, one for the system's lanes, so a module that draws nothing changes no other draw), and nothing from the maths library in the step, only `+`, `-`, `*`, `/` and the square root: directions come from a 256-entry table of unit vectors, the cosine a cone needs from a polynomial, curves are piecewise linear, the noise is hashed, a `#rrggbb` colour is made linear by Newton's method, and a test greps the module for 37 banned spellings. `Instance::bytes` and `hash` give that state. The runtime draws nothing: its output is a read-only view of each emitter's live particles and the renderers to draw them with, and the game crate's `vfx_draw.rs` turns it into the renderer's batches (**Drawing** below).
+
+### A step, in order
+
+The system's `spawn` lane runs on its first step and its `update` lane every step (both run nothing today). Then each emitter in the record's order: its `spawn` lane as the system starts and as each loop starts, scheduling the loop's bursts (not for an emitter with handlers, which spawns at its events instead); its `update` lane every step while the system spawns, where a rate owes particles; then the particles it spawns now, the bursts due this step and what its events drove, each new one running the `particle_spawn` lane with its own dice (and placed where the event was, if an event made it), as far as there is room (its `max_particles`, the system's 1024, the frame's budget); then `particle_update` on every live particle, the new ones too; and last the step's own end for each particle: one that met the ground raises its collision event, one that has lived its lifetime (or that a module killed, or that a force pushed past what a float holds) raises its death event and dies, and every other one moves by its velocity, turns by its spin and ages a step. The step's events are then handled and the clock ticks. Spawning lasts the system's `duration` (0: until it is stopped), over and over for a loop, and the live particles then finish. A particle with lifetime L is seen in ceil(L × 60) steps. A new particle starts at the anchor, still, white, 0.1 cells across and living 1 s, until its lane says otherwise.
 
 ### Events and nesting
 
-- `emit_on_death` and `emit_on_collision` mark a particle with an event's name (the last module to name one wins). The particle raises it as it dies, or as `kill_below_ground` or `ground_bounce` finds it meeting the ground, with where it was and how fast it went, in the anchor's frame, and a draw from its dice. A step keeps at most 256 events a system; the rest are dropped and counted (`events_dropped`). No module raises a spawn event: only Death and Collision exist, and the check refuses a handler for an event no module raises, as it refuses an event raised that no handler listens for.
-- A handler in an emitter's `on` (`event`, an optional `from`, `do`) listens for that event from that emitter (from any emitter of the system when `from` is unwritten). Events are handled as the step ends, in the order they were raised; for each, the emitters in order and their handlers in order.
-- **A handler drives its emitter.** At each event it listens for, the emitter's `spawn` lane runs and its bursts come due `at` seconds after the event, from the next step on, placed where the event was. An emitter with handlers does not run its `spawn` lane as the system starts: it spawns only when driven. An emitter that does nothing but that needs a handler with `"do": []`, which the runtime accepts and the content check refuses (`no actions`): see **What is left**.
-- **`spawn_system` nests.** Each `spawn_system` action of a handler asks for a nested system (`Nest`): the system by id, placed where the event was in the world and facing as the parent does, its user parameters from the action's `params` (a constant as written, or a binding read in the parent at that moment), its seed from the parent's seed and the event's `draw` (`nested_seed`: the same parent seed gives the same nests, and two nests of one event differ), the parent's stage with `owner` and `target` moved to the event's place, and a depth one more than the parent's. An instance three deep nests nothing more, and one refuses a nest while 16 wait to be taken; both are counted in `nests_cut`. `Effects::step` plays the nests after the systems, while fewer than 16 play (else `refused`), and lets go of a system once it spawns no more, has nothing alive and nothing driven still due.
-- The content check already refuses a `spawn_system` naming a system there isn't, nested systems that loop back and nesting deeper than 3 hops; `Program::from_content` refuses whatever it says, and `Effects::from_content` lists it.
+`emit_on_death` and `emit_on_collision` mark a particle with an event's name (the last module to name one wins). The particle raises it as it dies, or as `kill_below_ground` or `ground_bounce` finds it meeting the ground, with where it was and how fast it went, in the anchor's frame, and a draw from its dice. A step keeps at most 256 events a system; the rest are dropped and counted (`events_dropped`). Events are handled as the step ends, in the order they were raised; for each, the emitters in order and their handlers in order. A handler drives its emitter (**Handlers and actions** above), and each of its `spawn_system` actions asks for a nested system: the system by id, placed where the event was in the world and facing as the parent does, its user parameters from the action's `params` (a constant as written, or a binding read in the parent at that moment), its seed from the parent's seed and the event's draw (the same parent seed gives the same nests, and two nests of one event differ), the parent's stage with `owner` and `target` moved to the event's place, and a depth one more than the parent's. An instance three deep nests nothing more, and one refuses a nest while 16 wait to be taken; both are counted in `nests_cut`. `Effects::step` plays the nests after the systems while fewer than 16 play (else `refused`), and lets go of a system once it spawns no more, has nothing alive and nothing driven still due. A handler on an event every particle raises (24 deaths) would ask for 24 nests at once, most of them cut: hang a nest on an event one particle raises, as Glow Dance does.
 
-### What is left for F-259, and what no card holds
+### The runtime's API
 
-- **F-256, the renderers and the spawning, is built:** the bridge from `Instance::emitters()` to `Frame.particles` batches and `SpotLight`s (`crates/game/src/vfx_draw.rs`, reading a renderer's own bound values too), an `Effects` in the stage and in the map editor, `play` from a `vfx` clip with the seed from the clip's place, `set_focus` to the camera's target, `set_quality` from the Options row, `advance(dt, &ground)` each frame (the map's ground in the editor and the overworld, flat ground at level 0 on the battle stage) and `set_engine` each frame with `hours`, `night`, `quality`, `owner` and `target`, the sight test from `bounds()`, the particle lights merged into the lamps and the Options row: **Playing a system**, **Glow, bloom and light** and **Budget** say how. The `wind` is set by neither producer, so the `wind` module does nothing until a card hands it the map's wind. The golden's browser half (D18: a `vfxgolden:` page command and `tools/vfxgolden.mjs`, so native and WebAssembly must agree) is still not built, and no card lists it yet.
-- **F-259, the GPU path, is built** (**The optional GPU simulation** below): the field and its check, the resolver, the compute pass and the parity tests. What it leaves: the wind module reaches the GPU only through `Engine::wind`, which no producer sets yet (as on the CPU); `attractor`, a range drawn each step and an attribute binding stay on the CPU; blended GPU particles are not depth-sorted.
-- **No card yet:** the disagreement on a handler with no actions. The runtime drives an emitter with it (the bench scenario and the fuzz harness use one through `Program::new`), the content check refuses it, so such a system fails `content check` and `Program::from_content`. One side has to change: relax the check for a handler whose emitter has a `spawn` lane, or make a `spawn_system` action on every driving handler the rule, as the design's `fireball` has.
+- **`Program`** is a record made ready to play, made once per record and shared by every instance playing it (`Arc<Program>`). `Program::new(&system, &shared)` resolves `extends` through `shared`, a closure giving a shared emitter by id, and reads every module's inputs into typed bindings. It refuses, with the path of what is wrong first, an emitter extending a shared emitter there isn't or one that itself extends another, a module not in the catalogue or in a lane it does not stand in, an input a module lacks or a value an input cannot take, a user parameter or an attribute there isn't, a handler whose `from` names no emitter of the system, an action other than `spawn_system` and one that names no system. `Program::from_content(&content, id)` does the same from the content, its shared emitters included, and refuses first whatever the content check says of the record. `max_particles` is clamped to 512.
+- **`Instance`** is a system playing. `Instance::new(program, &params, seed, anchor)` takes a clip's `params` (JSON by name, each read as its user parameter's type and kept within its `min` and `max`; one the system lacks or cannot take leaves the default), the instance `seed` (mixed with the record's `seed`; never the clock) and an `Anchor` (`at` and `forward`: the frame its particles live in, so they move with it). `Instance::spawn(&system, &shared, &params, seed, anchor)` does both at once. `advance(dt)` runs a frame's whole steps and says how many ran; `run(n)` and `step()` run them as asked; `advance_on(dt, &ground)` and `step_on(&ground)` do the same with the map's ground: a `Ground` is anything with `height(x, z)`, a closure `|x, z| height` is one, and without one the ground is flat and level with the anchor (`Flat`). `stop()` ends spawning and lets the live particles finish; `spawning()`, `done()`, `alive()`, `clock()`, `age()`, `seed()` and `depth()` say where it stands; `restart()` puts it back at its first step with nothing alive. `set_engine(Engine)` is what the stage tells it, read from the next step on: `hours`, `night`, `quality` (0.25, 0.5 or 1), `owner` and `target` (in the anchor's frame) and `wind` (the air's velocity in the anchor's frame; `Anchor::local_way` turns the world's into it). `set_anchor` moves it. `set_user(name, Val)` and `user(name)` set and read a user parameter; `read(name, At)` and `write(name, At, Val)` read and write any name by its namespace: a `User.` parameter anywhere and a particle's own `Lifetime`, `Size`, `Position`, `Velocity` and `Color` at a particle may be written; the stage's `Engine.` names, the ages and `Emitter.Alive` are worked out by the step and refused. `set_trace(true)` keeps the lanes each step runs (`trace()`), for the tests.
+- **The view.** `emitters()` gives an `EmitterView` per emitter in the record's order (`emitter(id)` one by id): its `id`, its `program` (the emitter as it plays; `renderers()` are its renderers, inherited ones included) and its `particles`. `Particles` is a structure of lists in spawn order, read-only outside the step: `position()` and `velocity()` in the anchor's frame (`Anchor::to_world` places one), `color()` (linear RGBA), `size()`, `rotation()` (degrees) and `spin()` (degrees a second), `age()` in steps (`age_seconds(i)`, `normalized_age(i)`), `lifetime()` in seconds, `collided()`, `len()`, `cap()`, `get(i, attr)`, and `frame(i, &flipbook)` for the frame a flipbook renderer shows.
+- **For culling.** `bounds()` is the record's `bounds` box placed at the anchor and turned with it, as a centre and half-extents along the world's axes; `particle_bounds()` the box the live particles fill, or none with nothing alive; `max_distance()` the record's `scalability.max_distance` (0: no limit) and `in_reach(focus)` whether the anchor is within it of the camera's target.
+- **For events and nesting.** `events()` are the last step's events (`Event`: `kind` Death or Collision, `name`, the `emitter` it came from, the particle's `position` and `velocity`, and a `draw` from its dice), `events_dropped()`, `take_nests()` the nested systems its handlers asked for since last taken (`Nest`), and `nests_cut()`.
+- **`Effects`** plays every system at once (a battle's clips, a map's and its props' systems, those spawned by hand, the systems they nest), at most 16. `Effects::new(programs, quality)`, or `Effects::from_content(&content, quality)`, which also returns what the check says of the systems it cannot play, `vfx/<id>: ` in front of each line. `play(id, &params, seed, anchor)` gives a key, or none when 16 play already or there is no such system (counted in `refused()`); `get(key)` and `get_mut(key)` reach the instance; `instances()` lists them oldest first with their keys; `alive()` and `len()` count. `set_focus(at)` is the camera's target: who spawns first at the frame cap and who is dormant. `set_quality(Quality)` is the Options' level from the next step on. `step(&ground)`, `run(n, &ground)` and `advance(dt, &ground)` step every system together at the fixed pace, nearest the focus first, then play the nested systems asked for and let go of the systems that are done.
+- **`Quality`**: `FEW`, `NORMAL` and `MANY` carry `particles` (0.25, 0.5, 1) and `particle_lights` (1, 4, 8), and `frame_cap()` is 1024, 2048 and 4096 particles alive in all. The Options row sets the renderer's `Quality`, and the stage and the map editor map that onto this one each frame (**Budget** below).
+- **Values and names.** `Val` is a value of one of the record's types (`Float`, `Int`, `Bool`, `Vec2`, `Vec3`, `Color`, `Enum(Name)`; a `Name` is the 64-bit hash of an enum's text), `Attr` one of the 16 attributes, `Curve` a piecewise-linear curve (`at(t)`), `Bind` an input as the step reads it, `Module` a module of the catalogue with its inputs, `Op` one module of a lane with its node `id`. `constant`, `hex`, `seconds(steps)`, `steps_of(seconds)`, `nested_seed`, `spawn_scale(program, quality)`, `direction(dice)` with `DIRECTIONS`, `cos_deg`, `curl(seed, p)` and `flipbook_frame` are public for the renderer, the editor and the tests. Constants: `STEPS_A_SECOND` 60, `MAX_STEPS_A_FRAME` 4, `MAX_EVENTS_A_STEP` 256, `MAX_INSTANCES` 16, `DEFAULT_LIFETIME` 1 s and `DEFAULT_SIZE` 0.1 cells.
 
-## Glow, bloom and light
+<!-- checked: fdae1a0+work | crates/world/src/vfx_sim.rs, crates/world/tests/vfx_sim.rs -->
 
-What WebGL 2 lacks today is exactly one thing: the indirect light. The radiance cascades run in compute shaders, the renderer builds them only on a device that can (`Gi::can_compute`) and binds blank probes otherwise, and the shader's `indirect()` returns black at once when they are absent. Lost there: the spill of glow onto neighbours (lava lighting the ground beside it, lamps bounced off the ground). Kept: a glow's own colour, what it writes to the `emit` target, the bloom, the 32 lamps and the sun, all of them fragment work. The glow of a look, a layer or a blade is 0 to 4 in content, drawn as colour times glow into the HDR target; the bloom reads `emit` plus whatever is brighter than the world's `threshold`, and adds the blur times the world's `bloom`. <!-- checked: 66ab016 | crates/render/src/gi.rs, crates/render/src/scene.rs, crates/render/src/shader.wgsl, crates/content/src/model.rs -->
+## Drawing
 
-So particles are specified on the WebGL 2 baseline, and this is how they are drawn now. A particle's colour is its texture's times its own times its `glow` (0 to 4, the content scale: the palette holds a quarter of a terrain's glow and the ground shader draws its colour times that times 4, so a particle of glow 2 is as bright in the scene's colour as a terrain of glow 2 in the same colour), and under 1 the colour as it is, so a renderer that writes no `glow` draws an ordinary colour rather than black. A renderer with `glow > 0` also writes `rgb * glow` times the particle's coverage, clamped to 4 a channel, into the `emit` target the bloom reads, so it blooms like a terrain of the same glow whatever the world's `threshold`: a cut-out batch writes it straight from the solid pass as the billboards would (with alpha 0, a blade's convention), and the blended and added batches are drawn a second time in a pass of their own after the see-through pass, with `emit` and the depth loaded, rather than through a second colour target on the see-through pipelines as first planned, so the water's, fade, blend, add, overlay and mark pipelines of that pass stay exactly as they were; the see-through pass keeps its depth on frames with such particles alone. **The emit alpha convention:** that pass adds colour on and sets the alpha to what it was times one minus the particle's coverage (the ground writes 1). The indirect light's screen term counts a pixel's shine times one minus its alpha, so that the field never counts the ground's own glow twice; hence where a spark covers the ground the term counts the spark's glow, the see-through corners of a round glow texture unmask nothing, and the ground's own glow under a glowing particle is counted twice there, which is accepted since it happens under glowing particles over glowing ground alone. Because the blend adds particles up, the clamp as written cannot bound a heap of them, so the bloom's first pass and the screen term read `emit` clamped to 4 a channel too, which changes no existing frame (a terrain's emit is at most 4). On WebGPU a glowing particle within about 2 cells over the ground lights it through that term, tinted the particle's colour, and the ground goes dark with the indirect light off; on WebGL 2 the same frame draws and blooms with nothing beside it lit. A `glow: 0` batch writes nothing to `emit`. The bloom strength and threshold stay world settings; a system never sets them. <!-- checked: 3186cd7+work | crates/render/src/scene.rs, crates/render/src/shader.wgsl, crates/render/src/gi.wgsl, tools/vfxlight.mjs -->
+The game crate's `crates/game/src/vfx_draw.rs` is the bridge from the runtime's view to the renderer: one batch of `Frame.particles` per sprite or mesh renderer per emitter, with the renderer's texture key, `blend`, `lit`, `glow`, `soft`, `facing`, `pixelated`, `pixel_style` and mesh name, and one instance per live particle (its position in the world, width and height, rotation, velocity, linear HDR colour with alpha as coverage, and the part of the texture it shows: the flipbook's frame by age or looping); a point light per live particle of a `light` renderer, with the renderer's bound values evaluated per particle; and the pictures to load, in the space the record is in (`texture_key`). It fills an unwritten `lit` and `soft` by the blend, registers the four `fx` shapes as the particle meshes once, draws only the systems whose `bounds` the camera may see, and hands every emitter the GPU simulates over as a `Frame.gpu_particles` entry instead of a batch (**The optional GPU simulation** below). <!-- checked: c7faa68+work | crates/game/src/vfx_draw.rs, crates/game/src/mapedit/vfx.rs -->
 
-A `light` renderer makes a point lamp per live particle (a spot light whose inner cone is its outer less a hair, as a lamp of kind `point` is), at the particle's place, its colour, intensity and range from the renderer's bound values as they are this frame (a constant, a user parameter or an attribute as written, a `range` at its middle so a light does not flicker, a `curve` at the particle's normalised age), lighting every lit surface and lit particle and, on WebGPU, bouncing off the ground into the indirect light like a lamp. `Quality.particle_lights` (1, 4 or 8 by the Options' Particles; default 4) caps what the systems may add on top of the map's, the props' and the creatures' lamps: the game crate's `lights::merge` keeps the particle lights nearest the camera's target up to that budget, then as many lamps as fit beside them in the 32-entry list, nearest first, so the farthest lamps go and never a nearer one nor a kept particle light; the editor's `lights` hook reports the merged count. A particle light follows the lamps' clock only with `night_only: true` (as dark by day as the lamps are), and it pushes no glow orb beside it as the stage does for every lamp: the system draws its own sprite. No height pass or compute input is built for particles. <!-- checked: 3186cd7+work | crates/game/src/lights.rs, crates/game/src/vfx_draw.rs, crates/game/src/stage.rs, crates/game/src/mapedit.rs -->
+The renderer draws the instances as the grass and the blades are drawn, one unit quad (or the mesh) and one per-particle instance buffer, grown and reused, so WebGL 2 draws them as WebGPU does; a particle is 84 bytes in that buffer. The quad is expanded in the vertex shader by the batch's `facing`, turned in its own plane by the rotation, and never drawn under one of the scene's pixels across, so a spark far off does not flicker away as it moves. A mesh particle is a copy of its mesh turned as the quad would be, except flat on the ground, where it stands as modelled and turns about the vertical, so a ring lies flat and a dome stands on its rim; it is scaled by the particle's width every way. <!-- checked: 3186cd7+work | crates/render/src/scene.rs, crates/render/src/shader.wgsl -->
 
-## Day and night, fog, pixelation, order and depth
+**Glow and bloom.** A particle's colour is its texture's times its own times its `glow` (0 to 4, the content scale: a particle of glow 2 is as bright in the scene's colour as a terrain of glow 2 in the same colour), and under 1 the colour as it is, so a renderer that writes no `glow` draws an ordinary colour rather than black. A renderer with `glow > 0` also writes `rgb * glow` times the particle's coverage, clamped to 4 a channel, into the `emit` target the bloom reads, so it blooms like a terrain of the same glow whatever the world's `threshold`: a cut-out batch writes it straight from the solid pass, and the blended and added batches are drawn a second time in a pass of their own after the see-through pass (`fs_particle_emit`), so the water's and the other see-through pipelines stay as they were. That pass adds colour on and takes the alpha down by the particle's coverage; the indirect light's screen term counts a pixel's shine times one minus its alpha, so where a spark covers the ground it counts the spark's glow, and the ground's own glow under a glowing particle is counted twice there (accepted: it happens under glowing particles over glowing ground alone). The bloom's first pass and the screen term read `emit` clamped to 4 a channel, since the additive blend cannot bound a heap of particles. On WebGPU a glowing particle within about 2 cells over the ground lights it through that term, tinted its colour, and the ground goes dark with the indirect light off; on WebGL 2, which has no indirect light, the same frame draws and blooms with nothing beside it lit. A `glow: 0` batch writes nothing to `emit`. The bloom strength and threshold stay world settings; a system never sets them. <!-- checked: 3186cd7+work | crates/render/src/scene.rs, crates/render/src/shader.wgsl, crates/render/src/gi.wgsl, tools/vfxlight.mjs -->
 
-`lit` is one flag per renderer, and unwritten it goes by the blend: `false` for additive, `true` for alpha and cutout. An added batch is never lit whatever it says: texture times colour times glow and nothing else, as the stage's glows are today, so fire and magic shine at noon and at midnight alike. A lit particle is lit as a cut-out billboard is: its colour times the sum of the pictures' tint at this time of day (`Lighting::tint`, the same number the billboards' colour is tinted by, so a white lit particle is as bright as a white billboard), the lamps as it faces them (a quad's billboard normal, or the mesh's normal), the indirect light and its own `glow`, so what glows of it shines whatever the light, as a glowing terrain does; then the editor's focus dimming and the fog. So smoke, dust and leaves darken at night and pick up lamps. A blended batch with `lit: false` is texture times colour times glow, fogged. Both see-through variants take the fog: a blended particle mixes toward the fog's colour, an added one is multiplied by what the fog leaves, so a spark fades in the distance instead of staying white. The tint is in the shader's globals and `lit` is a bit each particle carries, so lit and unlit batches of one texture draw in one call and there is no lit entry point of its own. `Engine.Night` and `Engine.Hours` read the stage's clock, so an ambience can bind its spawn rate to the night. <!-- checked: 3186cd7+work | crates/render/src/shader.wgsl, crates/render/src/scene.rs, crates/game/src/stage.rs, crates/game/src/vfx_draw.rs -->
+**Lights.** A `light` renderer makes a point lamp per live particle (a spot light whose inner cone is its outer less a hair, as a lamp of kind `point` is), at the particle's place, its colour, intensity and range from the renderer's bound values as they are this frame, lighting every lit surface and lit particle and, on WebGPU, bouncing off the ground into the indirect light like a lamp. The Particles level's `particle_lights` (1, 4 or 8) caps what the systems may add on top of the map's, the props' and the creatures' lamps: `lights::merge` keeps the particle lights nearest the camera's target up to that budget, then as many lamps as fit beside them in the 32-entry list, nearest first, so the farthest lamps go and never a nearer one nor a kept particle light. A particle light follows the lamps' clock only with `night_only: true`: as dim as they are at dusk, and by day no light at all (none made, so it takes no slot of the budget and the `lights` hook does not count it). Particles cast no shadows and particle lights compute none. <!-- checked: fdae1a0+work | crates/game/src/lights.rs, crates/game/src/vfx_draw.rs -->
 
-Pixelation is a smaller render target, so particles are pixelated for free. The three rules hold: the vertex shader keeps a quad, and a mesh, at least one of the scene's pixels across, the pixelation's big pixels counted, so a spark far off does not flicker away as it moves; `pixel_style` draws a batch's alpha by the existing 4 by 4 dither while the pixelation is on, each pixel whole or not at all, so its edges stay crisp in the big pixels: `"auto"` (the default) dithers the blended batches, `"dither"` the blended and the added ones, `"smooth"` none, and a cut-out batch is dithered by its colour's alpha whatever the style, as the billboards are; `pixelated` keeps its meaning, the texture's own nearest sampler. The shining pass dithers as the colour pass does, so a dithered particle's glow lands where its pixels do. The counts and the clock never depend on the pixel size. The Options' pixelation is drawn in the game's screens alone, never an editor's, so the check's pixelation pair runs in the overworld. <!-- checked: 3186cd7+work | crates/render/src/shader.wgsl, crates/render/src/scene.rs, tools/vfxlight.mjs -->
+**Day and night, fog.** An added batch is never lit whatever `lit` says: texture times colour times glow and nothing else, so fire and magic shine at noon and at midnight alike. A lit particle is lit as a cut-out billboard is: its colour times the sum of the pictures' tint at this time of day (the same number the billboards' colour is tinted by, so a white lit particle is as bright as a white billboard), the lamps as it faces them, the indirect light and its own `glow`, then the editor's focus dimming and the fog. So smoke, dust and leaves darken at night and pick up lamps. Both see-through variants take the fog: a blended particle mixes toward the fog's colour, an added one is multiplied by what the fog leaves, so a spark fades in the distance instead of staying white. `Engine.Night` and `Engine.Hours` read the stage's clock, so an ambience can bind its spawn rate to the night, as the fireflies do. <!-- checked: 3186cd7+work | crates/render/src/shader.wgsl, crates/render/src/scene.rs, crates/game/src/stage.rs, crates/game/src/vfx_draw.rs -->
 
-In the see-through pass, particles are drawn after the water, the fading meshes and the old blended and added sprites, and before the overlays: the blended batches first, each sorted back to front by its particles' distance to the camera on the CPU (per batch, that is per renderer per emitter), then the added ones. They test against the solid depth and never write it, like the blended sprites today, so solid things hide them and they never hide each other. Cut-out particles are drawn in the solid pass right after the billboards and write depth, cut out where the texture's alpha is under 0.4. A particle under the water's surface is drawn over it; that is a known limit for diving scenes. Soft edges (`soft`, in cells; unwritten, 0.3 for a blended renderer and 0 for the others; always 0 for a cut-out one, which is solid) read the distance the solid pass writes to the `looks` target, bound to the particle pipelines in a bind group of their own (one per render target, not one per texture), and fade the particle's coverage over that many cells in front of what is solid behind it, with no depth copy; the blended, added and shining passes fade alike. Particles cast no shadows and particle lights compute none. A batch whose texture is not loaded, or whose mesh is not kept, is not drawn. <!-- checked: 3186cd7+work | crates/render/src/scene.rs, crates/render/src/shader.wgsl -->
+**Pixelation.** The game's Pixelation is a smaller render target, so particles are pixelated for free; the vertex shader keeps a quad, and a mesh, at least one of the scene's pixels across (the big pixels counted), `pixel_style` draws a batch's alpha by the 4 by 4 dither while the pixelation is on so its edges stay crisp in the big pixels, and the shining pass dithers as the colour pass does. The counts and the clock never depend on the pixel size. The Options' pixelation is drawn in the game's screens alone, never an editor's; the Visual effects panel's preview has a Pixelation toggle of its own. <!-- checked: 3186cd7+work | crates/render/src/shader.wgsl, crates/render/src/scene.rs -->
 
-## The editor
+**Order, depth and soft edges.** In the see-through pass, particles are drawn after the water, the fading meshes and the old blended and added sprites, and before the overlays: the blended batches first, each sorted back to front by its particles' distance to the camera, then the added ones. They test against the solid depth and never write it, so solid things hide them and they never hide each other. Cut-out particles are drawn in the solid pass right after the billboards and write depth. A particle under the water's surface is drawn over it (a known limit for diving scenes). Soft edges read the distance the solid pass writes to the `looks` target and fade the particle's coverage over `soft` cells in front of what is solid behind it. A batch whose texture is not loaded, or whose mesh is not kept, is not drawn. <!-- checked: 3186cd7+work | crates/render/src/scene.rs, crates/render/src/shader.wgsl -->
 
-Today the map editor has ten dock panes that float or dock, records such as abilities and FX are edited through a clone of the whole content on every change and saved by a table of save functions, undo is the map's alone and Ctrl+Z goes to it unless a widget has the keyboard, the Timeline panel previews a move on the open map under the editor's camera and time of day, and the review diff keys a list by its items' `id` and prints a changed vector as `[3 items]`. <!-- checked: 66ab016 | crates/game/src/mapedit/dock.rs, crates/game/src/mapedit/abilities.rs, crates/game/src/mapedit.rs, crates/game/src/mapedit/timeline.rs, crates/content/src/diff.rs -->
+## The optional GPU simulation (`sim`)
 
-The VFX editor is an eleventh pane, **VFX**, not a window of its own, because the preview must play on the open map and Save, Auto-save, Publish and Review all hang off the map editor. Left to right: a picker of every system of both spaces (New, Duplicate, Delete with its uses listed), the canvas, the inspector, and a preview bar along the bottom. The canvas is a stack graph: one box per emitter with lanes for `spawn`, `update`, `particle_spawn`, `particle_update`, `renderers` and `on`; module nodes stand in a lane in list order and are dragged up and down to reorder; each input is a typed pin with its widget inline, or linked one hop to a Parameter, Attribute, Range or Curve node; event pins link a module that raises an event to a Handler node, whose `spawn_system` action opens the nested system with a breadcrumb back. A link of the wrong type is refused with the check's own words. Compile is a walk of the lanes and is total; decompile is its inverse; the round trip through `to_text` is byte-identical. Problems from the check are painted on the node and the pin by their path and listed in the inspector; a system with problems saves but does not play. A JSON tab shows the record as it is written, with Apply gated as the JSON panel's is.
+The CPU step above is the reference and the fallback on every backend, and on WebGL 2 the only way. An emitter may ask to have its particles moved on the GPU instead, with `"sim": "gpu"`: unwritten, `sim` is `"cpu"`, and any other word is refused (`sim "fast": cpu or gpu`). No committed record writes it, and the speed gain has not been measured yet: the Many budget is held on the CPU already (**Budget** below), so ask for the GPU only for a cosmetic emitter whose count the CPU step would not afford.
 
-The pane edits a draft and commits to the content when a gesture ends, on Play, on Apply and on Save, so a slider drag never clones the content sixty times a second. Undo is a snapshot stack of the draft bound to Ctrl+Z while the canvas has focus; elsewhere the keys undo the map as today. Saving, Publish and Review need five registrations and no new code path: a save function and its row, the unsaved terms, the collection in the edited list, and the pane for the review dots. Two small changes to the diff make a system's review readable: short vectors printed as they are, and node moves folded to one line.
+**Who may ask for it.** The check refuses `"gpu"` on an emitter that is not cosmetic. What keeps an emitter on the CPU whatever `sim` asks (`VfxEmitter::cpu_parts`): a module outside `VFX_GPU_MODULES` (the GPU runs `spawn_rate`, `spawn_burst`, the six `initial_*` modules, `gravity`, `drag`, `curl_noise`, `wind`, `scale_by_age` and `colour_by_age`; not `emit_on_death` and `emit_on_collision`, which raise events, not `kill_below_ground` and `ground_bounce`, which meet the ground, and not `attractor`, which the GPU does not run yet), a renderer outside `VFX_GPU_RENDERERS` (`sprite` and `mesh`: not `light`, which lights the world, nor a reserved `ribbon`), and every handler. Each such part is said on its node, `<path>: <why>: sim "gpu" is for cosmetic emitters`; the messages are in **What the check says** below. For an emitter that writes `"gpu"` itself every part is said, inherited ones included; for one that inherits the `"gpu"` from a shared emitter only what it writes itself is said on the system, and the shared emitter's own record says the rest, once; one that writes `"sim": "cpu"` over an inherited `"gpu"` is back on the CPU.
 
-The preview bar plays the system where the Timeline's stand-ins are: Play, Loop, a playhead that scrubs by re-simulating from snapshots taken every 30 steps, Restart, the seed with an "Another" button, sliders for the user parameters, Frame it, and two toggles the editor does not otherwise have, Pixelation and Night. Hooks (`vfx`, `vfxalive`, `vfxstep`, `vfxhash`, `vfxproblems`) and marks (`uiVfxPlay`, `uiVfxNode_<id>`, `uiVfxPin_<id>_<input>` and the rest) serve the checks.
+**Whether the device can.** `render::particles_gpu::can_compute(device)` says whether a device simulates particles on the GPU: compute shaders (compute workgroups, a workgroup of at least 64 across) and at least three storage buffers a shader stage, the same test as the blades' and the grass's; yes on the desktop and on WebGPU, no on WebGL 2, where the renderer makes no compute pass at all (`particles_on_gpu()` is false). A `Resolver` is the one place the choice is made for an emitter (`backend(sim, can_compute)`): the GPU when the emitter asks for it and the device can, else the CPU, and it says so once per emitter when one that asked falls back: `vfx: emitter <system>/<emitter> wants the GPU, no compute here: simulating on the CPU`. The app tells the battle stage and the map editor each frame whether the renderer can (`particles_gpu`); in the tests the resolver is made with `Resolver::new(false)`, so the golden runs stay on the CPU.
+
+**Placing an emitter.** `vfx_draw::place_on_gpu` runs when the battle stage makes its `Effects` and when the map editor makes any of its own (`new_effects`: for the systems the map and its props play, for those spawned by hand and for the Timeline panel's). For each emitter of each system that asks for the GPU where the device can, `gpu_ready` checks what the shader can run even on a cosmetic emitter, and keeps the rest on the CPU with one line, `vfx: emitter <system>/<emitter> wants the GPU, which can't run it (<why>): simulating on the CPU`: anything in `cpu_parts`; a module of the update lane the GPU does not run; an input bound to a `range` (drawn each step) or to an `attr` (a constant, a user parameter or a curve over age are what the GPU takes); a `colour_by_age` colour that is not a constant or a user parameter; more than 32 modules in the update lane, 32 curves among them or 8 sprite and mesh renderers (`GPU_OPS`, `GPU_CURVES`, `GPU_DRAWS`). What passes is set on the `Effects` (`Effects::set_gpu`) for every instance of that system played from then on, nested ones too.
+
+**How the work splits.** The CPU keeps the schedule and the counts. An emitter on the GPU (`Instance::set_gpu`) still runs its `spawn` and `update` lanes and its `particle_spawn` lane here, as every emitter does, so a particle starts exactly as it would on the CPU; each new one is handed to a free slot of the emitter's pool as a `GpuSpawn` (its position, velocity, colour, size, rotation and spin, its lifetime and the age in steps it dies at), and the CPU keeps only its slot and age, so `max_particles`, the system's cap, the frame's budget, `Emitter.Alive` and `done()` hold as on the CPU. The emitter keeps its last steps for the renderer, 16 at most (`GPU_STEPS_KEPT`), with a generation that moves on when the instance starts over. The renderer's compute pass (`ParticleSim`, `crates/render/src/particles_gpu.wgsl`) keeps a pool per emitter from frame to frame and runs, before any pass, the steps it has not run yet: `spawn_particles` puts a step's new particles in their slots, then `update_particles` runs the update lane (gravity, drag, curl noise, wind, scale and colour by age, by the CPU step's formulas, the curl noise's hash on pairs of 32-bit words) and the step's end on every slot, and writes the 84-byte instances the particle draws read, a copy per renderer, a slot with nothing alive written at no size so it draws nothing. There is no random draw on the GPU, and the particle draws read the pool's instances as they read the CPU's buffer. A pool that fell more than 16 steps behind, or whose generation moved on, starts over (a visible pop); one no frame names any more is let go. Out of the camera's sight an emitter on the GPU is stepped and not drawn, as on the CPU.
+
+**What differs from the CPU.** A GPU particle's place is not in `Instance::bytes` or `hash` (only its slot and age are), so the state hash of a system with such emitters no longer pins where its particles are; the pool's instances are drawn as they lie in its slots, so blended GPU particles are not sorted back to front as the CPU's batches are; a GPU particle that goes non-finite is freed only when its lifetime ends, where the CPU drops it at once. The parity test `the_gpu_follows_the_cpu_step_by_step` (`crates/game/src/vfx_draw.rs`) plays a fountain on both for 180 steps and holds every drawn value within 1e-3 of the CPU's (about 1.6e-6 measured); `without_compute_the_gpu_emitter_plays_exactly_as_on_the_cpu` keeps the hash bit-identical and the batches the same when compute is off; `a_gpu_emitter_keeps_to_the_frame_cap` holds the budget; the world tests `an_emitter_on_the_gpu_spawns_as_on_the_cpu_and_keeps_its_count` and `an_emitter_on_the_gpu_starts_over_keeps_its_last_steps_and_comes_back` pin the hand-over; the render tests `gpu_particles_step_by_the_cpu_formulas`, `gpu_particles_draw_from_their_pool_where_compute_runs` and `the_particles_compute_probe_says_yes_on_webgpu_and_no_on_webgl_2` run on the WebGPU and WebGL 2 limits test devices; the golden, fuzz and bench tests never touch `set_gpu`. The map editor's hook `vfxgpu` counts the emitters its systems run on the GPU, and `node tools/vfxgpucheck.mjs [--webgl]` spawns the same fountain asking for the GPU and for the CPU on a made-up map: on WebGPU one runs on the GPU and one on the CPU, both playing and drawing alike; with `--webgl` both run on the CPU, with no error.
+
+<!-- checked: c7faa68+work | crates/content/src/vfx.rs, crates/render/src/particles_gpu.rs, crates/render/src/particles_gpu.wgsl, crates/render/src/scene.rs, crates/game/src/vfx_draw.rs, crates/game/src/stage.rs, crates/game/src/mapedit/vfx.rs, crates/game/src/mapedit/timeline_vfx.rs, crates/game/src/app.rs, crates/world/src/vfx_sim.rs, tools/vfxgpucheck.mjs -->
 
 ## Budget
 
-One Options row under Graphics' Quality, **Particles** (Few, Normal, Many; Normal by default, kept between runs with the other options, an absent field reading as Normal; the page command `particles:few|normal|many`), sets `render::scene::Quality.particles` (0.25, 0.5, 1) and `Quality.particle_lights` (1, 4, 8), which the app hands to the stage and the map editor each frame and they map onto the runtime's own `vfx_sim::Quality` (`FEW`, `NORMAL` and `MANY` with those numbers; its `frame_cap` is 1024, 2048 and 4096 particles alive in all). The caps, checked by the content check and held by the runtime: 512 particles an emitter (`Program::new` clamps `max_particles` to it), 1024 a system, the frame cap across every system an `Effects` plays, 16 systems playing at once (nested ones counted), a nesting depth of 3, 256 events a step. Each step `Effects` hands the systems the room left under the frame cap, nearest the camera's target first (`set_focus`; ties to the older), and an emitter spawns as far as the least of its own cap, its system's and that room lets it; a spawn that finds no room is dropped, not delayed (a burst due at a full step is lost, a rate keeps only the part of a particle it owes), and live particles are never killed to make room. Spawn counts are multiplied by `Engine.Quality` times the system's `spawn_scale` for the level (at most 0.25 is low, at most 0.5 medium, else high; 1 where unwritten), kept within 0 and 1: a burst as it is scheduled, the part of a particle left over rounded by one draw of the emitter's dice, so a half scale on a burst of 25 gives 12 or 13 deterministically; a rate as it is owed; and at a whole scale no draw is spent, so a system at Many plays the same as if there were no scale. A system beyond its `scalability.max_distance` from the focus (0: no limit) is dormant: `Effects` does not step it, puts it back at its first step with nothing alive, and it plays from there when it is back in reach; one out of the camera's sight is stepped but not drawn, which is the renderer's to decide from `Instance::bounds()`. No dynamic throttling: what a player sees must not depend on the frame rate. <!-- checked: 3186cd7+work | crates/world/src/vfx_sim.rs, crates/game/src/app.rs, crates/game/src/title.rs, crates/render/src/scene.rs -->
+One Options row under Graphics' Quality, **Particles** (Few, Normal, Many; Normal by default, kept between runs with the other options; the page command `particles:few|normal|many`; the mark `uiParticles`), sets the renderer's `Quality.particles` (0.25, 0.5, 1) and `Quality.particle_lights` (1, 4, 8), which the app hands to the stage and the map editor each frame and they map onto the runtime's `Quality` (`frame_cap` 1024, 2048 and 4096 particles alive in all). The caps, checked by the content check and held by the runtime: 512 particles an emitter, 1024 a system, the frame cap across every system an `Effects` plays, 16 systems playing at once (nested ones counted), a nesting depth of 3, 256 events a step. Each step `Effects` hands the systems the room left under the frame cap, nearest the camera's target first (ties to the older), and an emitter spawns as far as the least of its own cap, its system's and that room lets it; a spawn that finds no room is dropped, not delayed (a burst due at a full step is lost, a rate keeps only the part of a particle it owes), and live particles are never killed to make room. Spawn counts are multiplied by `Engine.Quality` times the system's `spawn_scale` for the level (0.25 or under is `low`, 0.5 or under `medium`, else `high`; 1 where unwritten), kept within 0 and 1: a burst as it is scheduled, the part of a particle left over rounded by one draw of the emitter's dice (so a half scale on a burst of 25 gives 12 or 13 deterministically), a burst above 0 keeping at least one particle at any scale above 0 (a burst of 1, a core or a halo with its light, is never scaled away), a rate as it is owed; at a whole scale no draw is spent, so a system at Many plays the same as if there were no scale. A system beyond its `scalability.max_distance` from the focus (0: no limit) is dormant: `Effects` does not step it, puts it back at its first step with nothing alive, and it plays from there when it is back in reach; one out of the camera's sight is stepped but not drawn. No dynamic throttling: what a player sees must not depend on the frame rate. <!-- checked: c7faa68+work | crates/world/src/vfx_sim.rs, crates/game/src/app.rs, crates/game/src/title.rs, crates/game/src/stage.rs, crates/game/src/mapedit/vfx.rs -->
 
-The budget to hold, measured and not enforced: the whole simulation under 1 ms a frame on the desktop and 2 ms in the browser at the Many caps. **Measured on 2026-12-17**, the simulation alone with nothing drawn, on `crates/world/tests/fixtures/vfx_bench.json` (eight systems at the Many cap: about 3800 particles alive and 40 events a step, every update module but the wind): about 0.27 ms a step natively in release, 70 ns a particle-step, and about 0.38 ms in WebAssembly under Node's V8 in a one-off harness, both well inside the targets. The scenario's deterministic counts are pinned in `fixtures/vfx_thresholds.json`; the wall times, their p99 and the native-against-WebAssembly hash check are in the research note (Uncertainties, part 3). **The renderer's share, measured on 2026-12-17** with `tools/perf.mjs vfx=2000 only=maps` (two systems of 1000 added glow 2 sparks at the map's middle, Particles on Many, about 1960 alive, in the editor's scenes): about 0.09 ms more a frame on WebGPU in every scene (2.29 to 2.31 ms a frame without them, 2.38 to 2.42 with); on WebGL 2 under ANGLE's Vulkan the frame times swung too much between rounds to read a difference. <!-- checked: 3186cd7+work | crates/world/tests/vfx_bench.rs, crates/world/tests/fixtures/vfx_bench.json, crates/world/tests/fixtures/vfx_thresholds.json, tools/perf.mjs -->
+The budget to hold, measured and not enforced: the whole simulation under 1 ms a frame on the desktop and 2 ms in the browser at the Many caps. Measured on 2026-12-17, the simulation alone with nothing drawn, on `crates/world/tests/fixtures/vfx_bench.json` (eight systems at the Many cap: about 3800 particles alive and 40 events a step): about 0.27 ms a step natively in release and about 0.38 ms in WebAssembly under Node's V8, both well inside the targets; the deterministic counts are pinned in `fixtures/vfx_thresholds.json`. The renderer's share, measured the same day with `tools/perf.mjs vfx=2000 only=maps` (two systems of 1000 added glow 2 sparks, about 1960 alive): about 0.09 ms more a frame on WebGPU; on WebGL 2 the frame times swung too much between rounds to read a difference. The committed samples are small: Glow Dance at most 49 particles in the dance and 2 in its flash, with 1 light; the fireflies about 100 alive at Many by night, with 4 lights at most; the well about 25, with 1 light. <!-- checked: 3186cd7+work | crates/world/tests/vfx_bench.rs, crates/world/tests/fixtures/vfx_bench.json, crates/world/tests/fixtures/vfx_thresholds.json, tools/perf.mjs -->
 
-## Tests
+## The editor
 
-Built in F-255 and run by `cargo test -p engine-world` (every earlier `fx` and timeline test still passes; `cargo build -p engine-world --lib --target wasm32-unknown-unknown` builds, and without `--lib` the crate's desktop-only tools fail on that target as they did before):
+The map editor's **Visual effects** panel (a toggle at the top bar's right end; the dock pane `vfx`, mark `uiVfx`) edits a system or a shared emitter as a node graph, with no JSON typed, and plays it on the open map. [editor.md](editor.md) (**Visual effects**) describes it in full; in short: a picker of every system and shared emitter and **New** (a system in `content/`, two seconds long, no emitter yet); the **Graph** tab with a system's view (its node, a node per user parameter, a box per emitter with the events its modules raise and its handlers, a node per system a handler spawns, **Add emitter**) and an emitter's view (its four lanes in the order they run, then its renderers and its handlers, each a stack in list order; **Add** puts a module in a lane it may stand in, a renderer or a handler; a drag reorders a stack or moves a module to another lane the catalogue allows; a user parameter linked into an input binds it; what an emitter inherits is dimmed and read only until **Inherited** overrides it); the **Parameters** panel and the picked node's fields over its rows (a constant within its bounds, or its "bind" menu: a user parameter, an attribute its lane can read, a range, a curve); **Comment** and **Group** (the record's `notes`); the panel's own **Undo** and **Redo** on every change; the **JSON** tab, which shows the record as Save writes it and whose **Apply** (Ctrl+Enter) reads edited text back as one Undo step and refuses another id or a new problem; and the **Preview** panel (**Play on the view** at the camera's target, as the game draws it: glow, bloom, the lights; **Pause**, **Restart**, a time slider that scrubs by playing again from the seed, the seed, the user parameters as sliders, **Pixelation**, **Simulation only**). What the content check says of the record is painted live on its node and listed under the canvas; a record with problems still saves but does not play. A change goes into the content at once, so the change marks, Auto-save and Publish see it; Save writes `<space>/data/vfx/<id>.json` or `<space>/data/emitters/<id>.json` (kept or downloaded in the browser), Publish lists the files under "Visual effects", and Review shows a changed record field by field (emitters by id, modules by their `id`, parameters by name; the nodes moved on the canvas as one `layout` line). A record cannot be deleted from the editor yet, there is no "Convert to system" for the old `fx` flipbooks yet, and a map's or a prop's `vfx` list has no row of its own. `node tools/vfxeditcheck.mjs` builds a system through the panel in the browser and saves it.
 
-- **Runtime**, `crates/world/tests/vfx_sim.rs` (41 tests, two of them for the GPU hand-off, **The optional GPU simulation**): the same seed gives the same bytes twice and each emitter draws from its own stream; 240 steps equal four runs of 60; a 4-step stall never spirals; a user parameter changes the result; `extends` resolves and a written lane replaces the inherited one; what cannot play is refused with its path and a system with problems does not play; the examples read into typed bindings; the stages run in order; spawning lasts the duration and a loop starts over; names read and write by their namespace; a nested seed derives from its parent's; every module and attribute of the content is the step's; a rate spawns its count a second and a burst when it is due; counts scale with the particles level, rounded by the dice; shapes stay inside their bounds and velocities keep to theirs; particles expire at the step their lifetime ends; the direction table is even and the cosine within 1e-6 of the library's; **the step calls nothing in libm nor the platform** (37 banned spellings grepped out of the module's source); each update module against the arithmetic, bit-exact, the curl the same bits every time and divergence-free, the ground met as handed in, flipbook frames, and 15 s of every update module at extreme settings never making a NaN; an event drives another emitter, a nested system plays where its event was and ends, a cycle is cut three deep, every cap holds, bounds and reach are there for culling, and the particles level scales spawns and caps.
-- **Golden**, `crates/world/tests/vfx_golden.rs` with `fixtures/vfx_golden.json`: the three examples (`fire_burst` at steps 1, 12 and 30; `fireflies` by night with `Count` 8 at 60 and 240; `fireball`, without its ribbon renderer, nesting `fire_burst` at 1, 20, 31 and 45) played through `Effects`, a line per system with its state hash and a line per live particle, `<step> <system> <emitter> <i> x y z size r g b a age` at 4 decimals. `VFX_GOLDEN_WRITE=1` fills a new case, `VFX_GOLDEN_WRITE=<names>` rewrites the cases named, `VFX_GOLDEN` reads another fixture; a changed line or another seed is caught. The browser half, the `vfxgolden:` page command and `tools/vfxgolden.mjs`, is not built (**What is left** above); one spot check matched the state hash natively and under Node's V8.
-- **Fuzz**, `crates/world/tests/vfx_fuzz.rs`: 24 committed seeds, each a library of three random systems from the catalogue nesting each other (cycles included), played together for 240 steps at a particles level that may change halfway, on flat or sloping ground. After every step a checker holds the rules (16 systems, the frame cap, 1024 a system, each emitter's cap and 512, nothing NaN or infinite, no particle past its lifetime, depth 3, 256 events a step, events from a real emitter), and 11 faults planted in a reading are each found by their words. The counts (particle-steps, events, nested systems, the most alive) are held to `fixtures/vfx_thresholds.json`, each limit with its `why`, set a quarter over the measured (the most alive at the frame cap itself); a run played twice is bit-equal.
-- **Budget**, `crates/world/tests/vfx_bench.rs` with `fixtures/vfx_bench.json`: the eight systems of **Budget** above, 60 steps to warm up and 300 counted; the deterministic counts (particle-steps, update evaluations, events, the most alive) are pinned to the measured in the thresholds file, a tenth over at most and, for the particle-steps, the events and the most alive, a floor too, so the scenario cannot quietly stop being a few thousand particles; a second run counts the same. `cargo test --release -p engine-world --test vfx_bench -- --ignored --nocapture` prints the wall time, read and never asserted.
+<!-- checked: fdae1a0+work | crates/game/src/mapedit/vfx_edit.rs, crates/game/src/mapedit/vfx_view.rs, crates/game/src/mapedit/vfx_fields.rs, crates/game/src/mapedit/vfx_preview.rs, crates/game/src/mapedit/vfx_save.rs, crates/game/src/mapedit/dock.rs, crates/game/src/mapedit/publish.rs, crates/game/src/mapedit/review.rs, crates/content/src/diff.rs, docs/editor.md -->
 
-The rest, built by F-254 and F-256 or planned for the later cards:
-- **Content and review**, in CI, built in F-254: the examples round-trip byte for byte and pass the check; every check message has a test; a move on the canvas diffs as exactly one `layout` change, a module inserted mid-lane as one added item.
-- **Editor** (F-257), headless, in CI: a system built through the marks compiles to a fixture's bytes; undo then redo is identical; a mismatched link is refused; a problem lands on its node.
-- **Render** (F-256), in CI, built: the shader parsed and validated with the five particle entry points asserted (`vs_particle`, `vs_particle_mesh`, `fs_particle`, `fs_particle_cutout`, `fs_particle_emit`; none reads storage, so WebGL 2 draws them; which of them read the probes and the looks), and frame tests on the WebGPU, WebGL 2 limits and OpenGL test devices in `crates/render/src/scene.rs`: an added batch shows its colour where it stands, a glow 2 batch is brighter than the same at glow 0, cut-out particles hide what stands behind them, a frame with no particles gives the same pixels as before (and, in a one-off A/B, the same hashes as the base commit's renderer), a glowing batch raises the bloom and lights the ground beside it where compute runs and not with the indirect light off nor on WebGL 2's limits, 64 overlapping glow 4 particles leave the frame below white where they are not, a lit particle is darker at night than at noon and an added one is not, a white lit particle equals a billboard, a soft particle fades where it meets the floor, a mesh batch draws, and dithered particles are whole or none in the big pixels; in `crates/game`: 40 lamps plus 4 particle lights give 32 with the farthest lamps dropped and a budget of 1 keeps the nearest, the Options' levels map to the quality and round-trip, a system spawned by id draws after a step and is let go after its duration (half its particles at Normal), a `vfx` clip at 0.3 s starts then and not before and plays the same particles twice, and a system spawned on the map draws, is culled out of sight and is dormant far off. `cargo test --workspace`: 934 passed.
-- **Browser** (F-256 and F-257), before a pull request: `tools/vfxlight.mjs [--webgl]` is built (F-256; its own two systems and a made-up grass map rewritten into the bundle, spawned with the `vfx:` command: at night the cloud shines and the frame round it is brighter than with its glow 0 copy, on WebGPU the ground beside it is lit and tinted its colour and goes dark with the indirect light off, its light renderer lights the ground like a lamp within the 4-light budget, by day the lit cloud takes the day's light and the added one adds as much as at night, in the overworld the particles stay in the pixelation's big pixels, the frame keeps up, no page error; with `--webgl` it draws and blooms with nothing beside it lit); `tools/vfxcheck.mjs` (the pane, the preview, the same state hash after a reload and on `--webgl`, the file saved equal to `to_text`, screenshots by day and at night with pixelation on and off) is F-257's.
+## What the check says
 
-## What the user decided, and the order of the work
+Each message is printed with `vfx/<id>: ` in front for a system and `emitters/<id>: ` for a shared emitter, then the path of what it is about, as the review's diff writes one: a list's item by its `id`, else by its place (`emitters[sparks].particle_spawn[m3].speed`, `emitters[a].renderers[0]`, `user.Count`). The editor shows the line on that node. The lists in a message (the catalogue, the input names, the declared parameters) are the record's own, so they are shortened to `...` below where the test spells them out.
 
-Asked on 2026-12-16: battle moves first, then overworld ambience, then props; nested systems, reusable emitters and a GPU simulation in the first cut, ribbons later; the node editor in the first cut, and nothing ships before it; the opt-in converter for the old flipbooks is wanted. The research's recommendations map onto the build cards as they stand: the content crate (the record, the check, the registrations, the two diff changes), the simulation runtime (the step, the golden, the fuzz harness), the renderers (instanced sprites, the `emit` twin, the lights budget, soft edges and pixelation, the Options row), the node editor (the pane, the canvas, the preview, its tests) and the first sample systems with their documentation. One card was added for the user's GPU answer: F-259, the optional GPU path for cosmetic emitters, after the simulation and renderer cards.
+**A system's own fields and its user parameters:**
 
-## Uncertainties
+| The check says | What to do |
+| --- | --- |
+| `its id must be lowercase letters, digits and _` | rename the file and its `id` |
+| `duration 61 s: 0 to 60` | a duration from 0 to 60 s |
+| `33 user parameters: 32 at most` | fewer parameters |
+| `user.1st: a name starts with a letter and has letters, digits and _` | rename it |
+| `user.Heat: type "double": float, int, bool, vec2, vec3, color, enum` | one of the seven types |
+| `user.Mode: an enum needs values` | give it `values` |
+| `user.Count: default 2.5 is not an int` | a default of its type |
+| `user.Shape: default "star" is not one of round, square` | one of its `values` |
+| `user.Tint: default null is not a color` | write a `default` |
+| `user.Size: min 3 is over max 0.5` | swap or fix the bounds |
+| `user.High: default 9 is over max 5` / `user.Low: default -1 is under min 0` | a default within them |
+| `bounds: extent [1.0, 0.0, 1.0]: over 0 on every side` | a box with room on every side |
+| `scalability: max_distance -1: 0 (no limit) or more` | 0 or more |
+| `scalability: spawn_scale low 1.5: 0 to 1` | each level 0 to 1 |
+| `no emitters: a system needs at least one` | add an emitter |
+| `9 emitters: 8 at most` | fewer emitters |
 
-- Both were tried on the three test devices: the second colour target on the blend pipelines became a pass of its own for the glowing see-through particles, and the `looks` read works from a bind group of its own (**Glow, bloom and light**, **Day and night, fog, pixelation, order and depth**).
-- Checked: the palette holds a quarter of a terrain's glow and the ground shader multiplies it back by 4, so a particle's colour times its `glow` as written matches a terrain of the same glow; a glow under 1 draws the colour as it is.
-- The simulation's cost is measured (**Budget**: about 0.27 ms a step natively and 0.38 ms in WebAssembly for a few thousand particles; the rest in the research note), and so is the renderer's share on WebGPU (about 0.09 ms a frame for 2000 glowing sparks; an instance is 84 bytes, so 4096 particles are about 340 KB of upload a frame); on WebGL 2 the frame times were too noisy to read, and the WebAssembly simulation time came from a one-off harness under Node, not a browser's tab.
-- Whether `egui::Scene` is in egui 0.36.2; the fallback is an area under a transform layer, as the dock does.
-- How many `fx` records and clips the author has in their local placeholders: ask before the converter is built.
+**Emitters, their ids and the particle caps:**
+
+| The check says | What to do |
+| --- | --- |
+| `emitters[0]: no id` / `emitters[a]: id twice` | give each emitter an id of its own |
+| `emitters[a]: max_particles 600: 512 at most` | at most 512 |
+| `max_particles add up to 1104 over its emitters: 1024 at most` | at most 1024 over the system |
+| `emitters[a]: sim "fast": cpu or gpu` | `"cpu"` or `"gpu"`, or leave it out |
+| `emitters[a].spawn[m1]: a burst of 700, over max_particles 600` / `emitters[b].spawn[0]: a burst of 1, over max_particles 0` | a burst no bigger than the emitter's cap; write `max_particles` |
+| `emitters[a].particle_update[m1]: id "m1" twice (an id names one node in a system)` | node ids are unique across the system's modules, renderers and handlers |
+
+**Modules in their lanes, with the inputs they have:**
+
+| The check says | What to do |
+| --- | --- |
+| `emitters[a].particle_spawn[0]: module "sparkle", no such module (spawn_rate, spawn_burst, ...)` | one of the 19 names above |
+| `emitters[a].update[0]: module "gravity" doesn't stand in update (it goes in particle_update)` | move it to a lane it stands in |
+| `spawn[s1]: module "drag" doesn't stand in spawn (the system's lanes take no module yet)` | no module goes in the system's own lanes |
+| `emitters[a].spawn[0]: "spawn_burst" has no input "size" (count, at)` | one of the module's inputs |
+| `emitters[a].particle_spawn[1]: "emit_on_death" needs "event"` | name the event |
+| `emitters[a].particle_update: 33 modules: 32 at most` | fewer modules in a lane |
+
+**Constants, of the input's type and within its range:**
+
+| The check says | What to do |
+| --- | --- |
+| `emitters[a].spawn[0].count: an int is needed, got a float` (and `a bool is needed, got an int`, `a float is needed, got an enum name`, `a vec3 is needed, got a vec2`, `a color is needed, got a vec3`, `a vec3 is needed, got a color`, `an enum name is needed, got an int`, `a curve is needed, got an enum name`, `an event's name is needed, got an int`, `the name of a vec3 attribute is needed, got an int`) | a value of the type the input takes |
+| `emitters[a].particle_spawn[1].shape: "star": point, sphere, box, disc, cone` | one of the input's names |
+| `emitters[a].particle_spawn[4].angle: 200: 0 to 180` (and `count: 700: 0 to 512`, `seconds: 90: 0 to 60`) | a number within the input's range, both ends of a range binding too |
+| `emitters[a].particle_update[2].curve: curve: 2 or more points, ages from 0 to 1 in order` | a well-formed curve |
+| `emitters[a].particle_update[3].curve: curve of 17 points: 16 at most` | fewer points |
+
+**Bindings, reading what the system has where it can be read:**
+
+| The check says | What to do |
+| --- | --- |
+| `emitters[a].particle_spawn[0].speed: a binding is one of user, range, curve or attr` | an object with one of those four keys |
+| `emitters[a].particle_spawn[1].seconds: range [1]: two numbers` (and `user 3: a user parameter's name`, `curve 1: a list of [age, value] points`, `attr false: an attribute's name, as Particle.Age`) | write the binding as the table above shows |
+| `emitters[a].particle_spawn[3].size: range [0.5, 0.1]: the first can't be over the second` | the lower end first |
+| `emitters[a].spawn[0].count: an int is needed, got a range` / `emitters[a].update[0].while: a bool is needed, got a range` / `emitters[a].particle_update[0].color: a color is needed, got a curve` | a range gives a float (an int when both ends are whole); a curve gives a float |
+| `emitters[a].particle_spawn[3].scale: user parameter "Scale", the system has no such parameter (Size)` (or `(it has none)`) | declare it in `user`, or fix the name |
+| `emitters[a].particle_spawn[4].color: a color is needed, got User.Size (a float)` | a parameter of the type the input takes |
+| `emitters[a].particle_spawn[5].spin: attribute "Particle.Speed", no such attribute` | one of the 16 attributes |
+| `emitters[a].update[0].per_second: "Particle.Age" can't be read in update` | `Particle.` names only in the particle lanes, `Emitter.` only in an emitter's |
+| `emitters[a].particle_spawn[0].axis: a vec3 is needed, got Particle.Age (a float)` | an attribute of the type the input takes |
+
+**Renderers:**
+
+| The check says | What to do |
+| --- | --- |
+| `emitters[a].renderers[0]: type "ribbon" isn't built yet: ribbons come later (use sprite or mesh)` | a sprite or a mesh |
+| `emitters[a].renderers[1]: type "trail": sprite, mesh or light (ribbon isn't built yet)` | one of the three types |
+| `emitters[a].renderers[2]: no texture` | name a picture, or `#glow` or `#white` |
+| `emitters[a].renderers[2]: blend "screen": alpha, additive or cutout` | one of the three |
+| `emitters[a].renderers[2]: facing "up": camera, upright, velocity or ground` | one of the four |
+| `emitters[a].renderers[2]: pixel_style "crisp": auto, smooth or dither` | one of the three |
+| `emitters[a].renderers[2]: glow 5: 0 to 4` / `emitters[a].renderers[2]: soft 6: 0 to 4 cells` | within the range |
+| `emitters[a].renderers[3]: shape "cube": billboard, quad, sphere, dome, ring` | one of the `fx` shapes |
+| `emitters[a].renderers[3]: flipbook: 0 columns: 1 or more` / `flipbook: 65 frames: 1 to 64` / `flipbook: 0 frames a second: over 0, up to 60` / `flipbook: mode "bounce": by_age or loop` | fix the flipbook |
+| `emitters[a].renderers[lamp]: kind "spot": point (a particle light is a point light)` | `"point"` |
+| `emitters[a].renderers[lamp].color: a color is needed, got an int` | a colour |
+| `emitters[a].renderers[lamp].intensity: -1: 0 or more` / `emitters[a].renderers[lamp].range: 0: over 0` | fix the numbers |
+| `emitters[a].renderers[5].color: "Particle.Color" can't be read in renderers` | a renderer reads `User.` and `Engine.` names only |
+| `emitters[a].renderers[5].intensity: a float is needed, got User.Colour (a color)` | a parameter of the right type |
+
+**Events, handlers and nested systems:**
+
+| The check says | What to do |
+| --- | --- |
+| `emitters[shooter].particle_spawn[1]: raises event "Bump", and no handler in this system listens for it` | add a handler, or drop the module |
+| `emitters[catcher].on[2]: handles event "Gone", which no module raises` | an `emit_on_*` module must raise it |
+| `emitters[catcher].on[3]: from "ghost", no such emitter in this system` | an emitter of this system, or leave `from` out |
+| `emitters[catcher].on[4]: no event` / `emitters[catcher].on[4]: no actions` | every handler names an event and does something |
+| `emitters[catcher].on[3].do[0]: action "explode": spawn_system` | the only action |
+| `emitters[catcher].on[5].do[0]: spawn_system names no system` / `emitters[catcher].on[5].do[1]: spawns "nowhere", no such system` | a system that exists |
+| `emitters[catcher].on[0].do[0].params: "Heat": the system "burst" has no such user parameter` | one of the nested system's parameters |
+| `emitters[catcher].on[1].do[0].params.Colour: a color is needed, got a float` / `emitters[catcher].on[0].do[0].params.Size: a float is needed, got User.Colour (a color)` / `emitters[catcher].on[2].do[0].params.Size: user parameter "Scale", the system has no such parameter (Colour)` | a value of the nested parameter's type; a `User.` binding is this system's |
+| `vfx/a: emitters[e].on[0].do[0]: nested systems loop back on themselves: a -> b -> a` | said on every system of the loop: break it |
+| `vfx/a: nested systems go 4 deep (a -> b -> c -> d -> e): 3 at most` | said on the system whose chain it is: at most three hops |
+
+**Shared emitters and `extends`:**
+
+| The check says | What to do |
+| --- | --- |
+| `emitters[e4]: extends "nothing", no such shared emitter (content/data/emitters/)` | a shared emitter's id |
+| `emitters[e5]: extends "deep", which itself extends "base": one level only` | extend the base emitter |
+| `emitters[e1]: extends "base", which binds User.Size, and this system has no such user parameter` | declare the parameter the shared emitter binds |
+| `emitters[e1].particle_spawn[1].color: a color is needed, got User.Colour (a float)` | the inherited lane is checked against this system's parameters: declare it with the type the binding takes |
+| on the shared record: `emitters/deep: extends "base": a shared emitter doesn't extend another (one level only)` | a shared emitter extends nothing |
+| on the shared record: `emitters/ping: extends loops back: ping -> pong -> ping` (said on each in the loop) | break the loop |
+| on the shared record: `emitters/sparks: particle_update[0]: module "sparkle", no such module (...)`, `max_particles 600: 512 at most`, `sim "turbo": cpu or gpu`, `scalability: max_distance -2: 0 (no limit) or more`, `on[0].do[0]: spawns "nowhere", no such system` | what is wrong with a shared emitter itself is said on it, once, with the paths starting at the record |
+
+**Where a system is played:**
+
+| The check says | What to do |
+| --- | --- |
+| `moves/flick: timeline: clip 0 (vfx fire_burst): no such vfx system` | a system that exists |
+| `moves/<id>: timeline: clip 2 (vfx fire_burst): parameter "Colour": 3 is not a color` / `parameter "Size": "big" is not a float` / `clip 3 (vfx modes): parameter "Mode": "c" is not one of a, b` | a clip's values are constants of the parameter's type |
+| `moves/<id>: timeline: clip 2 (vfx fire_burst): parameter "Heat": the system has no such user parameter` | one the system declares |
+| `moves/<id>: timeline: clip 4 (sound sounds/hit.wav): params on a sound clip: only a vfx clip has them` | `params` only on a `vfx` clip |
+| `moves/<id>: timeline: clip 5 (glow x): kind "glow": animation, motion, fx, sound, input, camera, vfx` | one of the seven kinds |
+| `maps/test_meadow: vfx 1 (meadow_fireflies): parameter "Count": "many" is not an int` / `props/stone_well: vfx 2 (well_glow): parameter "Colour": the system has no such user parameter` / `props/stone_well: vfx 1 (well_glows): no such vfx system` | a map's or a prop's entry, as a clip's |
+| `maps/test_meadow: vfx 1 (meadow_fireflies): at [41.0, 3.0], off the map` | `at` within the map's width and height |
+| `vfx/burst: emitters[a].renderers[0]: its texture content/assets/fx/spark.png isn't there` / `emitters/shared: renderers[smoke]: its flipbook sheet content/assets/fx/smoke.png isn't there` | the file under the space's `assets/`; an inherited renderer's picture is checked on the shared emitter |
+
+**An emitter asking for the GPU that is not cosmetic** (`sim: "gpu"`; **The optional GPU simulation** above), one line per part that keeps it on the CPU:
+
+| The check says | What to do |
+| --- | --- |
+| `emitters[busy].particle_spawn[m1]: module "emit_on_death" needs the CPU (it raises an event): sim "gpu" is for cosmetic emitters` (and `emit_on_collision`) | an emitter that raises events stays on the CPU: drop the module, or the `"gpu"` |
+| `emitters[busy].particle_update[m3]: module "kill_below_ground" needs the CPU (it meets the ground): sim "gpu" is for cosmetic emitters` (and `ground_bounce`) | the ground modules stay on the CPU |
+| `emitters[busy].particle_update[m2]: module "attractor" needs the CPU (the GPU doesn't run it yet): sim "gpu" is for cosmetic emitters` | the GPU does not run the attractor |
+| `emitters[busy].renderers[lamp]: a light renderer needs the CPU (it lights the world): sim "gpu" is for cosmetic emitters` | a light's lamps are made on the CPU |
+| `emitters[busy].renderers[trail]: a ribbon renderer needs the CPU (the GPU doesn't draw it yet): sim "gpu" is for cosmetic emitters` | said beside the ribbon's own refusal |
+| `emitters[busy].on[h1]: a handler needs the CPU (it handles events): sim "gpu" is for cosmetic emitters` | an emitter with handlers stays on the CPU |
+| on the shared record: `emitters/glowing: particle_spawn[0]: module "emit_on_death" needs the CPU (it raises an event): sim "gpu" is for cosmetic emitters` | what a shared emitter with `"gpu"` hands down is said on it, once; a system's emitter that inherits the `"gpu"` is said only for what it writes itself (`vfx/uses: emitters[e2].on[0]: a handler needs the CPU (it handles events): sim "gpu" is for cosmetic emitters`) |
+
+<!-- checked: fdae1a0+work | crates/content/src/vfx.rs, crates/content/src/model.rs, crates/content/src/lib.rs, crates/content/tests/vfx_samples.rs -->
+
+## Tests that pin the committed samples
+
+The committed systems and emitters are pinned by tests, so a new one, a renamed one or a changed sample makes them fail. That is expected: update them in the same pull request, and say so in its description.
+
+| Test | What it pins | Fails when | How to update it |
+| --- | --- | --- | --- |
+| `the_committed_systems_and_emitters_are_pinned` (`crates/content/tests/vfx_samples.rs`) | the ids of the systems (`glow_dance`, `glow_flash`, `meadow_fireflies`, `well_glow`) and of the shared emitters (`ember_drift`, `glow_mote`, `smoke_puff`, `spark_burst`, `twinkle`), the counts (4 and 5), Glow Dance's emitters, parameters, handler and nest, that the check says nothing of them, that every picture they name is there, and that each record, the move, the prop and the map write back byte for byte | a record is added, renamed or not in `content format` layout, or a picture is missing | add the id to the lists and the counts; run `content format` on a copy and copy your file back |
+| `the_map_and_the_prop_play_their_glowing_systems` (same file) | the fireflies' and the well's structure, `test_meadow`'s and `stone_well`'s `vfx` lists, the review diff of a list, and the four messages for a wrong entry | the samples or the lists change | by hand |
+| `the_glow_dance_clip_resolves` (same file) | the move's clip, its `params` and the messages for a wrong parameter and a missing system | the move's timeline changes | by hand |
+| `glow_dance_drives_its_flare_at_the_cores_end_and_nests_the_flash`, `test_meadow_places_its_fireflies_and_its_wells_glow`, `the_fireflies_wait_for_the_night_and_the_well_glows`, `the_wells_halo_holds_in_every_loop_below_many` (`crates/world/tests/vfx_samples.rs`) | the samples as they play from disk: at Many the motes, no flare before the core's end, the flare and `glow_flash` one deep after it, the same particles for the same seed, the colour reaching the nest; where the map's systems stand; nothing by day, fireflies by night, the well day and night; at Normal and at Few the well's halo (a burst of 1) in each of 8 loops for the seed the editor gives it | the records' numbers change | by hand, from what the failure shows |
+| `the_committed_glow_dance_plays_in_a_battle`, `..._at_normal`, `..._at_few` (`crates/game/src/stage.rs`) | the move's own timeline on the battle stage at Many, Normal and Few: the glow dot, then the twinkle and the nested flash with its light, then let go | the move or its systems change | by hand |
+| `a_vfx_clip_plays_as_the_playhead_passes_it`, `a_clip_with_seconds_stops_and_none_plays_without_one` (`crates/game/src/mapedit/timeline_vfx.rs`) | the Timeline panel's preview, on a fixture of its own | the panel changes | not by content |
+| `the_catalogue` (`crates/content/src/vfx.rs`) | the 19 module names in order, their lanes and defaults | a module is added to the catalogue | the names list in the test, and this page's table |
+| `vfx_golden.rs`, `vfx_fuzz.rs`, `vfx_bench.rs` (`crates/world/tests/`) | the runtime on fixtures of their own (the design's examples, random systems, the budget scenario), not on the committed records | the runtime changes | `VFX_GOLDEN_WRITE=<names>` rewrites named golden cases; the thresholds files carry a `why` per limit |
+
+Before a pull request, the browser checks on the built site (`trunk build --release` first; see [development.md](development.md)): `node tools/vfxcheck.mjs [--webgl]` plays the committed samples on `test_meadow` and in a battle, by day and by night, with Pixelation off and on and at Few and Many (the fireflies and the well against a copy of the map without them, the well's glow and its light on the ground, Glow Dance in the Timeline panel and picked in a battle); `node tools/vfxeditcheck.mjs` builds a system through the panel; `node tools/vfxlight.mjs [--webgl]` reads the glow, the bloom, the ground light and the lights' budget round two systems of its own; `node tools/vfxgpucheck.mjs [--webgl]` checks the GPU path and its fallback (**The optional GPU simulation** above). On WebGL 2 the samples draw and bloom with nothing beside them lit by their glow; their lights still light the ground.
+
+<!-- checked: fdae1a0+work | crates/content/tests/vfx_samples.rs, crates/world/tests/vfx_samples.rs, crates/game/src/stage.rs, crates/game/src/mapedit/timeline_vfx.rs, crates/content/src/vfx.rs, tools/vfxcheck.mjs, tools/vfxeditcheck.mjs -->
+
+## The old `fx` flipbooks
+
+An `fx` record is a hand-drawn flipbook on a few meshes anchored on an actor, played by a timeline clip of kind `"fx"` ([editor.md](editor.md), **Abilities, the Timeline, the FX editor and the World view**). Its record, check, editor and clip kind are unchanged by the particle systems: a move whose timeline has only `fx` clips is written byte for byte as before `Clip` had `params` (the test `an_fx_only_move_is_written_byte_for_byte_as_before`), and a move may carry both kinds of clip. The game's own content has no `fx` record; the author's local placeholders do. Nothing is converted: the opt-in "Convert to system" the design asks for (a new `vfx` record written from an `fx`, one emitter of one particle per mesh with a cut-out sprite or a mesh renderer, the `fx` left alone) is not built, and the battle effects written in code (`Effect::Orb`, `Burst`, `Gather`, `Wave`, `Pocket` in `stage.rs`) stay until a system matches each.
+
+<!-- checked: fdae1a0+work | crates/content/src/model.rs, crates/content/tests/vfx_records.rs, crates/game/src/stage.rs, crates/game/src/mapedit -->
