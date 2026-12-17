@@ -293,15 +293,45 @@ A shared emitter is `content/data/emitters/<id>.json`, an emitter on its own wit
 }
 ```
 
-A system's emitter extends it by name. The committed `well_glow.json` declares `"Tint": { "type": "color", "default": "#7fe0d0" }` in its `user` table and has this emitter, which keeps the mote's `particle_spawn`, `particle_update` and `renderers`, and writes its own cap and `update` lane (a slower rate):
+A system's emitter extends it by name. The committed `well_glow.json` declares `"Tint": { "type": "color", "default": "#7fe0d0" }` in its `user` table and has this emitter, which keeps the mote's `particle_update` and `renderers`, and writes its own cap, its `update` lane (a faster rate) and its `particle_spawn` lane whole (the same five modules as the shared one, with motes that rise faster and live longer, so they clear the well's roof):
 
 ```json
     {
       "id": "motes",
       "extends": "glow_mote",
-      "max_particles": 24,
+      "max_particles": 32,
       "update": [
-        { "module": "spawn_rate", "per_second": 6.0 }
+        { "module": "spawn_rate", "per_second": 12.0 }
+      ],
+      "particle_spawn": [
+        { "module": "initial_position", "shape": "disc", "radius": 0.3 },
+        {
+          "module": "initial_velocity",
+          "shape": "cone",
+          "axis": [0, 1, 0],
+          "angle": 15,
+          "speed": {
+            "range": [0.7, 0.9]
+          }
+        },
+        {
+          "module": "initial_lifetime",
+          "seconds": {
+            "range": [2.8, 3.5]
+          }
+        },
+        {
+          "module": "initial_size",
+          "size": {
+            "range": [0.14, 0.2]
+          }
+        },
+        {
+          "module": "initial_color",
+          "color": {
+            "user": "Tint"
+          }
+        }
       ]
     },
 ```
@@ -405,9 +435,11 @@ A prop plays systems where it stands, for as long as it stands there, turned wit
 
 ```json
   "vfx": [
-    { "system": "well_glow", "at": [0.0, 1.0, 0.0] }
+    { "system": "well_glow", "at": [0.0, 0.7, 0.0] }
   ]
 ```
+
+(0.7 up is the top of the well's ring: the glow's halo sits in the open between the ring and the roof, where the editor's low views see it, and its light and motes carry it to the game's own camera, which never sees under the roof.)
 
 | Field | What it says |
 | --- | --- |
@@ -685,7 +717,7 @@ with `"Count": { "type": "int", "default": 24, "min": 0, "max": 200 }`, `"max_pa
         }
 ```
 
-`content/data/vfx/well_glow.json` (the well's, above) loops every 4 s with its shared motes and a `halo`: one long-lived particle at glow 1, 0.9 cells across, whose alpha breathes, with a `night_only` point light of range 5 in `Tint`.
+`content/data/vfx/well_glow.json` (the well's, above) loops every 4 s with its motes (the shared mote's lanes, its own spawn lane rising them 0.7 to 0.9 cells a second for 2.8 to 3.5 s, 0.14 to 0.2 across, 12 a second, so that most clear the well's roof at 2.2 up before they fade) and a `halo`: one long-lived particle at glow 1, 0.7 cells across, 0.4 over the system (which the well places at the top of its ring, so the sprite sits between the ring and the roof), whose alpha breathes, with a `night_only` point light of range 6 in `Tint` whose intensity breathes from 1.2 to 2.5 (the lamp post's is 2.8), lighting the ring and the grass round the well.
 
 <!-- checked: fdae1a0+work | content/data/vfx/glow_dance.json, content/data/vfx/glow_flash.json, content/data/vfx/meadow_fireflies.json, content/data/vfx/well_glow.json, content/data/emitters/twinkle.json, content/data/moves/glow_dance.json, crates/world/src/vfx_sim.rs, tools/make_vfx_art.py -->
 
@@ -758,7 +790,7 @@ The CPU step above is the reference and the fallback on every backend, and on We
 
 One Options row under Graphics' Quality, **Particles** (Few, Normal, Many; Normal by default, kept between runs with the other options; the page command `particles:few|normal|many`; the mark `uiParticles`), sets the renderer's `Quality.particles` (0.25, 0.5, 1) and `Quality.particle_lights` (1, 4, 8), which the app hands to the stage and the map editor each frame and they map onto the runtime's `Quality` (`frame_cap` 1024, 2048 and 4096 particles alive in all). The caps, checked by the content check and held by the runtime: 512 particles an emitter, 1024 a system, the frame cap across every system an `Effects` plays, 16 systems playing at once (nested ones counted), a nesting depth of 3, 256 events a step. Each step `Effects` hands the systems the room left under the frame cap, nearest the camera's target first (ties to the older), and an emitter spawns as far as the least of its own cap, its system's and that room lets it; a spawn that finds no room is dropped, not delayed (a burst due at a full step is lost, a rate keeps only the part of a particle it owes), and live particles are never killed to make room. Spawn counts are multiplied by `Engine.Quality` times the system's `spawn_scale` for the level (0.25 or under is `low`, 0.5 or under `medium`, else `high`; 1 where unwritten), kept within 0 and 1: a burst as it is scheduled, the part of a particle left over rounded by one draw of the emitter's dice (so a half scale on a burst of 25 gives 12 or 13 deterministically), a burst above 0 keeping at least one particle at any scale above 0 (a burst of 1, a core or a halo with its light, is never scaled away), a rate as it is owed; at a whole scale no draw is spent, so a system at Many plays the same as if there were no scale. A system beyond its `scalability.max_distance` from the focus (0: no limit) is dormant: `Effects` does not step it, puts it back at its first step with nothing alive, and it plays from there when it is back in reach; one out of the camera's sight is stepped but not drawn. No dynamic throttling: what a player sees must not depend on the frame rate. <!-- checked: c7faa68+work | crates/world/src/vfx_sim.rs, crates/game/src/app.rs, crates/game/src/title.rs, crates/game/src/stage.rs, crates/game/src/mapedit/vfx.rs -->
 
-The budget to hold, measured and not enforced: the whole simulation under 1 ms a frame on the desktop and 2 ms in the browser at the Many caps. Measured on 2026-12-17, the simulation alone with nothing drawn, on `crates/world/tests/fixtures/vfx_bench.json` (eight systems at the Many cap: about 3800 particles alive and 40 events a step): about 0.27 ms a step natively in release and about 0.38 ms in WebAssembly under Node's V8, both well inside the targets; the deterministic counts are pinned in `fixtures/vfx_thresholds.json`. The renderer's share, measured the same day with `tools/perf.mjs vfx=2000 only=maps` (two systems of 1000 added glow 2 sparks, about 1960 alive): about 0.09 ms more a frame on WebGPU; on WebGL 2 the frame times swung too much between rounds to read a difference. The committed samples are small: Glow Dance at most 49 particles in the dance and 2 in its flash, with 1 light; the fireflies about 100 alive at Many by night, with 4 lights at most; the well about 25, with 1 light. <!-- checked: 3186cd7+work | crates/world/tests/vfx_bench.rs, crates/world/tests/fixtures/vfx_bench.json, crates/world/tests/fixtures/vfx_thresholds.json, tools/perf.mjs -->
+The budget to hold, measured and not enforced: the whole simulation under 1 ms a frame on the desktop and 2 ms in the browser at the Many caps. Measured on 2026-12-17, the simulation alone with nothing drawn, on `crates/world/tests/fixtures/vfx_bench.json` (eight systems at the Many cap: about 3800 particles alive and 40 events a step): about 0.27 ms a step natively in release and about 0.38 ms in WebAssembly under Node's V8, both well inside the targets; the deterministic counts are pinned in `fixtures/vfx_thresholds.json`. The renderer's share, measured the same day with `tools/perf.mjs vfx=2000 only=maps` (two systems of 1000 added glow 2 sparks, about 1960 alive): about 0.09 ms more a frame on WebGPU; on WebGL 2 the frame times swung too much between rounds to read a difference. The committed samples are small: Glow Dance at most 49 particles in the dance and 2 in its flash, with 1 light; the fireflies about 100 alive at Many by night, with 4 lights at most; the well at most 33, with 1 light. <!-- checked: 3186cd7+work | crates/world/tests/vfx_bench.rs, crates/world/tests/fixtures/vfx_bench.json, crates/world/tests/fixtures/vfx_thresholds.json, tools/perf.mjs -->
 
 ## The editor
 
@@ -925,7 +957,7 @@ The committed systems and emitters are pinned by tests, so a new one, a renamed 
 | `the_catalogue` (`crates/content/src/vfx.rs`) | the 19 module names in order, their lanes and defaults | a module is added to the catalogue | the names list in the test, and this page's table |
 | `vfx_golden.rs`, `vfx_fuzz.rs`, `vfx_bench.rs` (`crates/world/tests/`) | the runtime on fixtures of their own (the design's examples, random systems, the budget scenario), not on the committed records | the runtime changes | `VFX_GOLDEN_WRITE=<names>` rewrites named golden cases; the thresholds files carry a `why` per limit |
 
-Before a pull request, the browser checks on the built site (`trunk build --release` first; see [development.md](development.md)): `node tools/vfxcheck.mjs [--webgl]` plays the committed samples on `test_meadow` and in a battle, by day and by night, with Pixelation off and on and at Few and Many (the fireflies and the well against a copy of the map without them, the well's glow and its light on the ground, Glow Dance in the Timeline panel and picked in a battle); `node tools/vfxeditcheck.mjs` builds a system through the panel; `node tools/vfxlight.mjs [--webgl]` reads the glow, the bloom, the ground light and the lights' budget round two systems of its own; `node tools/vfxgpucheck.mjs [--webgl]` checks the GPU path and its fallback (**The optional GPU simulation** above). On WebGL 2 the samples draw and bloom with nothing beside them lit by their glow; their lights still light the ground.
+Before a pull request, the browser checks on the built site (`trunk build --release` first; see [development.md](development.md)): `node tools/vfxcheck.mjs [--webgl]` plays the committed samples on `test_meadow` and in a battle, by day and by night, with Pixelation off and on and at Few and Many (the fireflies and the well against a copy of the map without them, the well's glow and its light on the ground, from the editor's low view, from the game's own camera, from straight above and in the overworld, Glow Dance in the Timeline panel and picked in a battle); `node tools/vfxeditcheck.mjs` builds a system through the panel; `node tools/vfxlight.mjs [--webgl]` reads the glow, the bloom, the ground light and the lights' budget round two systems of its own; `node tools/vfxgpucheck.mjs [--webgl]` checks the GPU path and its fallback (**The optional GPU simulation** above). On WebGL 2 the samples draw and bloom with nothing beside them lit by their glow; their lights still light the ground.
 
 <!-- checked: fdae1a0+work | crates/content/tests/vfx_samples.rs, crates/world/tests/vfx_samples.rs, crates/game/src/stage.rs, crates/game/src/mapedit/timeline_vfx.rs, crates/content/src/vfx.rs, tools/vfxcheck.mjs, tools/vfxeditcheck.mjs -->
 

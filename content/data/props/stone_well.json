@@ -16,6 +16,6 @@
   },
   "toon": true,
   "vfx": [
-    { "system": "well_glow", "at": [0.0, 1.0, 0.0] }
+    { "system": "well_glow", "at": [0.0, 0.7, 0.0] }
   ]
 }

@@ -6,11 +6,18 @@
 // without them (served in the bundle): the well's mouth shines and the frame over it is
 // brighter (the bloom), the ground beside the well is lit by its light (both backends), and on
 // WebGPU the emissive glow lights it further (brighter with the indirect light on than off); on
-// WebGL 2 the indirect light changes nothing and nothing fails. By day the lights are gone and
+// WebGL 2 the indirect light changes nothing and nothing fails. From the game's own camera
+// (from the south, 58 degrees down) the grass south of the well and the ring's top are lit by
+// the glow and the air over its roof is brighter (the motes), each by a margin the records
+// before the fix (the halo inside the roof, its light low, the motes few and small) never gave
+// on either backend; from straight above, the frame over the roof is brighter (the motes risen
+// through it). By day the lights are gone and
 // the fireflies are few. The Particles row of the Options (few, many) scales the particles alive
 // and caps the lights, from the page and from the Options screen itself. The Timeline panel on
 // Glow Dance plays its vfx clip (particles alive in the Timeline's own systems). In the
-// overworld at night the placed systems play too, with the pixelation off and on (in its big
+// overworld at night the placed systems play too, the walker put down beside the well: the same
+// three spots read lit from the game's camera there (against the copy without effects, walked
+// the same), with the pixelation off and on (in its big
 // pixels). In a battle (the wild encounter staged on a bare scene served here, a party of one
 // wickmoth knowing Glow Dance alone): its system spawned on the stage plays, and the move
 // picked from the battle menu plays its timeline with its system alive on the stage. No error
@@ -124,12 +131,13 @@ const spot = (img, [px, py], r = 6) => {
   return { bright: sum / n, rgb: rgb.map((v) => Math.round(v / n)) };
 };
 const hex = (rgb) => `#${rgb.map((v) => v.toString(16).padStart(2, '0')).join('')}`;
-// how many pixels of the 3D view are much brighter in `b` than in `a` (summed rgb up by `by`)
+// how many pixels of the 3D view (or of `box`, [left, top, right, bottom]) are much brighter in
+// `b` than in `a` (summed rgb up by `by`)
 const VIEW = [270, 70, 1150, 850];
-const brighter = (a, b, by = 60) => {
+const brighter = (a, b, by = 60, box = VIEW) => {
   let n = 0;
-  for (let y = VIEW[1]; y < VIEW[3]; y++) {
-    for (let x = VIEW[0]; x < VIEW[2]; x++) {
+  for (let y = Math.max(box[1], VIEW[1]); y < Math.min(box[3], VIEW[3]); y++) {
+    for (let x = Math.max(box[0], VIEW[0]); x < Math.min(box[2], VIEW[2]); x++) {
       const i = (y * a.width + x) * 4;
       if (b.rgba[i] + b.rgba[i + 1] + b.rgba[i + 2] - (a.rgba[i] + a.rgba[i + 1] + a.rgba[i + 2]) > by) n++;
     }
@@ -150,15 +158,49 @@ const blocky = (s) => {
   return same / n;
 };
 
-// the well stands at (12, 6) on the map, its feet at that point; its system a cell up from
-// them and the halo 0.6 over that, under its roof (the model's roof starts 1.6 up): seen from
-// the north, low, where the glow shows between the ring and the roof (from the south the house
-// and the roof are in the way). The fireflies' box is centred on (18, 18).
+// the well stands at (12, 6) on the map, its feet at that point; its system at the top of its
+// ring (0.7 up) and the halo 0.4 over that, in the open under its roof (the model's roof starts
+// 1.6 up): seen from the north, low, where the glow shows between the ring and the roof (from
+// the south the house and the roof are in the way). The fireflies' box is centred on (18, 18).
 const WELL_AT = [12, 6];
 const WELL_VIEW = `view:${WELL_AT[0]},${WELL_AT[1]},6,180,25`;
 const FLIES_VIEW = 'view:18,18,22,0,55';
-// the spot read: the well's mouth (the motes and the halo, 1.3 up)
-const SPOTS = { mouth: [WELL_AT[0], 1.3, WELL_AT[1]] };
+// the spot read: the well's mouth (the motes and the halo, 1.1 up)
+const SPOTS = { mouth: [WELL_AT[0], 1.1, WELL_AT[1]] };
+// the game's own view of the well: the overworld camera, from the south, 58 degrees down
+// (PLAY_DISTANCE 28, PLAY_PITCH 58, yaw 0 in crates/game/src/mapedit.rs), where the roof hides
+// whatever sits under it; what it sees that the glow must carry: the grass a cell and a half
+// south of the well's centre, the ring's top at its south, and the air just over the roof (the
+// motes risen through it)
+const GAME_VIEW = `view:${WELL_AT[0]},${WELL_AT[1]},28,0,58`;
+const GAME = { grass: [WELL_AT[0], 0.05, WELL_AT[1] + 1.5], ring: [WELL_AT[0], 0.7, WELL_AT[1] + 0.7], roof: [WELL_AT[0], 2.5, WELL_AT[1]] };
+// what the glow must add on each spot over the copy without it (linear brightness of 255, at
+// its brightest over a few moments): each threshold about midway between what the records
+// before the fix gave (the halo 1.6 up, inside the roof, its light 1.2 at most, the motes few
+// and small) and what the fixed ones give (the halo 1.1 up in the open, its light 2.5 at range
+// 6, the motes bigger and longer-lived), measured on both backends at Normal, 23:30:
+//   `game`, the editor's view set to the game's camera: on WebGPU grass +37 before and +86
+//   after, ring +44 and +81, the air over the roof +4 (+1 to +4 over several runs) and +57;
+//   on WebGL 2 (no indirect light: the grass gains from the point light alone) grass +24 and
+//   +55, ring +34 and +57, roof 0 and +69;
+//   `world`, the same spots in the overworld, the camera on the walker beside the well (the
+//   spots elsewhere on the screen, the motes' plume seen from further east: smaller gains):
+//   on WebGPU grass +19 and +44, ring +44 and +81, roof +2 and +20; on WebGL 2 grass +13 and
+//   +29, ring +34 and +57, roof +1 and +14;
+//   `top`, the patch over the roof from straight above: 0 before on both, +49 (WebGPU) and
+//   +55 (WebGL 2) after
+const GAIN = webgl
+  ? { game: { grass: 40, ring: 45, roof: 30 }, world: { grass: 21, ring: 45, roof: 7 }, top: 24 }
+  : { game: { grass: 60, ring: 62, roof: 30 }, world: { grass: 31, ring: 62, roof: 11 }, top: 24 };
+// the well from straight above (10 cells up, 85 degrees down): the roof hides whatever is under
+// it, so only the motes risen through it (over its top, 2.2 up) can brighten the frame over it
+const TOP_VIEW = `view:${WELL_AT[0]},${WELL_AT[1]},10,0,85`;
+const TOP = [WELL_AT[0], 2.6, WELL_AT[1]];
+// in the overworld the camera follows the walker: put down two cells and a half east of the
+// well and three and a half south of it (`walkto`), off the spots' lines of sight (the
+// see-through cone round the walker dithers what stands between it and the camera) and short
+// of the well's own event cells (x 10 to 13, z 7 to 8: a dialog)
+const WALK_AT = [14, 9];
 // the editor open on `id`, at `hours`, the camera as given, settled: a screenshot and its spots
 const openMap = async (id, hours) => {
   await browser.goto(url);
@@ -187,6 +229,74 @@ const look = async (name, view, setup = '') => {
   console.log(`  ${name}: ${Object.keys(SPOTS).map((k) => `${k} ${out[k].bright.toFixed(1)} ${hex(out[k].rgb)}`).join(', ')}; ${out.alive} alive in ${out.systems} systems, ${out.lights} lights`);
   return out;
 };
+// the map open, seen from the game's own camera (the editor's view set to it, or none: the
+// overworld's, on the walker): a screenshot and its three spots, each at its brightest over a
+// few moments (the halo breathes over 4 s, the motes come and go)
+const game = async (name, view = GAME_VIEW) => {
+  if (view) await cmd(view);
+  await sleep(3000);
+  const pts = {};
+  for (const [k, p] of Object.entries(GAME)) pts[k] = await at(p);
+  await sleep(300);
+  const out = {};
+  for (let k = 0; k < 6; k++) {
+    const img = k === 0 ? await shot(name) : await browser.pixels();
+    for (const key of Object.keys(GAME)) {
+      const s = spot(img, pts[key]);
+      if (!out[key] || s.bright > out[key].bright) out[key] = s;
+    }
+    await sleep(500);
+  }
+  console.log(`  ${name}: ${Object.keys(GAME).map((k) => `${k} ${out[k].bright.toFixed(1)} ${hex(out[k].rgb)}`).join(', ')}`);
+  return out;
+};
+// the glow read on the three spots against the copy without it: the grass south of the well
+// lit by its light, the ring's top at its south lit teal, the air over the roof brighter (the
+// motes risen through it), each by its margin (`gain`)
+const glows = (what, well, plain, gain) => {
+  check(`${what} the grass south of the well is lit by the glow (against the copy without it)`, well.grass.bright > plain.grass.bright + gain.grass, `${well.grass.bright.toFixed(1)} ${hex(well.grass.rgb)} against ${plain.grass.bright.toFixed(1)} ${hex(plain.grass.rgb)}: +${(well.grass.bright - plain.grass.bright).toFixed(1)} of the ${gain.grass} asked`);
+  check("  the ring's top at its south lit, teal", well.ring.bright > plain.ring.bright + gain.ring && well.ring.rgb[1] > well.ring.rgb[0] + 10 && well.ring.rgb[2] > well.ring.rgb[0] + 10, `${well.ring.bright.toFixed(1)} ${hex(well.ring.rgb)} against ${plain.ring.bright.toFixed(1)} ${hex(plain.ring.rgb)}: +${(well.ring.bright - plain.ring.bright).toFixed(1)} of the ${gain.ring} asked`);
+  check('  the air over the roof brighter (the motes risen through it)', well.roof.bright > plain.roof.bright + gain.roof, `${well.roof.bright.toFixed(1)} ${hex(well.roof.rgb)} against ${plain.roof.bright.toFixed(1)} ${hex(plain.roof.rgb)}: +${(well.roof.bright - plain.roof.bright).toFixed(1)} of the ${gain.roof} asked`);
+};
+// the map open, seen from straight above the well: the patch over its roof (wide: the motes
+// drift) at its brightest over a few moments, a screenshot, and its frames kept for a count of
+// the roof's pixels lit against another's
+const top = async (name) => {
+  await cmd(TOP_VIEW);
+  await sleep(3000);
+  const p = await at(TOP);
+  await sleep(300);
+  let best = { bright: -1, rgb: [0, 0, 0] };
+  const frames = [];
+  for (let k = 0; k < 6; k++) {
+    const img = k === 0 ? await shot(name) : await browser.pixels();
+    frames.push(img);
+    const s = spot(img, p, 20);
+    if (s.bright > best.bright) best = s;
+    await sleep(500);
+  }
+  console.log(`  ${name}: over the roof ${best.bright.toFixed(1)} ${hex(best.rgb)}`);
+  return { ...best, at: p, frames };
+};
+// the roof's pixels (a box round where its top is on the screen) lit in the brightest of
+// `well`'s frames against the first of `plain`'s
+const roofLit = (plain, well) => {
+  const [px, py] = well.at;
+  const box = [px - 100, py - 100, px + 100, py + 100];
+  return Math.max(...well.frames.map((f) => brighter(plain.frames[0], f, 40, box)));
+};
+// the overworld at night on `id`, the walker put down beside the well: the three spots from
+// the game's own camera there
+const world = async (id, name) => {
+  await cmd(`time:23:30;explore:${id}`);
+  await browser.waitFor('document.body.dataset.state === "explore" && document.body.dataset.walker !== undefined && document.body.dataset.walker !== ""', { timeout: 90000, what: `the overworld on ${id}` });
+  await sleep(3000);
+  await cmd(`walkto:${WALK_AT[0]},${WALK_AT[1]}`);
+  const stood = await until('walker', (v) => v === `${WALK_AT[0]},${WALK_AT[1]}`);
+  check(`  the walker put down beside the well on ${id}`, stood === `${WALK_AT[0]},${WALK_AT[1]}`, `at ${stood}`);
+  await sleep(1500);
+  return game(name, null);
+};
 
 try {
   await browser.viewport(1400, 900);
@@ -203,6 +313,8 @@ try {
   check('the copy without effects plays none', plainWell.systems === 0 && plainWell.alive === 0, `${plainWell.systems} systems, ${plainWell.alive} alive`);
   // (the map's own lamps in that view: the particle lights come on top of them)
   const lamps = plainWell.lights;
+  const plainGame = await game('control-game-well');
+  const plainTop = await top('control-top-well');
   await cmd(FLIES_VIEW);
   await sleep(2500);
   const plainField = await shot('control-field');
@@ -240,6 +352,16 @@ try {
   const mouth = await mouthOver('night-well');
   check("the well's mouth glows between the ring and the roof (against the copy without the glow)", mouth.bright > plainWell.mouth.bright + 8, `${mouth.bright.toFixed(1)} ${hex(mouth.rgb)} at its brightest against ${plainWell.mouth.bright.toFixed(1)} ${hex(plainWell.mouth.rgb)}`);
   check('  teal, as its Tint says', mouth.rgb[1] > mouth.rgb[0] + 10 && mouth.rgb[2] > mouth.rgb[0] + 10, hex(mouth.rgb));
+  // 2a. from the game's own camera (from the south, 58 degrees down) nothing under the roof
+  // shows: the glow must read on the grass south of the well (its light), on the ring's top at
+  // its south (lit teal) and in the air over the roof (the motes), against the copy without it,
+  // each by the margin the records before the fix never gave
+  const gameWell = await game('game-well');
+  glows("from the game's camera", gameWell, plainGame, GAIN.game);
+  // from straight above, the roof hides the halo and its light: the motes risen through it
+  // brighten the frame over it
+  const topWell = await top('top-well');
+  check('from straight above the frame over the roof is brighter (the motes risen through it)', topWell.bright > plainTop.bright + GAIN.top, `${topWell.bright.toFixed(1)} ${hex(topWell.rgb)} against ${plainTop.bright.toFixed(1)} ${hex(plainTop.rgb)}: +${(topWell.bright - plainTop.bright).toFixed(1)} of the ${GAIN.top} asked; ${roofLit(plainTop, topWell)} pixels of the roof lit`);
 
   // 2b. the same system in the open (spawned by hand on the meadow's grass, as its record is):
   // the halo shines and the frame over it is brighter (the bloom); the ground beside it is lit
@@ -338,13 +460,18 @@ try {
   check('the Options row Particles: Few picked and kept', (await data('keptoptions')).includes('"particles":"few"'), await data('keptoptions'));
   await cmd('particles:normal');
 
-  // 7. the overworld at night: the placed systems play, with the pixelation off and on
-  await cmd('time:23:30;explore:' + MAP);
-  await browser.waitFor('document.body.dataset.state === "explore" && document.body.dataset.walker !== undefined && document.body.dataset.walker !== ""', { timeout: 90000, what: 'the overworld on the meadow' });
-  await sleep(3000);
+  // 7. the overworld at night: first the copy without effects, the walker put down beside the
+  // well and the three spots read from the game's own camera there; then the map as committed:
+  // the placed systems play, the glow reads on the same spots, and the pixelation off and on
+  const plainWorld = await world(PLAIN, 'control-explore-well');
+  await cmd('back');
+  await browser.waitFor('document.body.dataset.state === "menu"', { timeout: 60000, what: 'the menu after the copy' });
+  await sleep(1000);
+  const worldWell = await world(MAP, 'explore-well');
   const worldPlaced = await until('vfxplaced', (v) => Number(v) >= 2);
   const worldAlive = Number(await until('vfxalive', (v) => Number(v) > 0));
   check('in the overworld at night the map plays its systems', Number(worldPlaced) === 2 && worldAlive > 0, `${worldPlaced} placed, ${worldAlive} alive, the walker at ${await data('walker')}`);
+  glows('  and there, from the game\'s camera,', worldWell, plainWorld, GAIN.world);
   const smooth = await shot('explore');
   await cmd('pixelation:0.35');
   await sleep(1500);

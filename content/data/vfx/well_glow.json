@@ -5,8 +5,8 @@
   "loop": true,
   "seed": 11,
   "bounds": {
-    "centre": [0.0, 1.5, 0.0],
-    "extent": [1.5, 2.0, 1.5]
+    "centre": [0.0, 1.6, 0.0],
+    "extent": [1.5, 2.2, 1.5]
   },
   "user": {
     "Tint": {
@@ -21,9 +21,39 @@
     {
       "id": "motes",
       "extends": "glow_mote",
-      "max_particles": 24,
+      "max_particles": 32,
       "update": [
-        { "module": "spawn_rate", "per_second": 6.0 }
+        { "module": "spawn_rate", "per_second": 12.0 }
+      ],
+      "particle_spawn": [
+        { "module": "initial_position", "shape": "disc", "radius": 0.3 },
+        {
+          "module": "initial_velocity",
+          "shape": "cone",
+          "axis": [0, 1, 0],
+          "angle": 15,
+          "speed": {
+            "range": [0.7, 0.9]
+          }
+        },
+        {
+          "module": "initial_lifetime",
+          "seconds": {
+            "range": [2.8, 3.5]
+          }
+        },
+        {
+          "module": "initial_size",
+          "size": {
+            "range": [0.14, 0.2]
+          }
+        },
+        {
+          "module": "initial_color",
+          "color": {
+            "user": "Tint"
+          }
+        }
       ]
     },
     {
@@ -33,9 +63,9 @@
         { "module": "spawn_burst", "count": 1, "at": 0.0 }
       ],
       "particle_spawn": [
-        { "module": "initial_position", "shape": "point", "offset": [0, 0.6, 0] },
+        { "module": "initial_position", "shape": "point", "offset": [0, 0.4, 0] },
         { "module": "initial_lifetime", "seconds": 4.0 },
-        { "module": "initial_size", "size": 0.9 },
+        { "module": "initial_size", "size": 0.7 },
         {
           "module": "initial_color",
           "color": {
@@ -66,13 +96,13 @@
           },
           "intensity": {
             "curve": [
-              [0, 0.6],
-              [0.3, 1.2],
-              [0.7, 1.2],
-              [1, 0.6]
+              [0, 1.2],
+              [0.3, 2.5],
+              [0.7, 2.5],
+              [1, 1.2]
             ]
           },
-          "range": 5,
+          "range": 6,
           "night_only": true
         }
       ]

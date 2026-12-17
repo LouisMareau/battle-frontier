@@ -98,7 +98,7 @@ fn the_map_and_the_prop_play_their_glowing_systems() {
     let meadow = c.maps.get("test_meadow").expect("test_meadow");
     assert_eq!(meadow.vfx, [MapVfx { system: "meadow_fireflies".into(), at: [18.0, 18.0], ..Default::default() }]);
     let stone = c.props.get("stone_well").expect("stone_well");
-    assert_eq!(stone.vfx, [PropVfx { system: "well_glow".into(), at: [0.0, 1.0, 0.0], ..Default::default() }]);
+    assert_eq!(stone.vfx, [PropVfx { system: "well_glow".into(), at: [0.0, 0.7, 0.0], ..Default::default() }]);
     let spawners = |c: &Content| -> Vec<String> { c.validate().into_iter().filter(|p| p.contains(": vfx ")).collect() };
     assert_eq!(spawners(&c), Vec::<String>::new());
 

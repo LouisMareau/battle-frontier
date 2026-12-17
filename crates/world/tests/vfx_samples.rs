@@ -2,7 +2,10 @@
 //! plays it, from the content on disk: its motes rise while it lasts, its core's death is the
 //! event that drives the flare (no flare before it), and the flare's handler nests the glow
 //! flash one deep, coloured by the dance's own `Colour`. The same seed plays the same
-//! particles; another plays otherwise.
+//! particles; another plays otherwise. Then what test_meadow plays of itself: where its
+//! fireflies and its well's glow are placed, when they play (the fireflies by night alone, the
+//! well's halo in every loop below Many), and that the halo sits in the open between the well's
+//! ring and its roof, read from the model's own nodes.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -12,8 +15,12 @@ use glam::Vec3;
 use serde_json::Value;
 use world::vfx_sim::*;
 
+fn root() -> &'static Path {
+    Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+}
+
 fn content() -> Content {
-    content::disk::load(Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../..")))
+    content::disk::load(root())
 }
 
 /// Per system playing, by `<id>#<depth>`: its live particles by emitter, and its hash.
@@ -70,7 +77,7 @@ fn glow_dance_drives_its_flare_at_the_cores_end_and_nests_the_flash() {
 }
 
 /// What test_meadow plays of itself: its fireflies over the open meadow and its stone well's
-/// glow, a cell up from the well's feet.
+/// glow, at the top of the well's ring (0.7 up from its feet).
 #[test]
 fn test_meadow_places_its_fireflies_and_its_wells_glow() {
     let c = content();
@@ -80,7 +87,7 @@ fn test_meadow_places_its_fireflies_and_its_wells_glow() {
     assert_eq!(got.iter().map(|p| p.system.as_str()).collect::<Vec<_>>(), ["meadow_fireflies", "well_glow"]);
     assert_eq!((got[0].at.x, got[0].at.z), (18.0, 18.0));
     let well = map.props.iter().find(|p| p.prop == "stone_well").unwrap();
-    assert!((got[1].at - (map.prop_foot(well, lh) + Vec3::Y)).length() < 1e-4, "{:?}", got[1].at);
+    assert!((got[1].at - (map.prop_foot(well, lh) + Vec3::Y * 0.7)).length() < 1e-4, "{:?}", got[1].at);
 }
 
 /// The fireflies come out by night only, their pulses with them; the well glows day and night.
@@ -101,6 +108,57 @@ fn the_fireflies_wait_for_the_night_and_the_well_glows() {
     assert!(night["flies"] > 30 && night["pulses"] > 0, "{night:?}");
     let well = alive("well_glow", false);
     assert!(well["motes"] > 5 && well["halo"] >= 1, "{well:?}");
+}
+
+/// The vertical span of a node of a glb, from its JSON chunk: its translation and scale laid
+/// over the `min`/`max` of its mesh's first `POSITION` accessor (no parents, no rotation: the
+/// well's model has none).
+fn node_span(doc: &Value, name: &str) -> (f64, f64) {
+    let node = doc["nodes"].as_array().unwrap().iter().find(|n| n["name"] == name).unwrap_or_else(|| panic!("no node {name}"));
+    let f = |v: &Value, i: usize, d: f64| v.get(i).and_then(Value::as_f64).unwrap_or(d);
+    let (ty, sy) = (f(&node["translation"], 1, 0.0), f(&node["scale"], 1, 1.0));
+    let mesh = &doc["meshes"][node["mesh"].as_u64().unwrap() as usize];
+    let position = mesh["primitives"][0]["attributes"]["POSITION"].as_u64().unwrap() as usize;
+    let accessor = &doc["accessors"][position];
+    (ty + sy * f(&accessor["min"], 1, 0.0), ty + sy * f(&accessor["max"], 1, 0.0))
+}
+
+/// The well's halo must sit in the open between the ring's top and the roof's bottom, read
+/// from the model's own nodes: the game's camera (from the south, 58 degrees down) never sees
+/// what is under the roof, and a sprite that reaches into it fades against it.
+#[test]
+fn the_wells_halo_sits_in_the_open_between_the_ring_and_the_roof() {
+    let c = content();
+    let well = c.props.get("stone_well").expect("stone_well");
+    let model = well.model.as_deref().expect("the well has a model");
+    let bytes = std::fs::read(root().join("content/assets").join(model)).expect("the model on disk");
+    // a glb: a 12-byte header (magic, version, length), then chunks (length, type, data), the
+    // first of them the JSON
+    assert_eq!(&bytes[0..4], b"glTF", "{model} is a glb");
+    let len = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+    assert_eq!(&bytes[16..20], b"JSON", "its first chunk is the JSON");
+    let doc: Value = serde_json::from_slice(&bytes[20..20 + len]).expect("the glb's JSON");
+    let (_, ring_top) = node_span(&doc, "well_ring");
+    let (roof_bottom, _) = node_span(&doc, "well_roof");
+    assert!((ring_top - 0.7).abs() < 1e-3 && (roof_bottom - 1.6).abs() < 1e-3, "the model as committed: ring top {ring_top}, roof bottom {roof_bottom}");
+
+    // where the halo's sprite sits, from the records: the prop's `at` plus the halo's offset,
+    // and half its size each way
+    let placed = well.vfx.first().expect("the well plays a system");
+    let system = c.vfx.get(&placed.system).expect("its system");
+    let halo = system.emitter("halo").expect("a halo emitter");
+    let module = |name: &str, input: &str| -> Value {
+        let m = halo.lane(content::VfxLane::ParticleSpawn).iter().find(|m| m.module == name).unwrap_or_else(|| panic!("the halo has no {name}"));
+        m.input(input).unwrap_or_else(|| panic!("{name} has no {input}"))
+    };
+    let offset = module("initial_position", "offset")[1].as_f64().unwrap_or(0.0);
+    let size = module("initial_size", "size").as_f64().expect("a plain size");
+    let centre = placed.at[1] + offset;
+    let (bottom, top) = (centre - size / 2.0, centre + size / 2.0);
+    assert!(
+        bottom > ring_top && top < roof_bottom,
+        "the halo's sprite (centre {centre:.2}, from {bottom:.2} to {top:.2} up) must lie in the open between the ring's top ({ring_top:.2}) and the roof's bottom ({roof_bottom:.2}): under the roof the game's camera never sees it"
+    );
 }
 
 /// The well's halo (a burst of 1 each 4 s loop) and so its light hold in every loop at Normal
