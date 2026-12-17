@@ -3,7 +3,9 @@
 // where there were none); the Post-processing window turns the lines off and on, makes them
 // wider, puts the whole picture in colour steps, and saves the look (a download of the world
 // settings); a creature ticked toon under Creatures; the asset browser's Save downloads the
-// records, toon. Screenshots go to screenshots/post-*.png.
+// records, toon. The camera looks at the three from the east, over the stone path: the side
+// of test_meadow with no tree near enough to fill the frame (a frame of leaves counts no ink
+// whatever the look; the check says so first). Screenshots go to screenshots/post-*.png.
 //     node tools/postcheck.mjs
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -41,7 +43,22 @@ const at = async (x, y, z) => {
   await sleep(150);
   return (await data('point')).split(',').map(Number);
 };
-// ink: pixels of about the ink's colour (#2b2633), in boxes around points of the world
+// every pixel of a screenshot inside boxes (cx, cy, r) around points of the world, once each
+// where boxes overlap: `f` gets its offset in the rgba bytes
+const inBoxes = (shot, boxes, f) => {
+  const counted = new Uint8Array(shot.width * shot.height);
+  for (const [cx, cy, r] of boxes) {
+    for (let y = Math.max(0, cy - r); y < Math.min(shot.height, cy + r); y++) {
+      for (let x = Math.max(0, cx - r); x < Math.min(shot.width, cx + r); x++) {
+        const i = y * shot.width + x;
+        if (counted[i]) continue;
+        counted[i] = 1;
+        f(i * 4);
+      }
+    }
+  }
+};
+// ink: pixels of about the ink's colour (#2b2633) in the boxes
 const INK = [0x2b, 0x26, 0x33];
 let last = null;
 const ink = async (name, boxes) => {
@@ -49,15 +66,26 @@ const ink = async (name, boxes) => {
   const shot = await browser.pixels(join(shots, `post-${name}.png`));
   last = shot;
   let n = 0;
-  for (const [cx, cy, r] of boxes) {
-    for (let y = Math.max(0, cy - r); y < Math.min(shot.height, cy + r); y++) {
-      for (let x = Math.max(0, cx - r); x < Math.min(shot.width, cx + r); x++) {
-        const i = (y * shot.width + x) * 4;
-        if (INK.every((v, k) => Math.abs(shot.rgba[i + k] - v) < 22)) n++;
-      }
-    }
-  }
+  inBoxes(shot, boxes, (i) => {
+    if (INK.every((v, k) => Math.abs(shot.rgba[i + k] - v) < 22)) n++;
+  });
   return n;
+};
+// whether a box of a screenshot shows anything: inside the picture, and its pixels'
+// brightness spread (their standard deviation) past a few levels. A camera inside a tree
+// gives one flat green (a spread under 1); a prop on the ground gives 10 or more.
+const seen = (shot, [cx, cy, r]) => {
+  if (cx - r < 0 || cy - r < 0 || cx + r > shot.width || cy + r > shot.height) return { ok: false, detail: `off the picture at ${cx},${cy}` };
+  let n = 0, sum = 0, squares = 0;
+  inBoxes(shot, [[cx, cy, r]], (i) => {
+    const l = 0.299 * shot.rgba[i] + 0.587 * shot.rgba[i + 1] + 0.114 * shot.rgba[i + 2];
+    n++;
+    sum += l;
+    squares += l * l;
+  });
+  const mean = sum / n;
+  const spread = Math.sqrt(Math.max(0, squares / n - mean * mean));
+  return { ok: spread >= 4, detail: spread >= 4 ? `spread ${spread.toFixed(1)}` : `one flat colour (spread ${spread.toFixed(1)}): leaves only?` };
 };
 // how different two screenshots are in a box: the mean difference of a channel
 const differ = (a, b, [cx, cy, r]) => {
@@ -91,11 +119,16 @@ try {
   await press('uiCreatures');
   await press('uiAnimate');
   await browser.key('g');
-  await cmd('view:14,9,13,25,40');
+  // from the east over the stone path, the eye about x 22, z 6.5 (view:x,z,distance,yaw,pitch;
+  // yaw 0 looks from the south, a positive yaw swings the eye east): the well, the cottage
+  // left of it, the barrel and the crate in front. From the south-east, where this check first
+  // looked, the eye now sits in the trees of test_meadow's area b (x 16-18, z 14-18).
+  await cmd('view:14,8,12,100,45');
   await sleep(1500);
   const well = await at(12.0, 0.6, 6.0);
-  const crates = await at(16.0, 0.4, 8.5);
-  const boxes = [[well[0], well[1], 70], [crates[0], crates[1], 60]];
+  const barrel = await at(15.5, 0.5, 8.5);
+  const crate = await at(16.5, 0.5, 8.5);
+  const boxes = [[well[0], well[1], 70], [barrel[0], barrel[1], 80], [crate[0], crate[1], 80]];
 
   // 0. the look as saved may be anything: from the defaults, the clouds' shadows off (they
   // drift: the pixels counted here would move with them)
@@ -108,6 +141,10 @@ try {
   await press('uiPost');
   await sleep(300);
   const before = await ink('1-plain', boxes);
+  // the camera must see them: a box of one flat colour (leaves, with the camera in a tree)
+  // counts no ink whatever the look, and the counts below would say nothing
+  const sight = boxes.map((box, i) => ({ name: ['the well', 'the barrel', 'the crate'][i], ...seen(last, box) }));
+  check("the props in the camera's sight", sight.every((s) => s.ok), sight.map((s) => `${s.name}: ${s.detail}`).join(', '));
 
   // 1. the well, the barrel and the crate made toon in the asset browser (those not yet)
   await press('uiAssets');
@@ -161,8 +198,9 @@ try {
   check('  colour steps', /[2-9]\d* colour steps|1\d colour steps/.test(await data('toon')), await data('toon'));
   await press('uiPost');
   await ink('5-steps', boxes);
-  // grass in front, under the view's middle
-  const changed = differ(smooth, last, [700, 760, 40]);
+  // the stone path at the view's foot, nothing toon there: stones and joints, colours enough
+  // that the steps can't all fall on their own colour (as one flat colour's could)
+  const changed = differ(smooth, last, [900, 790, 40]);
   check('  the ground in steps', changed > 1.5, `${changed.toFixed(2)} levels apart on average`);
 
   // 3. a creature ticked toon under Creatures (the first listed)
