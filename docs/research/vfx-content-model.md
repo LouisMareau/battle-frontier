@@ -312,6 +312,7 @@ pub enum VfxBind {
 | shared emitter binds `User.{Name}` and the extending system doesn't declare it | `{p}: extends "{x}", which binds User.{Name}, and this system has no such user parameter` |
 | the same, declared with another type | the type-mismatch line on the resolved lane, path in the system |
 | sim | `{p}: sim "{s}": cpu or gpu` |
+| `sim: "gpu"` on an emitter that isn't cosmetic (added by F-259) | `{p}: module "{m}" needs the CPU ({why}): sim "gpu" is for cosmetic emitters`, `{why}` being `it raises an event`, `it meets the ground` or `the GPU doesn't run it yet`; `{p}: a {type} renderer needs the CPU (it lights the world)`, or `(the GPU doesn't draw it yet)` for a reserved type, and `{p}: a handler needs the CPU (it handles events)`, each with the same `: sim "gpu" is for cosmetic emitters` after it |
 
    The extends cycle check is subsumed by the one-level rule for any chain, but it gets its own message because the user asked for a cycle check and because `a extends a` and `a extends b extends a` otherwise read as a plain "one level only" error. Test order: loop first, then chain. Own-record checks of a shared emitter skip every `User.` lookup (it has no table), and `VfxSystem::problems` re-checks the *resolved* emitter's lanes against the system's table, so a shared emitter's modules are checked where they are used, in the paths of the system.
 
@@ -370,3 +371,4 @@ pub enum VfxBind {
 ## Changes
 
 - 2026-12-16: created (card F-254 research item st_26513d0f).
+- 2026-12-17: Finding 17 gains the `sim: "gpu"` refusals built by card F-259 (item st_fb8a0947): an emitter on the GPU, as it plays, may have only the modules of `VFX_GPU_MODULES` and the renderers of `VFX_GPU_RENDERERS`, and no handler; `VfxEmitter::cpu_parts` lists what keeps one on the CPU. <!-- checked: 1a4dc4b+work | crates/content/src/vfx.rs -->

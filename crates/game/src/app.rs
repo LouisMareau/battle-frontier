@@ -1514,7 +1514,10 @@ impl eframe::App for GameApp {
         self.frame_stats(now, frame.info().cpu_usage.map(|s| s as f64 * 1000.0));
         if let Some(rs) = frame.wgpu_render_state() {
             let mut guard = rs.renderer.write();
+            // whether the renderer simulates particles on the GPU, for the stage and the editor
+            let mut particles_gpu = false;
             if let Some(r) = guard.callback_resources.get_mut::<SceneRenderer>() {
+                particles_gpu = r.particles_on_gpu();
                 let q = self.options.graphics.quality();
                 if r.quality() != q {
                     r.set_quality(&rs.device, q);
@@ -1536,6 +1539,10 @@ impl eframe::App for GameApp {
                 ed.waves = waves;
                 ed.particle_lights = particle_lights;
                 ed.particles = particles;
+                ed.particles_gpu = particles_gpu;
+            }
+            if let Screen::Battle(d, _) = &mut self.screen {
+                d.stage.particles_gpu = particles_gpu;
             }
             // the HUD's frosted glass: the renderer's blurred copy of the picture, as a texture
             // egui can draw (registered again when it's made again)

@@ -35,6 +35,16 @@ pub const VFX_MAX_USER: usize = 32;
 /// Where an emitter is simulated (`sim`): the CPU step, the reference everywhere, or the
 /// optional GPU accelerator for a cosmetic emitter (until that's built it plays on the CPU).
 pub const VFX_SIM_MODES: [&str; 2] = ["cpu", "gpu"];
+/// The modules an emitter on the GPU (`sim: "gpu"`) may have: its spawn counts, which the CPU's
+/// schedule keeps, and what the GPU runs on its particles. The rest of the catalogue needs the
+/// CPU: what raises an event, what meets the ground, and the attractor, not on the GPU yet
+/// (`VfxEmitter::cpu_parts`; docs/research/vfx-gpu-simulation.md, G2).
+pub const VFX_GPU_MODULES: [&str; 14] = [
+    "spawn_rate", "spawn_burst", "initial_position", "initial_velocity", "initial_lifetime", "initial_size", "initial_color", "initial_rotation",
+    "gravity", "drag", "curl_noise", "wind", "scale_by_age", "colour_by_age",
+];
+/// The renderers the GPU draws from its own particles; a light's lamps are made on the CPU.
+pub const VFX_GPU_RENDERERS: [&str; 2] = ["sprite", "mesh"];
 /// The kinds of renderer built so far ...
 pub const VFX_RENDERERS: [&str; 3] = ["sprite", "mesh", "light"];
 /// ... and those reserved in the format: they read and write, and the check refuses them until
@@ -180,6 +190,38 @@ impl VfxEmitter {
     /// Where it's simulated: "cpu" unless it says otherwise.
     pub fn sim(&self) -> &str {
         self.sim.as_deref().unwrap_or("cpu")
+    }
+
+    /// What keeps it on the CPU whatever `sim` asks, as it plays (`resolved`, for one that
+    /// extends): each module the GPU doesn't run (`VFX_GPU_MODULES`), each renderer it doesn't
+    /// draw (`VFX_GPU_RENDERERS`) and each handler, by its path in the emitter, with why. Empty:
+    /// it's cosmetic, and `sim: "gpu"` may put it on the GPU. A module or a renderer of a kind
+    /// there isn't is left out: the check refuses it on its own.
+    pub fn cpu_parts(&self) -> Vec<(String, String)> {
+        let mut out = vec![];
+        for lane in VfxLane::EMITTER {
+            for (i, m) in self.lane(lane).iter().enumerate() {
+                let Some(def) = m.def().filter(|d| !VFX_GPU_MODULES.contains(&d.name)) else { continue };
+                let why = match def.name {
+                    _ if def.raises() => "it raises an event",
+                    "kill_below_ground" | "ground_bounce" => "it meets the ground",
+                    _ => "the GPU doesn't run it yet",
+                };
+                out.push((format!("{}[{}]", lane.name(), key(&m.id, i)), format!("module \"{}\" needs the CPU ({why})", m.module)));
+            }
+        }
+        for (i, r) in self.renderers.iter().flatten().enumerate() {
+            let ty = r.ty.as_str();
+            if VFX_GPU_RENDERERS.contains(&ty) || !(VFX_RENDERERS.contains(&ty) || VFX_RESERVED.contains(&ty)) {
+                continue;
+            }
+            let why = if ty == "light" { "it lights the world" } else { "the GPU doesn't draw it yet" };
+            out.push((format!("renderers[{}]", key(&r.id, i)), format!("a {ty} renderer needs the CPU ({why})")));
+        }
+        for (i, h) in self.on.iter().flatten().enumerate() {
+            out.push((format!("on[{}]", key(&h.id, i)), "a handler needs the CPU (it handles events)".to_string()));
+        }
+        out
     }
 
     pub fn is_extending(&self) -> bool {
@@ -1376,6 +1418,14 @@ impl<'a> Check<'a> {
                 }
             }
         }
+        // on the GPU it must be cosmetic: what keeps it on the CPU is said where it's written, and
+        // what it inherits along with a "gpu" it inherits is said on the shared emitter
+        if played.sim() == "gpu" {
+            let own = if inherits && written.sim.is_none() { written } else { played };
+            for (path, why) in own.cpu_parts() {
+                self.say(format!("{}: {why}: sim \"gpu\" is for cosmetic emitters", dot(at, &path)));
+            }
+        }
     }
 
     /// Events within a system (they don't cross into another): each one a module raises has a
@@ -1971,6 +2021,13 @@ mod tests {
             assert_eq!((e.sim(), e.sim.as_deref()), (sim, written));
             assert_eq!(serde_json::to_value(&e).unwrap(), text);
         }
+        // and through the file's own writer, in a shared emitter and in a system's emitters
+        assert_eq!(round_trip::<VfxEmitter>(r#"{ "id": "a", "max_particles": 8, "sim": "gpu" }"#), Vec::<String>::new());
+        let text = r#"{ "id": "s", "name": "S", "duration": 1.0, "emitters": [{ "id": "a", "sim": "gpu" }, { "id": "b", "sim": "cpu" }, { "id": "c" }] }"#;
+        assert_eq!(round_trip::<VfxSystem>(text), Vec::<String>::new());
+        let s: VfxSystem = serde_json::from_str(text).unwrap();
+        assert_eq!(s.emitters.iter().map(VfxEmitter::sim).collect::<Vec<_>>(), ["gpu", "cpu", "cpu"]);
+        assert!(!crate::to_text(&s.emitters[2]).contains("sim"), "unwritten stays unwritten");
     }
 
     #[test]
@@ -2691,6 +2748,134 @@ mod tests {
                 "emitters/pong: extends loops back: pong -> ping -> pong",
                 "emitters/pong: extends \"ping\": a shared emitter doesn't extend another (one level only)",
                 "emitters/lead: extends \"ping\": a shared emitter doesn't extend another (one level only)",
+            ]
+        );
+    }
+
+    #[test]
+    fn an_emitter_on_the_gpu_is_cosmetic_only() {
+        // the GPU runs these and draws these; the rest of the catalogue raises events, meets the
+        // ground or isn't on the GPU yet, and the design's shared sparks are cosmetic
+        assert!(VFX_GPU_MODULES.iter().all(|&m| vfx_module(m).is_some()) && VFX_GPU_RENDERERS.iter().all(|r| VFX_RENDERERS.contains(r)));
+        let cpu: Vec<&str> = VFX_CATALOGUE.iter().map(|m| m.name).filter(|m| !VFX_GPU_MODULES.contains(m)).collect();
+        assert_eq!(cpu, ["attractor", "kill_below_ground", "ground_bounce", "emit_on_death", "emit_on_collision"]);
+        assert_eq!(serde_json::from_str::<VfxEmitter>(EMBER_SPARKS).unwrap().cpu_parts(), Vec::<(String, String)>::new());
+
+        let burst = system(json!({ "id": "burst", "duration": 1.0, "emitters": [{ "id": "a" }] }));
+        let s = system(json!({ "id": "mixed", "duration": 1.0, "emitters": [
+            // every module the GPU runs, reading what the stage tells it, and both renderers it draws
+            {
+                "id": "cosmetic", "sim": "gpu", "max_particles": 64,
+                "spawn": [{ "module": "spawn_burst", "count": 24 }],
+                "update": [{ "module": "spawn_rate", "per_second": { "attr": "Engine.Quality" } }],
+                "particle_spawn": [
+                    { "module": "initial_position", "shape": "sphere", "radius": 0.15 },
+                    { "module": "initial_velocity", "shape": "direction", "toward": "Engine.Target", "speed": 4 },
+                    { "module": "initial_lifetime", "seconds": { "range": [0.3, 0.6] } },
+                    { "module": "initial_size", "size": 0.1 },
+                    { "module": "initial_color", "color": "#ff8a3d" },
+                    { "module": "initial_rotation", "spin": 90 }
+                ],
+                "particle_update": [
+                    { "module": "gravity", "accel": -4.0 }, { "module": "drag", "amount": 1.2 }, { "module": "curl_noise" }, { "module": "wind" },
+                    { "module": "scale_by_age", "curve": [[0, 1], [1, 0]] }, { "module": "colour_by_age", "alpha": { "curve": [[0, 1], [1, 0]] } }
+                ],
+                "renderers": [{ "type": "sprite", "texture": "fx/a.png", "blend": "additive", "glow": 2.0 }, { "type": "mesh", "shape": "ring", "texture": "fx/a.png" }]
+            },
+            {
+                "id": "busy", "sim": "gpu", "max_particles": 8,
+                "particle_spawn": [{ "id": "m1", "module": "emit_on_death", "event": "Pop" }],
+                "particle_update": [
+                    { "id": "m2", "module": "attractor" }, { "id": "m3", "module": "kill_below_ground" },
+                    { "id": "m4", "module": "ground_bounce" }, { "id": "m5", "module": "emit_on_collision", "event": "Bump" }
+                ],
+                "on": [{ "id": "h1", "event": "Bump", "do": [{ "action": "spawn_system", "system": "burst" }] }],
+                "renderers": [{ "id": "r1", "type": "sprite", "texture": "fx/a.png" }, { "id": "lamp", "type": "light", "kind": "point" }, { "id": "trail", "type": "ribbon", "texture": "fx/t.png" }]
+            },
+            // the same on the CPU says nothing
+            {
+                "id": "plain", "max_particles": 8,
+                "particle_update": [{ "module": "attractor" }, { "module": "ground_bounce" }],
+                "on": [{ "event": "Pop", "from": "busy", "do": [{ "action": "spawn_system", "system": "burst" }] }],
+                "renderers": [{ "type": "light", "kind": "point" }]
+            }
+        ] }));
+        assert_eq!(
+            said(&s, &[], &[burst]),
+            [
+                "emitters[busy].renderers[trail]: type \"ribbon\" isn't built yet: ribbons come later (use sprite or mesh)",
+                "emitters[busy].particle_spawn[m1]: module \"emit_on_death\" needs the CPU (it raises an event): sim \"gpu\" is for cosmetic emitters",
+                "emitters[busy].particle_update[m2]: module \"attractor\" needs the CPU (the GPU doesn't run it yet): sim \"gpu\" is for cosmetic emitters",
+                "emitters[busy].particle_update[m3]: module \"kill_below_ground\" needs the CPU (it meets the ground): sim \"gpu\" is for cosmetic emitters",
+                "emitters[busy].particle_update[m4]: module \"ground_bounce\" needs the CPU (it meets the ground): sim \"gpu\" is for cosmetic emitters",
+                "emitters[busy].particle_update[m5]: module \"emit_on_collision\" needs the CPU (it raises an event): sim \"gpu\" is for cosmetic emitters",
+                "emitters[busy].renderers[lamp]: a light renderer needs the CPU (it lights the world): sim \"gpu\" is for cosmetic emitters",
+                "emitters[busy].renderers[trail]: a ribbon renderer needs the CPU (the GPU doesn't draw it yet): sim \"gpu\" is for cosmetic emitters",
+                "emitters[busy].on[h1]: a handler needs the CPU (it handles events): sim \"gpu\" is for cosmetic emitters",
+            ]
+        );
+        // a module or a renderer of a kind there isn't is said on its own, once
+        let odd = system(json!({ "id": "odd", "duration": 1.0, "emitters": [{ "id": "a", "sim": "gpu", "particle_update": [{ "module": "sparkle" }], "renderers": [{ "type": "trail" }] }] }));
+        let sparkle = format!("emitters[a].particle_update[0]: module \"sparkle\", no such module ({CATALOGUE})");
+        assert_eq!(said(&odd, &[], &[]), [sparkle.as_str(), "emitters[a].renderers[0]: type \"trail\": sprite, mesh or light (ribbon isn't built yet)"]);
+    }
+
+    #[test]
+    fn the_gpu_asked_for_over_a_shared_emitter_is_answered_for_where_it_is_written() {
+        let ground = emitter(json!({ "id": "ground", "max_particles": 8, "particle_update": [{ "module": "ground_bounce" }], "renderers": [{ "type": "sprite", "texture": "fx/a.png" }] }));
+        let glowing = emitter(json!({
+            "id": "glowing", "sim": "gpu", "max_particles": 8,
+            "particle_spawn": [{ "module": "emit_on_death", "event": "Pop" }],
+            "renderers": [{ "type": "sprite", "texture": "fx/a.png" }, { "type": "light", "kind": "point" }]
+        }));
+        let burst = system(json!({ "id": "burst", "duration": 1.0, "emitters": [{ "id": "a" }] }));
+        let uses = system(json!({ "id": "uses", "duration": 1.0, "emitters": [
+            // it asks for the GPU over a shared emitter's ground module
+            { "id": "e1", "extends": "ground", "sim": "gpu" },
+            // the GPU it inherits, and what's wrong with it, are the shared emitter's to say; its handler is its own
+            { "id": "e2", "extends": "glowing", "on": [{ "event": "Pop", "do": [{ "action": "spawn_system", "system": "burst" }] }] },
+            // a cosmetic lane of its own replaces the one raising the event
+            { "id": "e3", "extends": "glowing", "particle_spawn": [{ "module": "initial_size", "size": 0.2 }] },
+            // back on the CPU
+            { "id": "e4", "extends": "glowing", "sim": "cpu" }
+        ] }));
+        let shared = [ground.clone(), glowing.clone()];
+        assert_eq!(
+            said(&uses, &shared, std::slice::from_ref(&burst)),
+            [
+                "emitters[e1].particle_update[0]: module \"ground_bounce\" needs the CPU (it meets the ground): sim \"gpu\" is for cosmetic emitters",
+                "emitters[e2].on[0]: a handler needs the CPU (it handles events): sim \"gpu\" is for cosmetic emitters",
+            ]
+        );
+        let lookup = |id: &str| shared.iter().find(|e| e.id == id).cloned();
+        assert_eq!(
+            glowing.problems(&lookup, &|_| None),
+            [
+                "particle_spawn[0]: module \"emit_on_death\" needs the CPU (it raises an event): sim \"gpu\" is for cosmetic emitters",
+                "renderers[1]: a light renderer needs the CPU (it lights the world): sim \"gpu\" is for cosmetic emitters",
+            ]
+        );
+        assert_eq!(ground.problems(&lookup, &|_| None), Vec::<String>::new(), "on the CPU, as it says");
+        // as each plays, all that keeps it on the CPU is there for the runtime, inherited or not
+        let played: Vec<VfxEmitter> = uses.emitters.iter().map(|e| e.resolved(&lookup(&e.extends).unwrap())).collect();
+        let parts: Vec<Vec<String>> = played.iter().map(|e| e.cpu_parts().into_iter().map(|(at, _)| at).collect()).collect();
+        assert_eq!(parts, [vec!["particle_update[0]"], vec!["particle_spawn[0]", "renderers[1]", "on[0]"], vec!["renderers[1]"], vec!["particle_spawn[0]", "renderers[1]"]]);
+        assert_eq!(played.iter().map(VfxEmitter::sim).collect::<Vec<_>>(), ["gpu", "gpu", "gpu", "cpu"]);
+        // in the content check, each where it's written
+        let mut c = crate::Content::default();
+        for e in shared {
+            c.emitters.put(e, crate::Space::Content);
+        }
+        c.vfx.put(uses, crate::Space::Content);
+        c.vfx.put(burst, crate::Space::Content);
+        let lines: Vec<String> = c.validate().into_iter().filter(|p| p.starts_with("vfx/") || p.starts_with("emitters/")).collect();
+        assert_eq!(
+            lines,
+            [
+                "emitters/glowing: particle_spawn[0]: module \"emit_on_death\" needs the CPU (it raises an event): sim \"gpu\" is for cosmetic emitters",
+                "emitters/glowing: renderers[1]: a light renderer needs the CPU (it lights the world): sim \"gpu\" is for cosmetic emitters",
+                "vfx/uses: emitters[e1].particle_update[0]: module \"ground_bounce\" needs the CPU (it meets the ground): sim \"gpu\" is for cosmetic emitters",
+                "vfx/uses: emitters[e2].on[0]: a handler needs the CPU (it handles events): sim \"gpu\" is for cosmetic emitters",
             ]
         );
     }

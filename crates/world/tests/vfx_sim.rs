@@ -1462,3 +1462,101 @@ fn the_particles_level_scales_spawns_and_caps() {
     assert_eq!(refused(json!({ "event": "X", "do": [{ "action": "explode" }] })), "emitters[e].on[0].do[0]: action \"explode\": spawn_system");
     assert_eq!(refused(json!({ "id": "h1", "event": "X", "do": [{ "action": "spawn_system" }] })), "emitters[e].on[h1].do[0]: spawn_system names no system");
 }
+
+/// A cosmetic emitter at a rate its cap holds back (60 a second, living 0.2 to 0.4 s, 16 at
+/// most), with every spawn module and no update lane: on the CPU a step's end only moves and
+/// turns its particles.
+const DRIFT: &str = r##"{
+  "id": "drift",
+  "name": "Drift",
+  "duration": 4.0,
+  "emitters": [{
+    "id": "motes",
+    "sim": "gpu",
+    "max_particles": 16,
+    "update": [{ "module": "spawn_rate", "per_second": 60 }],
+    "particle_spawn": [
+      { "module": "initial_position", "shape": "sphere", "radius": 0.5 },
+      { "module": "initial_velocity", "shape": "cone", "angle": 40, "speed": { "range": [0.5, 1.5] } },
+      { "module": "initial_lifetime", "seconds": { "range": [0.2, 0.4] } },
+      { "module": "initial_size", "size": { "range": [0.05, 0.1] } },
+      { "module": "initial_color", "color": "#ffaa44" },
+      { "module": "initial_rotation", "angle": 30, "spin": 90 }
+    ],
+    "renderers": [{ "type": "sprite", "texture": "#glow", "blend": "additive" }]
+  }]
+}"##;
+
+/// An emitter on the GPU (`Instance::set_gpu`) spawns as on the CPU (its spawn lane runs here,
+/// from the same draws): each new particle is handed over as the CPU's starts, in a slot no live
+/// one holds, with the age it dies at; the count kept matches the CPU's step by step (so the cap
+/// and the spawn counts play the same), and none of its particles are the CPU's to draw.
+#[test]
+fn an_emitter_on_the_gpu_spawns_as_on_the_cpu_and_keeps_its_count() {
+    const DT: f32 = 1.0 / 60.0;
+    let mut cpu = play(DRIFT, &[], 5);
+    let mut gpu = play(DRIFT, &[], 5);
+    gpu.set_gpu(0, true);
+    // each slot's step from which it's free again
+    let mut held: BTreeMap<u32, u64> = BTreeMap::new();
+    let mut spawned = 0;
+    for step in 0..120u64 {
+        cpu.step();
+        gpu.step();
+        assert_eq!(gpu.alive(), cpu.alive(), "step {step}: the same count");
+        assert!(cpu.alive() <= 16);
+        assert!(gpu.emitters().next().unwrap().particles.is_empty(), "none of them the CPU's");
+        let view = gpu.gpu(0).unwrap();
+        assert_eq!(view.alive, gpu.alive());
+        let last = view.steps.last().unwrap();
+        assert_eq!(last.clock, step);
+        // the CPU's newest, moved and turned by one step's end, started as the handed over ones
+        let ps = cpu.emitters().next().unwrap().particles;
+        let n = last.spawns.len();
+        for (k, s) in last.spawns.iter().enumerate() {
+            let i = ps.len() - n + k;
+            assert_eq!((s.position + s.velocity * DT, s.rotation + s.spin * DT), (ps.position()[i], ps.rotation()[i]), "step {step}");
+            assert_eq!((s.velocity, s.color, s.size, s.lifetime), (ps.velocity()[i], ps.color()[i], ps.size()[i], ps.lifetime()[i]));
+            assert!(s.die > 0 && seconds(u64::from(s.die)) >= s.lifetime && seconds(u64::from(s.die - 1)) < s.lifetime, "the first age at which it has lived its lifetime");
+            assert!(s.slot < 16 && held.get(&s.slot).is_none_or(|&free| free <= step), "slot {} free at step {step}", s.slot);
+            held.insert(s.slot, step + u64::from(s.die) + 1);
+        }
+        spawned += n;
+    }
+    assert!(spawned > 60, "{spawned} spawned: the slots taken over and over");
+    assert!(held.len() == 16, "every slot used");
+}
+
+/// Started over, an emitter on the GPU stays there with none alive and a new generation (the
+/// renderer empties its pool); it keeps its last `GPU_STEPS_KEPT` steps; back on the CPU it has
+/// its particles there again. `Effects::set_gpu` puts the emitters of every instance played from
+/// then on there.
+#[test]
+fn an_emitter_on_the_gpu_starts_over_keeps_its_last_steps_and_comes_back() {
+    let mut i = play(DRIFT, &[], 2);
+    assert!(i.gpu(0).is_none(), "on the CPU unless put on the GPU");
+    i.set_gpu(0, true);
+    i.run(30);
+    assert!(i.alive() > 0);
+    i.restart();
+    let v = i.gpu(0).unwrap();
+    assert_eq!((v.generation, v.steps.len(), v.alive, i.alive()), (1, 0, 0, 0));
+    i.run(40);
+    let v = i.gpu(0).unwrap();
+    assert_eq!((v.steps.len(), v.steps[0].clock, v.steps.last().unwrap().clock), (GPU_STEPS_KEPT, 40 - GPU_STEPS_KEPT as u64, 39));
+    i.set_gpu(0, false);
+    assert!(i.gpu(0).is_none() && i.alive() == 0);
+    i.run(10);
+    assert!(!i.emitters().next().unwrap().particles.is_empty(), "back on the CPU");
+
+    let mut fx = Effects::new([program(DRIFT)], Quality::MANY);
+    fx.set_gpu("drift", vec![0]);
+    assert_eq!(fx.gpu_emitters("drift"), [0]);
+    let on = fx.play("drift", &BTreeMap::new(), 1, Anchor::default()).unwrap();
+    fx.set_gpu("drift", vec![]);
+    let off = fx.play("drift", &BTreeMap::new(), 1, Anchor::default()).unwrap();
+    fx.run(20, &Flat(0.0));
+    assert!(fx.get(on).unwrap().gpu(0).is_some() && fx.get(off).unwrap().gpu(0).is_none());
+    assert_eq!(fx.get(on).unwrap().alive(), fx.get(off).unwrap().alive(), "the same count either way");
+    assert_eq!(fx.programs().map(|p| p.record.id.as_str()).collect::<Vec<_>>(), ["drift"]);
+}

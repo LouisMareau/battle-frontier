@@ -1110,6 +1110,13 @@ impl Anchor {
         Frame::of(self).world(local)
     }
 
+    /// Its right and its forward on the ground, in the world (its up is the world's): the axes
+    /// `to_world` places a point along.
+    pub fn axes(&self) -> (Vec3, Vec3) {
+        let f = Frame::of(self);
+        (f.right, f.forward)
+    }
+
     /// A way of the world (a direction, a velocity) in its frame.
     pub fn local_way(&self, world: Vec3) -> Vec3 {
         let f = Frame::of(self);
@@ -1380,6 +1387,26 @@ impl Particles {
         self.base_color[i] = self.color[i];
     }
 
+    /// Lets every particle go (an emitter moved to or from the GPU, or the particles just handed
+    /// to it).
+    fn clear(&mut self) {
+        self.position.clear();
+        self.velocity.clear();
+        self.color.clear();
+        self.size.clear();
+        self.rotation.clear();
+        self.spin.clear();
+        self.age.clear();
+        self.lifetime.clear();
+        self.dice.clear();
+        self.killed.clear();
+        self.base_size.clear();
+        self.base_color.clear();
+        self.collided.clear();
+        self.on_death.clear();
+        self.on_collision.clear();
+    }
+
     /// The step's end: a particle that met the ground raises its collision event, one that has
     /// lived its lifetime (or a module killed, or a force pushed past what a float holds) raises
     /// its death event and dies, and every other one moves by its velocity, turns by its spin and
@@ -1454,6 +1481,124 @@ struct EmitterState {
     /// what its events drive it to spawn: the step it's due, how many, and where (in the
     /// anchor's frame)
     driven: Vec<(u64, u32, Vec3)>,
+    /// on the GPU (`Instance::set_gpu`): what the CPU keeps of its particles there
+    gpu: Option<GpuPool>,
+}
+
+impl EmitterState {
+    /// Its particles alive: on the CPU, or counted for the GPU.
+    fn alive(&self) -> usize {
+        self.particles.len() + self.gpu.as_ref().map_or(0, |g| g.live.len())
+    }
+}
+
+/// The steps an emitter on the GPU keeps for the renderer, at most: one that falls further
+/// behind starts its pool over.
+pub const GPU_STEPS_KEPT: usize = 16;
+
+/// A particle an emitter on the GPU spawned (`Instance::set_gpu`): made by its particle spawn
+/// lane here, as on the CPU (so it starts exactly as it would there), then handed to the GPU in
+/// `slot` of the emitter's pool, which runs its update lane, moves it, ages it and draws it. It
+/// dies at age `die` (in steps: the first at which it has lived its `lifetime`, as the step's end
+/// finds it), on the GPU as in the count kept here.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GpuSpawn {
+    pub slot: u32,
+    pub position: Vec3,
+    pub velocity: Vec3,
+    pub color: [f32; 4],
+    pub size: f32,
+    /// degrees, and degrees a second
+    pub rotation: f32,
+    pub spin: f32,
+    /// seconds
+    pub lifetime: f32,
+    pub die: u32,
+}
+
+/// One step of an emitter on the GPU, as the renderer runs it: the instance's clock as it ran,
+/// and the particles it spawned (none on most steps; the GPU still updates the live ones).
+#[derive(Clone, Debug, PartialEq)]
+pub struct GpuStep {
+    pub clock: u64,
+    pub spawns: Vec<GpuSpawn>,
+}
+
+/// What the renderer reads of an emitter on the GPU (`Instance::gpu`): its pool's generation (a
+/// new one each time the pool is emptied, the instance starting over), its last steps oldest
+/// first (at most `GPU_STEPS_KEPT`: the renderer runs those it hasn't yet, and starts over when
+/// it fell further behind), and how many of its particles are alive.
+#[derive(Clone, Copy, Debug)]
+pub struct GpuView<'a> {
+    pub generation: u64,
+    pub steps: &'a [GpuStep],
+    pub alive: usize,
+}
+
+/// What the CPU keeps of an emitter on the GPU: each live particle's slot, age and death age
+/// (in steps), the free slots, the steps kept for the renderer, and its generation.
+#[derive(Clone, Debug, PartialEq)]
+struct GpuPool {
+    live: Vec<(u32, u32, u32)>,
+    free: Vec<u32>,
+    steps: Vec<GpuStep>,
+    generation: u64,
+}
+
+impl GpuPool {
+    /// Empty, `cap` slots free (the first taken first).
+    fn new(cap: u32, generation: u64) -> GpuPool {
+        GpuPool { live: vec![], free: (0..cap).rev().collect(), steps: vec![], generation }
+    }
+
+    /// Step `clock`'s end: the particles the spawn lane just made (in `ps`, emptied here) take
+    /// free slots and are kept for the renderer, then each live one lives a step more or dies, as
+    /// `Particles::end_step` would find it. How many died.
+    fn step(&mut self, clock: u64, ps: &mut Particles) -> usize {
+        let mut spawns = Vec::with_capacity(ps.len());
+        for i in 0..ps.len() {
+            // (the room it was spawned into is what's free)
+            let Some(slot) = self.free.pop() else { break };
+            let die = die_age(ps.lifetime[i]);
+            spawns.push(GpuSpawn { slot, position: ps.position[i], velocity: ps.velocity[i], color: ps.color[i], size: ps.size[i], rotation: ps.rotation[i], spin: ps.spin[i], lifetime: ps.lifetime[i], die });
+            self.live.push((slot, 0, die));
+        }
+        ps.clear();
+        let before = self.live.len();
+        let free = &mut self.free;
+        self.live.retain_mut(|(slot, age, die)| {
+            if *age >= *die {
+                free.push(*slot);
+                return false;
+            }
+            *age = age.saturating_add(1);
+            true
+        });
+        self.steps.push(GpuStep { clock, spawns });
+        if self.steps.len() > GPU_STEPS_KEPT {
+            let extra = self.steps.len() - GPU_STEPS_KEPT;
+            self.steps.drain(..extra);
+        }
+        before - self.live.len()
+    }
+}
+
+/// The age in steps a particle of `life` seconds dies at, as the step's end finds it
+/// (`Particles::end_step`): the first at which it has lived its lifetime; at once for none (or
+/// one that isn't a number).
+fn die_age(life: f32) -> u32 {
+    if life.is_nan() || life <= 0.0 {
+        return 0;
+    }
+    // near it by a cast, then the step's own test either side of it
+    let mut a = (life * STEPS_A_SECOND as f32) as u32;
+    while a > 0 && seconds(u64::from(a - 1)) >= life {
+        a -= 1;
+    }
+    while a < u32::MAX && seconds(u64::from(a)) < life {
+        a += 1;
+    }
+    a
 }
 
 /// What an event is.
@@ -1593,7 +1738,7 @@ impl Instance {
             .emitters
             .iter()
             .enumerate()
-            .map(|(i, e)| EmitterState { dice: Dice::run(seed, i as u32), particles: Particles::new(e.max_particles as usize), bursts: vec![], slots: vec![0.0; e.update.len()], driven: vec![] })
+            .map(|(i, e)| EmitterState { dice: Dice::run(seed, i as u32), particles: Particles::new(e.max_particles as usize), bursts: vec![], slots: vec![0.0; e.update.len()], driven: vec![], gpu: None })
             .collect();
         // a rate starts part of a particle in, drawn, so emitters of one rate don't spawn in step
         for (e, st) in program.emitters.iter().zip(&mut emitters) {
@@ -1626,12 +1771,40 @@ impl Instance {
     /// Back at its first step with nothing alive (a dormant system come back within reach): the
     /// same seed, user parameters, anchor, stage and depth.
     pub fn restart(&mut self) {
+        // an emitter on the GPU stays there, its pool emptied (a new generation)
+        let gpu: Vec<Option<u64>> = self.emitters.iter().map(|e| e.gpu.as_ref().map(|g| g.generation + 1)).collect();
         let mut fresh = Instance::new(Arc::clone(&self.program), &BTreeMap::new(), self.program.seed ^ self.seed, self.anchor);
         fresh.user = std::mem::take(&mut self.user);
         fresh.engine = self.engine;
         fresh.depth = self.depth;
         fresh.trace = self.trace.take();
         *self = fresh;
+        for (st, generation) in self.emitters.iter_mut().zip(gpu) {
+            if let Some(generation) = generation {
+                st.gpu = Some(GpuPool::new(st.particles.cap() as u32, generation));
+            }
+        }
+    }
+
+    /// Steps emitter `e`'s particles on the GPU from now on (`on`), or on the CPU again; either
+    /// way its particles are let go and it starts with none. On the GPU its particle spawn lane
+    /// still runs here, as every emitter's, and each new particle is handed over (`gpu`): the
+    /// renderer's compute pass runs its update lane and the step's end, while the count is kept
+    /// here (a particle's lifetime says when it dies), so the caps, the frame's budget and
+    /// `Emitter.Alive` hold as on the CPU; `bytes` has each one's slot and age, not where it is.
+    /// Only for an emitter whose update lane the GPU runs (the game's to say); an emitter that
+    /// isn't there is left alone.
+    pub fn set_gpu(&mut self, e: usize, on: bool) {
+        let Some(st) = self.emitters.get_mut(e) else { return };
+        let generation = st.gpu.as_ref().map_or(0, |g| g.generation + 1);
+        st.particles.clear();
+        st.gpu = on.then(|| GpuPool::new(st.particles.cap() as u32, generation));
+    }
+
+    /// Emitter `e` as the GPU has it, if it's on the GPU (`set_gpu`).
+    pub fn gpu(&self, e: usize) -> Option<GpuView<'_>> {
+        let g = self.emitters.get(e)?.gpu.as_ref()?;
+        Some(GpuView { generation: g.generation, steps: &g.steps, alive: g.live.len() })
     }
 
     /// Hops from the system first played: a nested system's is its parent's and one.
@@ -1759,9 +1932,9 @@ impl Instance {
         !self.spawning() && self.alive() == 0 && self.emitters.iter().all(|e| e.driven.is_empty())
     }
 
-    /// Particles alive, every emitter's.
+    /// Particles alive, every emitter's (those on the GPU too).
     pub fn alive(&self) -> usize {
-        self.emitters.iter().map(|e| e.particles.len()).sum()
+        self.emitters.iter().map(EmitterState::alive).sum()
     }
 
     /// Its emitters, in the record's order.
@@ -1922,7 +2095,8 @@ impl Instance {
         }
         note(trace, clock, VfxLane::SystemUpdate, None, 0);
         for (e, (ep, st)) in program.emitters.iter().zip(&mut self.emitters).enumerate() {
-            reads.alive = st.particles.len() as u32;
+            let here = st.alive();
+            reads.alive = here as u32;
             let mut wanted = 0u32;
             if spawning {
                 // an emitter with handlers runs its spawn lane at its events instead
@@ -1948,7 +2122,7 @@ impl Instance {
                 due > clock
             });
             let ps = &mut st.particles;
-            let mut room = ps.cap.saturating_sub(ps.len()).min((VFX_MAX_PARTICLES_SYSTEM as usize).saturating_sub(alive)).min(*budget);
+            let mut room = ps.cap.saturating_sub(here).min((VFX_MAX_PARTICLES_SYSTEM as usize).saturating_sub(alive)).min(*budget);
             let mut new = 0;
             for (n, origin) in std::iter::once((wanted, None)).chain(driven.into_iter().map(|(n, at)| (n, Some(at)))) {
                 let n = (n as usize).min(room);
@@ -1967,6 +2141,11 @@ impl Instance {
             alive += new;
             if new > 0 {
                 note(trace, clock, VfxLane::ParticleSpawn, Some(e), new);
+            }
+            // on the GPU what it spawned is handed over, and the GPU runs the rest of the step
+            if let Some(gpu) = &mut st.gpu {
+                alive -= gpu.step(clock, ps);
+                continue;
             }
             for i in 0..ps.len() {
                 ps.collided[i] = false;
@@ -2080,6 +2259,15 @@ impl Instance {
                 out.push(u8::from(ps.collided[i]));
                 for name in [ps.on_death[i], ps.on_collision[i]] {
                     out.extend(name.map_or(0, |n| n.0).to_le_bytes());
+                }
+            }
+            // on the GPU: each live particle's slot, age and death age
+            if let Some(g) = &st.gpu {
+                out.extend((g.live.len() as u32).to_le_bytes());
+                for (slot, age, die) in &g.live {
+                    out.extend(slot.to_le_bytes());
+                    out.extend(age.to_le_bytes());
+                    out.extend(die.to_le_bytes());
                 }
             }
         }
@@ -2409,13 +2597,43 @@ pub struct Effects {
     refused: u64,
     /// nested systems cut at their source by the systems let go
     cut: u64,
+    /// the emitters each system steps on the GPU, by its id (`set_gpu`)
+    gpu: BTreeMap<String, Vec<usize>>,
 }
 
 impl Effects {
     /// Playing nothing yet, able to play `library`'s systems, at the particles level `quality`.
     pub fn new(library: impl IntoIterator<Item = Arc<Program>>, quality: Quality) -> Effects {
         let library = library.into_iter().map(|p| (p.record.id.clone(), p)).collect();
-        Effects { library, live: vec![], next: 1, pace: Pace::default(), quality, focus: Vec3::ZERO, refused: 0, cut: 0 }
+        Effects { library, live: vec![], next: 1, pace: Pace::default(), quality, focus: Vec3::ZERO, refused: 0, cut: 0, gpu: BTreeMap::new() }
+    }
+
+    /// The systems it can play.
+    pub fn programs(&self) -> impl Iterator<Item = &Arc<Program>> + '_ {
+        self.library.values()
+    }
+
+    /// Steps these emitters of system `id` (by their place in it) on the GPU in every instance of
+    /// it played from now on, nested ones too (`Instance::set_gpu`); none, all on the CPU. The
+    /// game's to choose, by each emitter's `sim` and what the device can.
+    pub fn set_gpu(&mut self, id: &str, emitters: Vec<usize>) {
+        if emitters.is_empty() {
+            self.gpu.remove(id);
+        } else {
+            self.gpu.insert(id.to_string(), emitters);
+        }
+    }
+
+    /// The emitters of system `id` stepped on the GPU (`set_gpu`).
+    pub fn gpu_emitters(&self, id: &str) -> &[usize] {
+        self.gpu.get(id).map_or(&[], Vec::as_slice)
+    }
+
+    /// An instance just made, its emitters on the GPU as `set_gpu` says.
+    fn place(&self, i: &mut Instance) {
+        for &e in self.gpu_emitters(&i.program.record.id) {
+            i.set_gpu(e, true);
+        }
     }
 
     /// Able to play every system of `content` that can play (`Program::from_content`), with what
@@ -2441,6 +2659,7 @@ impl Effects {
         };
         let mut i = Instance::new(program, params, seed, anchor);
         i.engine.quality = self.quality.particles;
+        self.place(&mut i);
         Some(self.push(i))
     }
 
@@ -2465,6 +2684,7 @@ impl Effects {
         }
         i.engine = Engine { quality: self.quality.particles, ..n.engine };
         i.depth = n.depth;
+        self.place(&mut i);
         self.push(i);
     }
 

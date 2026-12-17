@@ -391,6 +391,10 @@ pub struct MapEditor {
     /// playing on the map (made from the content when the first is spawned: `vfx.rs`), how
     /// many were spawned (each one's seed), and the pictures of theirs that couldn't be read
     pub particles: f32,
+    /// whether the renderer simulates particles on the GPU (set each frame), and who says which
+    /// emitters go there as the systems are made (`vfx_draw::place_on_gpu`)
+    pub particles_gpu: bool,
+    vfx_resolver: render::particles_gpu::Resolver,
     systems: Option<world::vfx_sim::Effects>,
     vfx_spawned: u64,
     vfx_failed: std::collections::BTreeSet<String>,
@@ -1005,6 +1009,8 @@ impl MapEditor {
             vfx_lights: vec![],
             particle_lights: render::scene::Quality::default().particle_lights as usize,
             particles: render::scene::Quality::default().particles,
+            particles_gpu: false,
+            vfx_resolver: render::particles_gpu::Resolver::new(false),
             systems: None,
             vfx_spawned: 0,
             vfx_failed: Default::default(),
@@ -1941,6 +1947,8 @@ impl MapEditor {
         // the particle systems playing on the map, and their particles alive
         crate::platform::set_hook("vfx", &self.systems().map_or(0, |s| s.len()).to_string());
         crate::platform::set_hook("vfxalive", &self.systems().map_or(0, |s| s.alive()).to_string());
+        // and their emitters the GPU simulates
+        crate::platform::set_hook("vfxgpu", &self.systems().map_or(0, crate::vfx_draw::on_gpu).to_string());
         crate::platform::set_hook("map", &self.map.id);
         crate::platform::set_hook("loading", if self.loading.is_some() { "1" } else { "0" });
         crate::platform::set_hook("status", &self.status);
@@ -3549,6 +3557,7 @@ impl MapEditor {
         let drawn = self.vfx_drawn();
         self.vfx_lights = drawn.lights;
         let particles = drawn.batches;
+        let gpu_particles = drawn.gpu;
         let radius = (self.cam.distance * 0.9).max(16.0);
         let (mut light, tint) = lighting_at(self.hours, None, self.cam.target, radius);
         let mut billboards = vec![];
@@ -3708,6 +3717,7 @@ impl MapEditor {
             shapes,
             glows,
             particles,
+            gpu_particles,
             animated,
             streaks: vec![],
             time: (now / 1000.0) as f32,

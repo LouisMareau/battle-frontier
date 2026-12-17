@@ -130,6 +130,10 @@ pub struct Stage {
     pub particle_lights: usize,
     /// the Options' particles scale (0.25, 0.5, 1), set each frame
     pub particles: f32,
+    /// whether the renderer simulates particles on the GPU (set each frame), and who says which
+    /// emitters go there as the systems are made (`vfx_draw::place_on_gpu`)
+    pub particles_gpu: bool,
+    vfx_resolver: render::particles_gpu::Resolver,
     /// the particle systems playing (made from the content when the first is spawned), each
     /// with where it plays; and how many were spawned by hand (each one's seed)
     systems: Option<world::vfx_sim::Effects>,
@@ -301,6 +305,8 @@ impl Stage {
             vfx_lights: vec![],
             particle_lights: render::scene::Quality::default().particle_lights as usize,
             particles: render::scene::Quality::default().particles,
+            particles_gpu: false,
+            vfx_resolver: render::particles_gpu::Resolver::new(false),
             systems: None,
             vfx_runs: BTreeMap::new(),
             vfx_spawned: 0,
@@ -403,7 +409,12 @@ impl Stage {
         let anchor = self.vfx_anchor(at)?;
         if self.systems.is_none() {
             let content = self.content.as_ref()?;
-            self.systems = Some(world::vfx_sim::Effects::from_content(content, self.vfx_quality()).0);
+            let mut fx = world::vfx_sim::Effects::from_content(content, self.vfx_quality()).0;
+            if self.vfx_resolver.can_compute() != self.particles_gpu {
+                self.vfx_resolver = render::particles_gpu::Resolver::new(self.particles_gpu);
+            }
+            crate::vfx_draw::place_on_gpu(&mut fx, &mut self.vfx_resolver);
+            self.systems = Some(fx);
         }
         let key = self.systems.as_mut()?.play(id, params, seed, anchor)?;
         self.vfx_runs.insert(key, VfxRun { at, seconds });
@@ -834,6 +845,7 @@ impl Stage {
         // the particle systems the camera sees, and their lights (kept to their budget below)
         let drawn = self.vfx_drawn(Some(view_proj));
         let particles = drawn.batches;
+        let gpu_particles = drawn.gpu;
         self.vfx_lights = drawn.lights;
         let mut billboards = vec![];
         let mut shapes = vec![];
@@ -1014,7 +1026,7 @@ impl Stage {
             }
         }
         let streaks = self.rain.iter().map(|&p| (p, p + Vec3::new(-0.05, -0.5, 0.05))).collect();
-        Frame { view_proj, camera_pos: eye, light, shadows: true, billboards, shapes, glows, particles, animated: vec![], streaks, time: (now / 1000.0) as f32, grid: false, focus: None, dim: 0.0, overlays: vec![], marks_through_water: false, water_opacity: 1.0, toon: self.toon, retro: self.retro, frost: false, wind: self.wind, see_through: None, ceiling: None, pushers: vec![], radiance: self.radiance }
+        Frame { view_proj, camera_pos: eye, light, shadows: true, billboards, shapes, glows, particles, gpu_particles, animated: vec![], streaks, time: (now / 1000.0) as f32, grid: false, focus: None, dim: 0.0, overlays: vec![], marks_through_water: false, water_opacity: 1.0, toon: self.toon, retro: self.retro, frost: false, wind: self.wind, see_through: None, ceiling: None, pushers: vec![], radiance: self.radiance }
     }
 
     /// Screen position (egui points) of a point in the world; None behind the camera.

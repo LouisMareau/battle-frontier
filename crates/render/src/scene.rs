@@ -18,6 +18,7 @@ use wgpu::util::DeviceExt;
 use crate::blades::{BladeInstance, BladeKind, BladePipelines, Blades};
 use crate::gi::{Gi, Region};
 use crate::grass::{Grass, GrassCopy, GrassModel};
+use crate::particles_gpu::{GpuEmitter, ParticleSim, GPU_DRAWS};
 use crate::map::{build_meshes, MapScene, MapVertex, Spot};
 
 /// The scene's colour: linear, past 1 where a glow or a lamp's hot spot is (the blit
@@ -551,7 +552,7 @@ const PARTICLE_LIT: u32 = 2;
 const PARTICLE_DITHERED: u32 = 4;
 
 /// What a batch's particles carry of it (`ParticleGpu::batch`).
-fn gpu_batch(b: &ParticleBatch) -> [f32; 4] {
+pub(crate) fn gpu_batch(b: &ParticleBatch) -> [f32; 4] {
     let added = b.blend == ParticleBlend::Additive;
     let dithered = match b.pixel_style {
         PixelStyle::Auto => b.blend == ParticleBlend::Alpha,
@@ -565,12 +566,14 @@ fn gpu_batch(b: &ParticleBatch) -> [f32; 4] {
 }
 
 /// A run of this frame's particles drawn at once: copies of the quad (`mesh` none) or of a mesh
-/// kept for particles, with a texture; `first` and `count` in the instance buffer.
+/// kept for particles, with a texture; `first` and `count` in the instance buffer, the CPU's
+/// (`source` none) or a GPU emitter's pool (by its key).
 struct ParticleDraw {
     texture: String,
     mesh: Option<String>,
     first: u32,
     count: u32,
+    source: Option<u64>,
 }
 
 /// A particle draw's pipelines: the quad's and a mesh's.
@@ -624,6 +627,10 @@ pub struct Frame {
     /// the particles' batches (the cut-out ones with the billboards; the blended ones, then the
     /// added ones, over what's see-through, before the overlays)
     pub particles: Vec<ParticleBatch>,
+    /// the emitters whose particles the GPU simulates (`particles_gpu`): their steps run before
+    /// the frame's passes, their renderers drawn with the batches above; ignored where the device
+    /// can't (`SceneRenderer::particles_on_gpu`: the game keeps them on the CPU there)
+    pub gpu_particles: Vec<GpuEmitter>,
     /// skinned models in their poses
     pub animated: Vec<Animated>,
     /// rain streaks: (top, bottom) points
@@ -1175,6 +1182,9 @@ pub struct SceneRenderer {
     particle_add: ParticlePipelines,
     particle_emit: ParticlePipelines,
     particle_looks_layout: wgpu::BindGroupLayout,
+    /// the compute pass for the particles the GPU simulates (`Frame::gpu_particles`), where the
+    /// device can (`particles_gpu::can_compute`): none on WebGL 2
+    particle_sim: Option<ParticleSim>,
     sky: [f32; 3],
     output_srgb: bool,
 }
@@ -1662,7 +1672,7 @@ impl SceneRenderer {
             ground_pipeline, ground_cut_pipeline, water_pipeline, water_cut_pipeline, water_absorb_pipeline, water_add_pipeline, water_absorb_cut_pipeline, water_add_cut_pipeline, water_depth_pipeline, water_depth_cut_pipeline, cutting: false, ground_layout, worlds: BTreeMap::new(), extra: vec![], fade: vec![], grass, blades,
             textures: HashMap::new(), meshes: vec![], map_name: None, spot: None, target: None, sprite_buffer: None,
             sprite_draws: vec![], blend_draws: vec![], add_draws: vec![], overlay_draws: vec![], overlay_pipeline,
-            mark_draws: vec![], particle_quad, particle_meshes: HashMap::new(), particle_buffer: None, particle_cutout_draws: vec![], particle_alpha_draws: vec![], particle_add_draws: vec![], particle_emit_draws: vec![], particle_cutout, particle_alpha, particle_add, particle_emit, particle_looks_layout, sky: [0.1, 0.1, 0.1],
+            mark_draws: vec![], particle_quad, particle_meshes: HashMap::new(), particle_buffer: None, particle_cutout_draws: vec![], particle_alpha_draws: vec![], particle_add_draws: vec![], particle_emit_draws: vec![], particle_cutout, particle_alpha, particle_add, particle_emit, particle_looks_layout, particle_sim: crate::particles_gpu::can_compute(device).then(|| ParticleSim::new(device)), sky: [0.1, 0.1, 0.1],
             output_srgb: output.is_srgb(),
         };
         r.add_texture(device, queue, WHITE, &[255, 255, 255, 255], 1, 1, false);
@@ -1893,6 +1903,13 @@ impl SceneRenderer {
 
     pub fn has_particle_mesh(&self, key: &str) -> bool {
         self.particle_meshes.contains_key(key)
+    }
+
+    /// Whether this device simulates particles on the GPU (`Frame::gpu_particles`): compute
+    /// shaders and storage buffers (`particles_gpu::can_compute`); never on WebGL 2, where every
+    /// emitter steps on the CPU.
+    pub fn particles_on_gpu(&self) -> bool {
+        self.particle_sim.is_some()
     }
 
     /// The sun's shadow map, `size` texels a side, bound with the indirect light's probes.
@@ -2654,11 +2671,35 @@ impl SceneRenderer {
                 ParticleBlend::Cutout => &mut self.particle_cutout_draws,
             };
             let mesh = b.mesh.as_deref();
-            push_particles(draws, &b.texture, mesh, first, particles.len() as u32 - first);
+            push_particles(draws, &b.texture, mesh, first, particles.len() as u32 - first, None);
             // what glows of the see-through ones, again into what shines (the cut-out ones
             // write theirs as they're drawn)
             if b.glow > 0.0 && b.blend != ParticleBlend::Cutout {
-                push_particles(&mut self.particle_emit_draws, &b.texture, mesh, first, particles.len() as u32 - first);
+                push_particles(&mut self.particle_emit_draws, &b.texture, mesh, first, particles.len() as u32 - first, None);
+            }
+        }
+        // the GPU's particles: this frame's steps run into the encoder (before every pass),
+        // then a draw a renderer of each emitter in sight, every slot of its copy in its pool
+        // (one with nothing alive draws nothing), in the order the slots are
+        if let Some(sim) = &mut self.particle_sim {
+            sim.prepare(device, queue, encoder, &frame.gpu_particles, &gpu_batch);
+            for e in frame.gpu_particles.iter().filter(|e| e.drawn) {
+                let cap = e.cap.max(1);
+                for (r, (b, _)) in e.renderers.iter().enumerate().take(GPU_DRAWS) {
+                    if !self.textures.contains_key(&b.texture) || b.mesh.as_ref().is_some_and(|m| !self.particle_meshes.contains_key(m)) {
+                        continue;
+                    }
+                    let draws = match b.blend {
+                        ParticleBlend::Alpha => &mut self.particle_alpha_draws,
+                        ParticleBlend::Additive => &mut self.particle_add_draws,
+                        ParticleBlend::Cutout => &mut self.particle_cutout_draws,
+                    };
+                    let mesh = b.mesh.as_deref();
+                    push_particles(draws, &b.texture, mesh, r as u32 * cap, cap, Some(e.key));
+                    if b.glow > 0.0 && b.blend != ParticleBlend::Cutout {
+                        push_particles(&mut self.particle_emit_draws, &b.texture, mesh, r as u32 * cap, cap, Some(e.key));
+                    }
+                }
             }
         }
         if !particles.is_empty() {
@@ -3095,10 +3136,15 @@ impl SceneRenderer {
     /// `pipelines`: a copy of the unit quad a particle (or of its batch's mesh, with the mesh's
     /// pipeline), its batch's texture bound.
     fn draw_particles(&self, pass: &mut wgpu::RenderPass<'_>, pipelines: &ParticlePipelines, draws: &[ParticleDraw], stats: &mut DrawStats) {
-        let Some((buffer, _)) = &self.particle_buffer else { return };
         // which pipeline is set: the quad's (true) or a mesh's
         let mut quad = None;
         for d in draws {
+            // the CPU's instances, or a GPU emitter's pool's
+            let buffer = match d.source {
+                None => self.particle_buffer.as_ref().map(|(b, _)| b),
+                Some(key) => self.particle_sim.as_ref().and_then(|s| s.instances(key)),
+            };
+            let Some(buffer) = buffer else { continue };
             let mesh = match &d.mesh {
                 Some(key) => match self.particle_meshes.get(key) {
                     Some(m) => Some(m),
@@ -3312,16 +3358,16 @@ fn push_draw(draws: &mut Vec<DrawCall>, texture: &str, first: u32, count: u32) {
     draws.push(DrawCall { texture: texture.to_string(), first, count });
 }
 
-/// As `push_draw`, for particles: onto the last run when this one follows it with the same
-/// texture and mesh.
-fn push_particles(draws: &mut Vec<ParticleDraw>, texture: &str, mesh: Option<&str>, first: u32, count: u32) {
+/// As `push_draw`, for particles: onto the last run when this one follows it in the same
+/// buffer with the same texture and mesh.
+fn push_particles(draws: &mut Vec<ParticleDraw>, texture: &str, mesh: Option<&str>, first: u32, count: u32, source: Option<u64>) {
     if let Some(last) = draws.last_mut() {
-        if last.texture == texture && last.mesh.as_deref() == mesh && last.first + last.count == first {
+        if last.texture == texture && last.mesh.as_deref() == mesh && last.source == source && last.first + last.count == first {
             last.count += count;
             return;
         }
     }
-    draws.push(ParticleDraw { texture: texture.to_string(), mesh: mesh.map(str::to_string), first, count });
+    draws.push(ParticleDraw { texture: texture.to_string(), mesh: mesh.map(str::to_string), first, count, source });
 }
 
 #[cfg(test)]
@@ -3405,6 +3451,7 @@ mod tests {
             shapes: vec![],
             glows: vec![],
             particles: vec![],
+            gpu_particles: vec![],
             animated,
             streaks: vec![],
             time: 0.0,
@@ -4202,6 +4249,173 @@ mod tests {
         device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
         let rgba = read.slice(..).get_mapped_range().unwrap().to_vec();
         rgba
+    }
+
+    /// Particles may be simulated on the GPU on a device that does all WebGPU does, never on
+    /// one held to WebGL 2's limits: there an emitter asking for the GPU gets the CPU.
+    #[test]
+    fn the_particles_compute_probe_says_yes_on_webgpu_and_no_on_webgl_2() {
+        use crate::particles_gpu::{backend, can_compute, Backend, Sim};
+        let _turn = turn();
+        match gpu() {
+            Some((device, _)) => {
+                assert!(can_compute(&device));
+                assert_eq!(backend(Sim::Gpu, can_compute(&device)), Backend::Gpu);
+            }
+            None => eprintln!("no GPU here: the particles' compute probe not checked on WebGPU"),
+        }
+        if let Some((device, _)) = webgl_limits() {
+            assert!(!can_compute(&device));
+            assert_eq!(backend(Sim::Gpu, can_compute(&device)), Backend::Cpu);
+        }
+    }
+
+    /// A buffer's floats, read back at once.
+    fn floats_of(device: &wgpu::Device, queue: &wgpu::Queue, buffer: &wgpu::Buffer) -> Vec<f32> {
+        let bytes = buffer.size();
+        let read = device.create_buffer(&wgpu::BufferDescriptor { label: Some("floats read back"), size: bytes, usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        encoder.copy_buffer_to_buffer(buffer, 0, &read, 0, bytes);
+        queue.submit([encoder.finish()]);
+        read.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        let out = bytemuck::cast_slice::<u8, f32>(&read.slice(..).get_mapped_range().unwrap()).to_vec();
+        out
+    }
+
+    /// The GPU's particles step by the CPU step's formulas (`world::vfx_sim`): two spawned into
+    /// slots 0 and 2 of a pool of 4 and run 10 steps over two frames (the second frame's log has
+    /// the steps the first ran too, not run again) are where the CPU's arithmetic puts them,
+    /// written as the renderers draw them (placed by the anchor's frame, turned in radians, the
+    /// flipbook's frame, the batch's part); the one living 0.1 s is gone (no size) and the slots
+    /// never used draw nothing. A new generation empties the pool, and one no frame names is let
+    /// go.
+    #[test]
+    fn gpu_particles_step_by_the_cpu_formulas() {
+        use crate::particles_gpu::{GpuFlipbook, GpuOp, GpuSpawn, GpuValue};
+        let _turn = turn();
+        let Some((device, queue)) = gpu() else {
+            eprintln!("no GPU here: the GPU's particles not stepped");
+            return;
+        };
+        let mut sim = ParticleSim::new(&device);
+        let spawns = vec![
+            GpuSpawn { position: [0.0, 1.0, 0.0], size: 0.2, velocity: [1.0, 2.0, 0.0], lifetime: 0.1, color: [1.0, 0.0, 0.0, 1.0], rotation: 10.0, spin: 90.0, slot: 0, die: 6 },
+            GpuSpawn { position: [0.5, 0.0, 1.0], size: 0.4, velocity: [0.0, 3.0, -1.0], lifetime: 1.0, color: [0.0, 1.0, 0.0, 0.5], rotation: 0.0, spin: -45.0, slot: 2, die: 60 },
+        ];
+        let steps = |n: u64| (0..n).map(|c| (c, if c == 0 { spawns.clone() } else { vec![] })).collect::<Vec<_>>();
+        let mut e = GpuEmitter {
+            key: 9,
+            identity: "test/sparks#3".into(),
+            cap: 4,
+            generation: 0,
+            steps: steps(3),
+            ops: vec![GpuOp::Gravity(GpuValue::Number(-6.0)), GpuOp::Drag(GpuValue::Number(1.2)), GpuOp::ScaleByAge(GpuValue::Curve(vec![[0.0, 1.0], [1.0, 0.5]])), GpuOp::ColourByAge { color: Some([0.0, 0.0, 1.0, 1.0]), alpha: None }],
+            seed: 3,
+            at: [10.0, 0.0, 5.0],
+            right: [0.0, 0.0, -1.0],
+            forward: [1.0, 0.0, 0.0],
+            wind: [0.0; 3],
+            renderers: vec![(ParticleBatch { glow: 2.0, ..particle_batch(ParticleBlend::Additive, &[], 1.0, [1.0; 4]) }, Some(GpuFlipbook { columns: 2, frames: 4, fps: 12.0, looping: false }))],
+            drawn: true,
+        };
+        let run = |sim: &mut ParticleSim, e: &GpuEmitter| {
+            let mut encoder = device.create_command_encoder(&Default::default());
+            sim.prepare(&device, &queue, &mut encoder, std::slice::from_ref(e), &gpu_batch);
+            queue.submit([encoder.finish()]);
+        };
+        run(&mut sim, &e);
+        e.steps = steps(10);
+        run(&mut sim, &e);
+        let got = floats_of(&device, &queue, sim.instances(9).unwrap());
+        assert_eq!(got.len(), 4 * 21);
+        // the CPU's arithmetic, step by step (`particle_op`, then `Particles::end_step`)
+        const DT: f32 = 1.0 / 60.0;
+        let s = spawns[1];
+        let (mut p, mut v, mut size, mut color, mut turned) = (Vec3::from(s.position), Vec3::from(s.velocity), s.size, s.color, s.rotation);
+        for age in 0..10u32 {
+            let t = ((age as f32 / 60.0) / s.lifetime).min(1.0);
+            v.y += -6.0 * DT;
+            v /= 1.0 + 1.2 * DT;
+            size = s.size * (1.0 + (0.5 - 1.0) * t);
+            color = [s.color[0] + (0.0 - s.color[0]) * t, s.color[1] + (0.0 - s.color[1]) * t, s.color[2] + (1.0 - s.color[2]) * t, color[3]];
+            p += v * DT;
+            turned += s.spin * DT;
+        }
+        let (right, forward) = (Vec3::new(0.0, 0.0, -1.0), Vec3::new(1.0, 0.0, 0.0));
+        let world = Vec3::new(10.0, 0.0, 5.0) + right * p.x + Vec3::Y * p.y + forward * p.z;
+        let way = right * v.x + Vec3::Y * v.y + forward * v.z;
+        let batch = gpu_batch(&e.renderers[0].0);
+        let want: Vec<f32> = world.to_array().into_iter().chain([size, size, turned.to_radians()]).chain(way.to_array()).chain(color).chain([0.0, 0.0, 0.5, 0.5]).chain(batch).collect();
+        let slot = |k: usize| &got[k * 21..(k + 1) * 21];
+        for (k, (a, b)) in slot(2).iter().zip(&want).enumerate() {
+            assert!((a - b).abs() < 1e-4, "float {k} of the living one: {a} on the GPU, {b} by the CPU's arithmetic\n{:?}\n{want:?}", slot(2));
+        }
+        for k in [0, 1, 3] {
+            assert_eq!(slot(k)[3..5], [0.0, 0.0], "slot {k}: no size, nothing drawn");
+        }
+        // a new generation: emptied
+        e.generation = 1;
+        e.steps = vec![(0, vec![])];
+        run(&mut sim, &e);
+        assert!(floats_of(&device, &queue, sim.instances(9).unwrap()).chunks(21).all(|i| i[3] == 0.0), "a new generation empties the pool");
+        let mut encoder = device.create_command_encoder(&Default::default());
+        sim.prepare(&device, &queue, &mut encoder, &[], &gpu_batch);
+        assert_eq!(sim.pools(), 0, "a pool no frame names is let go");
+    }
+
+    /// An emitter the GPU simulates draws from its pool where the device can (`particles_on_gpu`):
+    /// two added green ones spawned this frame show where they stand; the same frame again draws
+    /// them again without stepping them twice; out of sight (`drawn` false) nothing is drawn;
+    /// and on WebGL 2's limits there's no compute, so the frame is the one without them.
+    #[test]
+    fn gpu_particles_draw_from_their_pool_where_compute_runs() {
+        use crate::particles_gpu::GpuSpawn;
+        let _turn = turn();
+        let devices: Vec<_> = [gpu(), webgl_limits()].into_iter().flatten().collect();
+        if devices.is_empty() {
+            eprintln!("no GPU here: the GPU's particles not drawn");
+        }
+        for (device, queue) in devices {
+            let mut r = SceneRenderer::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
+            assert_eq!(r.particles_on_gpu(), crate::particles_gpu::can_compute(&device));
+            floor(&mut r, &device);
+            let mut frame = night();
+            let (view_proj, size) = (frame.view_proj, 128u32);
+            let bare = pixels_of(&mut r, &device, &queue, &frame, size);
+            let spots = [Vec3::new(-1.5, 0.3, 0.0), Vec3::new(1.5, 0.3, -1.0)];
+            let spawns: Vec<GpuSpawn> = spots.iter().enumerate().map(|(k, p)| GpuSpawn { position: p.to_array(), size: 0.6, color: [0.0, 0.6, 0.0, 1.0], lifetime: 1.0, slot: 2 * k as u32, die: 60, ..Default::default() }).collect();
+            let emitter = |drawn: bool| GpuEmitter {
+                key: 1,
+                identity: "test/motes#1".into(),
+                cap: 4,
+                generation: 0,
+                steps: vec![(0, spawns.clone())],
+                ops: vec![],
+                seed: 1,
+                at: [0.0; 3],
+                right: [1.0, 0.0, 0.0],
+                forward: [0.0, 0.0, 1.0],
+                wind: [0.0; 3],
+                renderers: vec![(particle_batch(ParticleBlend::Additive, &[], 0.6, [1.0; 4]), None)],
+                drawn,
+            };
+            frame.gpu_particles = vec![emitter(true)];
+            let shown = pixels_of(&mut r, &device, &queue, &frame, size);
+            let again = pixels_of(&mut r, &device, &queue, &frame, size);
+            frame.gpu_particles = vec![emitter(false)];
+            let hidden = pixels_of(&mut r, &device, &queue, &frame, size);
+            for p in spots {
+                let (c, was, twice, out) = (color_at(&shown, view_proj, size, p), color_at(&bare, view_proj, size, p), color_at(&again, view_proj, size, p), color_at(&hidden, view_proj, size, p));
+                if r.particles_on_gpu() {
+                    assert!(c[1] > 120 && c[0] < 20 && c[2] < 20, "a GPU particle shows its green where it stands: {c:?}");
+                    assert_eq!(twice, c, "the same frame again: drawn again, not stepped again");
+                } else {
+                    assert_eq!(c, was, "no compute on WebGL 2: the frame without them");
+                }
+                assert_eq!(out, was, "out of sight: not drawn");
+            }
+        }
     }
 
     /// A 16 x 16 world map at night: a lava band along its west side (a terrain of its own
@@ -5232,14 +5446,17 @@ mod tests {
         assert_eq!(gpu_batch(&b(ParticleBlend::Additive, false, PixelStyle::Dither, 0.0))[2], (PARTICLE_ADDED | PARTICLE_DITHERED) as f32);
         assert_eq!(gpu_batch(&b(ParticleBlend::Cutout, true, PixelStyle::Dither, 2.0)), [3.0, 4.0, PARTICLE_LIT as f32, 0.0]);
         let mut draws = vec![];
-        push_particles(&mut draws, "a", None, 0, 4);
-        push_particles(&mut draws, "a", None, 4, 2);
-        push_particles(&mut draws, "a", Some("ball"), 6, 3);
-        push_particles(&mut draws, "a", Some("ball"), 9, 1);
-        push_particles(&mut draws, "b", Some("ball"), 10, 1);
-        push_particles(&mut draws, "b", Some("ball"), 12, 1);
-        let runs: Vec<_> = draws.iter().map(|d| (d.texture.as_str(), d.mesh.as_deref(), d.first, d.count)).collect();
-        assert_eq!(runs, [("a", None, 0, 6), ("a", Some("ball"), 6, 4), ("b", Some("ball"), 10, 1), ("b", Some("ball"), 12, 1)]);
+        push_particles(&mut draws, "a", None, 0, 4, None);
+        push_particles(&mut draws, "a", None, 4, 2, None);
+        push_particles(&mut draws, "a", Some("ball"), 6, 3, None);
+        push_particles(&mut draws, "a", Some("ball"), 9, 1, None);
+        push_particles(&mut draws, "b", Some("ball"), 10, 1, None);
+        push_particles(&mut draws, "b", Some("ball"), 12, 1, None);
+        // a GPU emitter's pool is a buffer of its own: never one run with the CPU's
+        push_particles(&mut draws, "b", Some("ball"), 13, 2, Some(7));
+        push_particles(&mut draws, "b", Some("ball"), 15, 2, Some(7));
+        let runs: Vec<_> = draws.iter().map(|d| (d.texture.as_str(), d.mesh.as_deref(), d.first, d.count, d.source)).collect();
+        assert_eq!(runs, [("a", None, 0, 6, None), ("a", Some("ball"), 6, 4, None), ("b", Some("ball"), 10, 1, None), ("b", Some("ball"), 12, 1, None), ("b", Some("ball"), 13, 4, Some(7))]);
     }
 
     /// Lit particles take the time of day and the lamps, as the billboards do; on the three test

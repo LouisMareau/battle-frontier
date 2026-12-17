@@ -23,7 +23,12 @@ impl MapEditor {
         let seed = self.vfx_spawned;
         self.vfx_spawned += 1;
         if self.systems.is_none() {
-            self.systems = Some(Effects::from_content(&self.content, self.vfx_quality()).0);
+            let mut fx = Effects::from_content(&self.content, self.vfx_quality()).0;
+            if self.vfx_resolver.can_compute() != self.particles_gpu {
+                self.vfx_resolver = render::particles_gpu::Resolver::new(self.particles_gpu);
+            }
+            crate::vfx_draw::place_on_gpu(&mut fx, &mut self.vfx_resolver);
+            self.systems = Some(fx);
         }
         self.systems.as_mut()?.play(id, params, seed, Anchor::at(at))
     }

@@ -6,6 +6,7 @@ pub mod blades;
 mod gi;
 pub mod grass;
 pub mod map;
+pub mod particles_gpu;
 pub mod scene;
 pub mod shore;
 
