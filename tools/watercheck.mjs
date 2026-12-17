@@ -16,7 +16,7 @@
 // shore's broken foam line going out and back slowly (never jittering), the water's edge drawn
 // back down the beach and coming up it, wetting the sand well up it (water-shore-swash-*.png); the
 // sea's waves and the inland ripples bigger where a gust goes by, near the world's middle and 180
-// cells off, barely changing with no gusts, the waves no faster for it (water-gusts-*.png); water at its surface: its sand bevelled down to deeper water, its edge seen once (no light band across its face), and on the map's edge bevelled down as the land beside it, with no step at their seam (water-shore-bevel.png, water-shore-face.png, water-shore-seam.png); the sea's crests no further apart 5 to 8 cells from the shore than out at sea (water-sea-crests.png); the sea mirroring the sky with no line where water at its surface meets deeper water seen slanting (water-floor-sea-slant.png), the sun's streak on it in steps and wider in the wind (water-sun-streak-*.png, the old glint's water-sun-glint.png), no sky on its foam (water-mirror-foam*.png); foam on the open sea where its waves squeeze the water, staying a moment after a crest has gone by (water-open-foam*.png); the sea's surface moved by its waves, no sky showing through it on the stair of shallows seen low, rising and falling against a cliff (water-waves-sky*.png, water-waves-cliff*.png); at a river's mouth, the river's water turning into the sea's with no line where they meet (water-mouth.png). With --webgl, the page without WebGPU (WebGL 2; the menu waited for
+// cells off, barely changing with no gusts, the waves no faster for it (water-gusts-*.png); water at its surface: its sand bevelled down to deeper water, its edge seen once (no light band across its face), and on the map's edge bevelled down as the land beside it, with no step at their seam (water-shore-bevel.png, water-shore-face.png, water-shore-seam.png); the sea's crests no further apart 5 to 8 cells from the shore than out at sea (water-sea-crests.png); the sea mirroring the sky with no line where water at its surface meets deeper water seen slanting (water-floor-sea-slant.png), the sun's streak on it in steps and wider in the wind (water-sun-streak-*.png, the old glint's water-sun-glint.png), no sky on its foam (water-mirror-foam*.png); foam on the open sea where its waves squeeze the water, staying a moment after a crest has gone by (water-open-foam*.png); the sea's surface moved by its waves, no sky showing through it on the stair of shallows seen low, rising and falling against a cliff (water-waves-sky*.png, water-waves-cliff*.png); at a river's mouth, the river's water turning into the sea's with no line where they meet, its colour seen from above across the 2-cell band either way (water-mouth.png; the sea's swell fading out across the band is pinned by shore.rs's own test, not here). With --webgl, the page without WebGPU (WebGL 2; the menu waited for
 // longer). Screenshots to screenshots/water-*.png (the pick's water-pick-*.png,
 // water-webgl-pick-*.png). Exits 1 when something fails. ANGLE=vulkan in the environment runs
 // WebGL 2 on ANGLE's Vulkan (on a machine where its D3D11 hangs the page before the menu).
@@ -1046,9 +1046,11 @@ try {
   // no gusts). At dusk, looking toward the sun low over the sea (its mirror in the middle of
   // the view), its streak: the warm pixels (red over blue by 40) brighter than most of the
   // water by 25, over the lower part of the view, 4 moments. Its light in steps: of those
-  // pixels, the three fullest of their brightness's bins (4 wide) hold at least STEPS of them
-  // (`waves:1`, the old smooth glint: some a quarter); wider in a full wind than in the calm,
-  // by WIDER. Then at noon, the beach seen slanting: its foam (near white) the same colour
+  // pixels, the three fullest of their brightness's bins (4 wide, at the best of the bins' four
+  // alignments: a step's light sits where the sea's colour under it puts it, and one on a bin's
+  // edge would count as two) hold at least STEPS of them (`waves:1`, the old smooth glint: some
+  // a quarter, whatever the alignment); wider in a full wind than in the calm, by WIDER. Then
+  // at noon, the beach seen slanting: its foam (near white) the same colour
   // with the sky mirrored and without (`waves:1`) within FOAM_SAME a channel, the water
   // round it not (both flat: `waves:3`, the surface where it is)
   const STEPS = 0.4;
@@ -1056,7 +1058,7 @@ try {
   const FOAM_SAME = 8;
   const lumOf = (img, i) => img.rgba[i] * 0.3 + img.rgba[i + 1] * 0.59 + img.rgba[i + 2] * 0.11;
   const streak = async (name) => {
-    const hist = new Array(64).fill(0);
+    const hists = [0, 1, 2, 3].map(() => new Array(65).fill(0));
     let warm = 0;
     let all = 0;
     for (let k = 0; k < 4; k++) {
@@ -1070,7 +1072,7 @@ try {
           const i = (y * img.width + x) * 4;
           if (lums[j] > median + 25 && img.rgba[i] - img.rgba[i + 2] > 40) {
             warm++;
-            hist[Math.min(Math.floor(lums[j] / 4), 63)]++;
+            for (let off = 0; off < 4; off++) hists[off][Math.min(Math.floor((lums[j] + off) / 4), 64)]++;
           }
           all++;
           j++;
@@ -1078,7 +1080,7 @@ try {
       }
       await sleep(300);
     }
-    const top = [...hist].sort((a, b) => b - a).slice(0, 3).reduce((s, v) => s + v, 0);
+    const top = Math.max(...hists.map((hist) => [...hist].sort((a, b) => b - a).slice(0, 3).reduce((s, v) => s + v, 0)));
     return { share: warm / all, steps: warm ? top / warm : 0 };
   };
   const sunward = 'view:55,15,30,241,15';

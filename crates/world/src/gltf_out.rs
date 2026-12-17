@@ -417,7 +417,7 @@ pub fn building_glb(b: &Building, content: &Content, level_height: f32, models: 
 }
 
 /// The sea's colour in a map's file, over ground that isn't water.
-const SEA: &str = "#2463a8";
+const SEA: &str = "#2f7fc4";
 
 /// A whole map: the ground (cell tops in their terrain's colour, cliffs, tall grass, the
 /// water's surface), the props and trees (linked copies of one mesh per prop), the buildings.

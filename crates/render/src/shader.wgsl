@@ -434,9 +434,10 @@ const WAVE_FAR: f32 = 44.0;
 // surface there (yz: x, z), the phase's own as it runs to the land, `sea_k` turns a cell,
 // with its meander's and its noise's (the wobble's two finer noises left out: finer than the
 // half-cell grid draws), none where it heaves in place nearer the shore; the wave's height
-// taken as the same all round (it changes over cells). Light enough for the vertex stage: the
-// shore field's four texels, the floor's four, seven smooth noises (`shore::vertex_wave`,
-// `shore::SeaField::surface_wave` and `surface_slope`)
+// taken as the same all round (it changes over cells); where inland water meets the sea, less
+// and less towards it across the band (`mouth_swell`). Light enough for the vertex stage: the
+// shore field's four texels, the floor's four, the share's four, seven smooth noises
+// (`shore::vertex_wave`, `shore::SeaField::surface_wave` and `surface_slope`)
 fn vertex_wave(rest: vec3<f32>, room: f32) -> vec3<f32> {
     let near = 1.0 - smoothstep(WAVE_NEAR, WAVE_FAR, distance(rest, g.camera.xyz));
     if (room <= 0.0 || near <= 0.0 || g.wind_c.w < 3.5) {
@@ -450,7 +451,7 @@ fn vertex_wave(rest: vec3<f32>, room: f32) -> vec3<f32> {
     let land = select(g.wind.xy, sh.land, dot(sh.land, sh.land) > 0.5);
     let h = depth_under(p, rest.y) * g.world.z;
     let a = min(WATER_AMP * swell(land) / 0.75 * pow(clamp(WAVE_DEEP / max(h, 0.01), 1.0, 2.0), 0.25), 0.5 * BREAK_INDEX * h);
-    let amp = min(a, room) * near;
+    let amp = min(a, room) * near * mouth_swell(mouth_at(p));
     let swirl = fbm_d(pg * 0.22);
     let ph = (sea_phase(d) - g.world.w * 0.38 + swirl.x * 0.8) * TAU;
     let to_land = select(vec2<f32>(0.0), sh.land, dot(sh.land, sh.land) > 0.5);
@@ -1319,7 +1320,8 @@ fn shore_at(p: vec2<f32>) -> Shore {
 
 // where inland water meets the sea at a point of the map (its own cells): how much of the sea
 // its water is (0 inland, 1 the sea's, between them across the band where the two meet,
-// `shore::SHARE_BAND`), from the four nearest cells' centres as `shore_at` reads them, so it
+// `shore::SHARE_BAND`, 2 cells either way; read by `water()` and, its sea half only, by the
+// vertex swell, `mouth_swell`), from the four nearest cells' centres as `shore_at` reads them, so it
 // has no cell's edge; and the two waters it blends, the inland one's terrain and the sea's
 // (`water_color`'s), from whichever of the four says. Only the band's texels say the sea's (b
 // over 0: in a band there is always a water to say, `shore::sea_share_texels`), so -1 there
@@ -1352,13 +1354,21 @@ fn in_mouth(m: Mouth) -> bool {
     return m.s > 0.0 && m.s < 1.0 && m.inland >= 0 && m.sea >= 0;
 }
 
+// how much of the sea's swell moves the water's surface where inland water meets the sea
+// (`vertex_wave`; `shore::mouth_swell`): none on the line between them (a share of a half),
+// all of it `shore::SHARE_BAND` out into the sea, so the swell fades out across the band instead of
+// stopping at the inland water's edge; all of it off a mouth (a bank's bilinear read too)
+fn mouth_swell(m: Mouth) -> f32 {
+    return select(1.0, clamp((m.s - 0.5) * 2.0, 0.0, 1.0), in_mouth(m));
+}
+
 // a water's painted colour, before its grain and what's under it: deep out there, lighter in
 // the shallows (`shoal` levels), in soft painted bands, the sea's darker the deeper it is
 // (`depth` levels)
 fn water_paint(kind: i32, c1: vec3<f32>, c2: vec3<f32>, shoal: f32, depth: f32) -> vec3<f32> {
     var col = mix(c2 * 0.9, c1, washes(smoothstep(0.0, select(2.2, 4.5, kind == 2), shoal)));
     if (kind == 2) {
-        col = mix(col, c1 * 0.72, smoothstep(5.0, 16.0, depth));
+        col = mix(col, c1 * 0.9, smoothstep(5.0, 16.0, depth));
     }
     return col;
 }

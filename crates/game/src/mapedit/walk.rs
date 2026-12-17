@@ -191,11 +191,13 @@ impl Walker {
 
 /// The open map's water as the shader reads it for the sea's moving surface (`vs_water`): its
 /// cells' texture (the ring round it its own edge's: the waves have no room there anyway),
-/// the shore's field over it and each cell's water surface. What a swimmer at the surface bobs
-/// by (`MapEditor::bob`), worked out once while the water stays as it is.
+/// the shore's field over it, the sea's share where inland water meets it and each cell's
+/// water surface. What a swimmer at the surface bobs by (`MapEditor::bob`), worked out once
+/// while the water stays as it is.
 pub(super) struct SeaCache {
     cells: Vec<u8>,
     field: Vec<[f32; 4]>,
+    share: Vec<[f32; 4]>,
     surfaces: Vec<Option<Level>>,
 }
 
@@ -204,7 +206,8 @@ impl SeaCache {
         let cells = world::mesh::cells_texture(map, content, &world::mesh::Alone);
         let kinds: Vec<u8> = content.terrains.iter().map(world::mesh::water_code).chain(std::iter::once(0)).collect();
         let field = render::shore::shore_texels(&cells, map.width + 2, map.height + 2, &kinds);
-        SeaCache { cells, field, surfaces: map.water_surfaces(content) }
+        let share = render::shore::sea_share_texels(&cells, map.width + 2, map.height + 2, &kinds);
+        SeaCache { cells, field, share, surfaces: map.water_surfaces(content) }
     }
 }
 
@@ -224,7 +227,7 @@ impl MapEditor {
         let (fx, fz) = (gx - gx.floor(), gz - gz.floor());
         let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
         let room = lerp(lerp(room(x2, z2), room(x2 + 1, z2), fx), lerp(room(x2, z2 + 1), room(x2 + 1, z2 + 1), fx), fz);
-        let field = render::shore::SeaField { cells: &sea.cells, field: &sea.field, width: self.map.width + 2, height: self.map.height + 2 };
+        let field = render::shore::SeaField { cells: &sea.cells, field: &sea.field, share: &sea.share, width: self.map.width + 2, height: self.map.height + 2 };
         let grid = self.around.origin.unwrap_or([0, 0]).map(|g| g as f32);
         let surface = self.water_surface(pos.x.floor() as i32, pos.z.floor() as i32) as f32 * lh;
         let wind = crate::stage::wind_look(&self.wind_settings()).sea();

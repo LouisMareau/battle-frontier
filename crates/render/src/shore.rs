@@ -600,7 +600,9 @@ fn texels_under(cells: &[u8], width: usize, height: usize, kinds: &[u8], sea: Op
 
 /// How far the sea's share ramps either way from where inland water meets the sea, in cells
 /// (the shader reads the share it makes, `mouth_at`): from none `SHARE_BAND` into the inland
-/// water to all of it as far into the sea, half on the line between them.
+/// water to all of it as far into the sea, half on the line between them. The paint, the
+/// waves and foam blend across all of it; the sea's swell moving the surface across its sea
+/// half only, from none on the line to all of it `SHARE_BAND` out (`mouth_swell`).
 pub const SHARE_BAND: f32 = 2.0;
 
 /// How much of the sea a point `x` cells out from where inland water meets it is (negative
@@ -975,6 +977,19 @@ pub fn vertex_wave(floor: f32, size: f32, phase: f32, room: f32, eye: f32) -> f3
     a.min(room) * near * (phase * std::f32::consts::TAU).sin()
 }
 
+/// How much of the sea's swell moves the water's surface where the sea's share is `share`
+/// (`sea_share`), `mouth` whether it is where inland water meets the sea (the shader's
+/// `in_mouth`): none on the line between them (a share of a half), all of it `SHARE_BAND` out
+/// into the sea, so the swell fades out across the band instead of stopping at the inland
+/// water's edge; all of it off a mouth (the shader's `mouth_swell`).
+pub fn mouth_swell(share: f32, mouth: bool) -> f32 {
+    if mouth {
+        ((share - 0.5) * 2.0).clamp(0.0, 1.0)
+    } else {
+        1.0
+    }
+}
+
 /// The shader's smooth value noise (`noise`): 0 to 1, `hash2` at the lattice's corners.
 pub fn noise(p: [f32; 2]) -> f32 {
     let i = [p[0].floor(), p[1].floor()];
@@ -1047,10 +1062,13 @@ pub fn swell(land: [f32; 2], wind: [f32; 3]) -> f32 {
 
 /// A world map's cells as the shader reads them for its water: the cells' texture (`cells`,
 /// four bytes a texel as `world::mesh::cells_texture` has them) and the shore's field over it
-/// (`shore_texels` of it), `width` by `height` texels, the ring of cells round the map first.
+/// (`shore_texels` of it) and the sea's share where inland water meets it (`sea_share_texels`
+/// of it; empty: no mouth anywhere), `width` by `height` texels, the ring of cells round the
+/// map first.
 pub struct SeaField<'a> {
     pub cells: &'a [u8],
     pub field: &'a [[f32; 4]],
+    pub share: &'a [[f32; 4]],
     pub width: usize,
     pub height: usize,
 }
@@ -1087,6 +1105,21 @@ impl SeaField<'_> {
         (k(0), if len > 0.05 { [way[0] / len, way[1] / len] } else { [0.0; 2] })
     }
 
+    /// How much of the sea's swell moves the surface at `p` (`mouth_swell` of the share read
+    /// as the shader's `mouth_at` reads it: bilinear across the four nearest cells, inland and
+    /// sea from whichever of them says; all of it with no share given).
+    pub fn swell_share(&self, p: [f32; 2]) -> f32 {
+        if self.share.len() != self.width * self.height || self.share.is_empty() {
+            return 1.0;
+        }
+        let (at, f) = Self::four(p);
+        let v = at.map(|c| self.share[self.texel(c)]);
+        let mix = |a: f32, b: f32, t: f32| a + (b - a) * t;
+        let s = mix(mix(v[0][0], v[1][0], f[0]), mix(v[2][0], v[3][0], f[0]), f[1]);
+        let says = |i: usize| v.iter().map(|t| t[i]).fold(0.0f32, f32::max).round() as i32 - 1;
+        mouth_swell(s, s > 0.0 && s < 1.0 && says(1) >= 0 && says(2) >= 0)
+    }
+
     /// How deep (levels) the floor is under `p` on a surface at level `surface`, smoothed across
     /// the four nearest cells, the Abyss DEEP_FULL: the shader's `depth_under`.
     pub fn depth_under(&self, p: [f32; 2], surface: f32) -> f32 {
@@ -1118,7 +1151,7 @@ impl SeaField<'_> {
         let d = heave_line(d + shore_wobble(pg));
         let land = if land[0] * land[0] + land[1] * land[1] > 0.5 { land } else { [wind[0], wind[1]] };
         let floor = self.depth_under(p, surface_y / level_height) * level_height;
-        vertex_wave(floor, swell(land, wind), shore_phase(pg, d, time), room, eye).clamp(-WATER_RISE, WATER_RISE)
+        (vertex_wave(floor, swell(land, wind), shore_phase(pg, d, time), room, eye) * self.swell_share(p)).clamp(-WATER_RISE, WATER_RISE)
     }
 
     /// The slope (along x, z) the sea's waves give the water's surface where they move it, the
@@ -1139,7 +1172,7 @@ impl SeaField<'_> {
         let land = if to_land[0] * to_land[0] + to_land[1] * to_land[1] > 0.5 { to_land } else { [wind[0], wind[1]] };
         let floor = self.depth_under(p, surface_y / level_height) * level_height;
         // the wave's height: its sine's at a quarter turn
-        let amp = vertex_wave(floor, swell(land, wind), 0.25, room, eye);
+        let amp = vertex_wave(floor, swell(land, wind), 0.25, room, eye) * self.swell_share(p);
         let swirl = fbm_d([pg[0] * 0.22, pg[1] * 0.22]);
         let meander = noise_d([pg[0] * MEANDER_CELL + 3.7, pg[1] * MEANDER_CELL + 3.7]);
         let k = if out < -WAVE_HEAVE { sea_k(-d) } else { 0.0 };
@@ -1831,7 +1864,7 @@ mod tests {
             }
         }
         let field = shore_texels(&cells, tw, th, &[0]);
-        let sea = SeaField { cells: &cells, field: &field, width: tw, height: th };
+        let sea = SeaField { cells: &cells, field: &field, share: &[], width: tw, height: th };
         let (d, land) = sea.shore_at([14.5, 6.5]);
         assert!((d + 10.5).abs() < 0.01 && (land[0] + 1.0).abs() < 1e-3 && land[1].abs() < 1e-3, "10.5 cells out, the land west: {d} {land:?}");
         assert!((sea.depth_under([14.5, 6.5], 0.0) - 3.0).abs() < 1e-6, "3 levels deep");
@@ -1854,6 +1887,64 @@ mod tests {
         assert_eq!(sea.surface_wave([14.5, 6.5], [0.0, 0.0], 0.0, lh, 0.0, calm, 1.3, 5.0), 0.0);
         assert_eq!(sea.surface_wave([14.5, 6.5], [0.0, 0.0], 0.0, lh, WATER_RISE, calm, 1.3, WAVE_FAR), 0.0);
         assert_ne!(sea.surface_wave([14.5, 6.5], [40.0, 7.0], 0.0, lh, WATER_RISE, calm, 1.3, 5.0), bob(1.3));
+    }
+
+    /// Where a river meets the sea, the sea's swell fades out across the band instead of
+    /// stopping at the river's edge (`mouth_swell`, `SeaField::swell_share`): none on the line
+    /// between them, more and more out into the sea, all of it SHARE_BAND out and past; the
+    /// surface's height and slope scaled by it, and nothing changed where there's no mouth.
+    #[test]
+    fn the_sea_s_swell_fades_out_across_a_river_mouth() {
+        assert_eq!(mouth_swell(0.5, true), 0.0, "none on the line");
+        assert_eq!(mouth_swell(0.2, true), 0.0, "none in the river");
+        assert_eq!(mouth_swell(1.0, true), 1.0, "all of it at the band's end");
+        assert_eq!(mouth_swell(0.7, false), 1.0, "all of it off a mouth (a bank)");
+        let ramp: Vec<f32> = (0..=10).map(|k| mouth_swell(0.5 + k as f32 * 0.05, true)).collect();
+        assert!(ramp.windows(2).all(|p| p[1] > p[0]), "rising with the share: {ramp:?}");
+        // a river (1: inland) west of map x 7, the sea (2: oceanic) from it, both over a floor
+        // 3 levels down; the ring of cells round the map first, as the shader reads them
+        let (w, h) = (16usize, 6usize);
+        let (tw, th) = (w + 2, h + 2);
+        let mut cells = vec![0u8; tw * th * 4];
+        for z in 0..th {
+            for x in 0..tw {
+                let at = (z * tw + x) * 4;
+                cells[at] = if x < 8 { 1 } else { 2 };
+                cells[at + 1] = (-3i8) as u8;
+                cells[at + 3] = 255;
+            }
+        }
+        let kinds = [0, 1, 2];
+        let field = shore_texels(&cells, tw, th, &kinds);
+        let share = sea_share_texels(&cells, tw, th, &kinds);
+        let sea = SeaField { cells: &cells, field: &field, share: &share, width: tw, height: th };
+        let plain = SeaField { share: &[], ..sea };
+        let at = |x: f32| sea.swell_share([x, 3.5]);
+        assert!(at(7.0).abs() < 1e-6, "none on the line: {}", at(7.0));
+        // (the river past the band is off the mouth: its water has no room to move anyway,
+        // `world::mesh::wave_room`)
+        assert!(at(6.0) == 0.0 && at(5.5) == 0.0, "none in the river's side of the band");
+        assert!(at(8.0) > 0.2 && at(8.0) < 0.8, "partly a cell out: {}", at(8.0));
+        assert!([9.5, 11.0, 13.5].iter().all(|&x| at(x) == 1.0), "all of it SHARE_BAND out and past");
+        let along: Vec<f32> = (0..=30).map(|k| at(7.0 + k as f32 * 0.1)).collect();
+        assert!(along.windows(2).all(|p| p[1] >= p[0]), "rising out to sea: {along:?}");
+        assert!(along.iter().filter(|&&s| s > 0.0 && s < 1.0).count() >= 15, "spread over 1.5 cells and more, not a step: {along:?}");
+        // the surface's height and slope: the plain sea's times the ramp
+        let (lh, calm, eye) = (2.0, [1.0, 0.0, 0.0], 5.0);
+        for x in [7.0, 7.6, 8.2, 8.8, 9.5, 12.0] {
+            let p = [x, 3.5];
+            let (mut most, mut most_plain) = (0.0f32, 0.0f32);
+            for k in 0..160 {
+                let t = k as f32 / 60.0;
+                let (y, y0) = (sea.surface_wave(p, [0.0, 0.0], 0.0, lh, WATER_RISE, calm, t, eye), plain.surface_wave(p, [0.0, 0.0], 0.0, lh, WATER_RISE, calm, t, eye));
+                assert!((y - y0 * at(x)).abs() < 1e-6, "{x}: {y} against {y0}");
+                (most, most_plain) = (most.max(y.abs()), most_plain.max(y0.abs()));
+            }
+            assert!(most_plain > WATER_AMP * 0.5, "{x}: the plain sea heaves there ({most_plain})");
+            assert!((most - most_plain * at(x)).abs() < 1e-6, "{x}: its height ramps with the share, {most} of {most_plain}");
+            let (s, s0) = (sea.surface_slope(p, [0.0, 0.0], 0.0, lh, WATER_RISE, calm, 1.0, eye), plain.surface_slope(p, [0.0, 0.0], 0.0, lh, WATER_RISE, calm, 1.0, eye));
+            assert!((s[0] - s0[0] * at(x)).abs() < 1e-6 && (s[1] - s0[1] * at(x)).abs() < 1e-6, "{x}: its slope too");
+        }
     }
 
     /// The moved surface's slope (`SeaField::surface_slope`, the shader's `lift`) is the slope
@@ -1882,7 +1973,7 @@ mod tests {
             }
         }
         let field = shore_texels(&cells, tw, th, &[0]);
-        let sea = SeaField { cells: &cells, field: &field, width: tw, height: th };
+        let sea = SeaField { cells: &cells, field: &field, share: &[], width: tw, height: th };
         let (lh, calm, eye) = (2.0, [0.0, 1.0, 0.3], 5.0);
         let amp = vertex_wave(3.0 * lh, swell([-1.0, 0.0], calm), 0.25, WATER_RISE, eye);
         let tau = std::f32::consts::TAU;
