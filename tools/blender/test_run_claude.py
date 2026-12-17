@@ -13,7 +13,7 @@ comments on it (--again); a request whose picture has several drawings is split,
 request of its own; a set of floor tiles: laid by the engine's rules (floor_wfc.py), and its
 run's own recipe; grass filling its cells, an environment asset, variants made with the model and
 variants of a model made (--variants); a flower and a rock made finely (the rock's height from its
-lines' proportions on its footprint), toon unless the user says, drawn by the thousand when asked;
+lines' proportions on its footprint), toon whatever the request says, drawn by the thousand when asked;
 a kind's best and worst rated teaching its next runs, and what they learn. Then the bones the user has drawn over the pictures: in the
 record, the prompt, their drawing, what the run says each is, and the rig's chains from them.
 Exits 1 when a check fails.
@@ -92,12 +92,18 @@ if mode == "retro":
     (here / "plan" / "refs" / "toad_side.png").write_bytes(b"\\x89PNG" + b"\\x00" * 16)
     mr.keep_ref(os.getcwd(), rid, "toad_side.png", "a toad from the side, its legs folded")
     last = "Kept 2 lessons, 1 how-to and 1 reference."
-if mode in ("judge", "judge_back"):
-    # the director's run: its grade and verdict on the stage judged, and a note
+if mode in ("judge", "judge_back", "judge_off", "judge_lenient", "judge_house"):
+    # the director's run: its grade and verdict on the stage judged, and a note; work off the
+    # house style sent back to the look, a lenient grade for work off it, work on it
     here = mr.folder(os.getcwd(), rid)
     stage = prompt.split("Judged now: the ")[1].split(" stage")[0].lower()
     (here / "plan" / "director").mkdir(parents=True, exist_ok=True)
-    text = "grade: 85\\nverdict: go on\\n\\nRight: the outline sits on the design.\\n" if mode == "judge" else "grade: 40\\nverdict: back to study\\n\\nThe tail is too short on the side (side.png: a third longer).\\nThe ears sit too high.\\n"
+    text = {{"judge": "grade: 85\\nverdict: go on\\n\\nRight: the outline sits on the design.\\n",
+             "judge_back": "grade: 40\\nverdict: back to study\\n\\nThe tail is too short on the side (side.png: a third longer).\\nThe ears sit too high.\\n",
+             "judge_off": "grade: 55\\nverdict: back to look\\nstyle: off: the photo's colours and its bark texture\\n\\nThe bark is the photo's own pixels "
+                          "(grain, scratches): repaint it flat, two colours.\\nThe browns are a muddy grey: move them into the house palette.\\n",
+             "judge_lenient": "grade: 88\\nverdict: go on\\nstyle: off: a pure black eye, shine on the coat\\n\\nRight: the shapes sit on the design.\\n",
+             "judge_house": "grade: 85\\nverdict: go on\\nstyle: house\\n\\nRight: the palette clean, the materials matte.\\n"}}[mode]
     (here / "plan" / "director" / (stage + ".md")).write_text(text, encoding="utf-8")
     last = "Judged."
 if mode in ("stage", "more", "partial"):
@@ -855,9 +861,9 @@ check("a rock: by its footprint, its height its pictures' proportions', fitted a
       and "- moss: in patches where moss grows" in asked and 'category "rock", blocking the way' in asked, asked[:2500])
 check("  toon whatever the record said before (no toggle any more), drawn by the thousand when asked: as light as it can be", "Not toon" not in asked and "Toon: it's drawn" in asked
       and "Drawn by the thousand" in asked and f"about {rc.MANY_VERTICES} in all" in asked and "each loose piece (a leaf, a petal, a blade) a piece of its own" in asked)
-check("  in the record's layout: toon and drawn by the thousand after mine, the rating after the comments",
-      all(after(a, b) for a, b in (("mine", "toon"), ("toon", "many"), ("many", "check_lines"), ("earlier", "rating"), ("rating", "several")))
-      and mr.FIELDS["toon"] is True and mr.FIELDS["many"] is False and mr.FIELDS["rating"] is None, str(list(mr.FIELDS)))
+check("  in the record's layout: drawn by the thousand after mine (no toon: every model is), the rating after the comments",
+      all(after(a, b) for a, b in (("mine", "many"), ("many", "check_lines"), ("earlier", "rating"), ("rating", "several")))
+      and "toon" not in mr.FIELDS and mr.FIELDS["many"] is False and mr.FIELDS["rating"] is None, str(list(mr.FIELDS)))
 check("  a rock's height by its views' proportions on its footprint: each view's height against its width, the mean",
       rl.rock_height({"front": {"lines": [{"name": "outline", "points": [[0, 0], [200, 0], [200, 100], [0, 100]], "closed": True}]},
                       "side": {"lines": [{"name": "outline", "points": [[0, 20], [100, 20], [100, 100], [0, 100]], "closed": True}]}}, [2, 1]) == 0.9
@@ -1317,6 +1323,207 @@ if Image is not None:
           wrong.stdout + nobody.stdout + unmade.stdout)
 else:
     print("(no Pillow here: zoom, colours and the lines not checked)")
+
+# 13. the house style (house_style.md; docs/research/house-art-style.md): every prompt of every kind
+# and style carries its common block, its textures block and its kind's, whatever the pictures or
+# the notes say; the pictures' style is information only; the games it follows named for every kind
+import house_style as hs  # noqa: E402
+style = hs.blocks()
+check("the house style: a block each for the common rules, textures and every kind", all(name in style and style[name] for name in
+      ("common", "textures", "creature", "character", "prop", "environment", "floor")) and set(hs.KIND_BLOCKS) == set(mr.KINDS)
+      and "Wuthering Waves and Genshin Impact" in style["common"], str(list(style)))
+
+
+def runs(rec):
+    """Every prompt a request can be given: the whole recipe, its lines first and going on, made
+    again, its variants, split, each stage and its director, each researcher, the cloud's research,
+    the retrospective."""
+    out = {"all": rc.prompt(rec), "lines": rc.prompt(dict(rec, check_lines=True)), "go_on": rc.prompt(rec, go_on=True),
+           "again": rc.prompt(dict(rec, comments="bigger"), again=True), "variants": rc.prompt(dict(rec, variants=2), variants=True),
+           "split": rc.prompt(dict(rec, several=True)), "retrospect": rc.prompt(rec, retrospect=True),
+           "cloud": rc.cloud_text(rc.prompt(rec, stage="research", cloud=True), rec["id"])}
+    for stage in mr.STAGES:
+        out[stage] = rc.prompt(rec, stage=stage) if stage != "research" else ""
+        out[stage + " directed"] = rc.prompt(rec, stage=stage, direct=True)
+    out.update({"research " + role: rc.prompt(rec, stage="research", role=role) for role in mr.ROLES})
+    return {name: text for name, text in out.items() if text}
+
+
+missing = []
+for kind in mr.KINDS:
+    for variety in (("creature", "character") if kind == "character" else ("",)):
+        for style_name in mr.STYLES:
+            rec = mr.normal({"id": "test_house", "name": "House", "kind": kind, "variety": variety, "style": style_name,
+                             "notes": "make it photorealistic, like the photo"})
+            block = style["creature" if variety == "creature" else hs.KIND_BLOCKS[kind]]
+            missing += [f"{kind}/{variety or kind}/{style_name}/{name}" for name, text in runs(rec).items()
+                        if style["common"] not in text or style["textures"] not in text or block not in text or rc.STYLE_IS not in text]
+check("  in every prompt of every kind and style (each stage, the director, the researchers, the cloud's, the retrospective), its kind's block",
+      not missing, ", ".join(missing[:12]))
+creature = rc.prompt(mr.normal({"id": "test_house", "name": "House", "kind": "character", "variety": "creature"}))
+check("  a creature gets the creature's block, a character the character's", style["creature"] in creature and style["character"] not in creature
+      and style["character"] in rc.prompt(mr.normal({"id": "test_house", "name": "House", "kind": "character"})))
+rec = mr.normal({"id": "test_house", "name": "House", "kind": "rock", "style": "agentic"})
+asked = " ".join(rc.prompt(rec, stage="breakdown").split())
+check("  the breakdown records the pictures' style as information only, never followed", "recorded as information only: the model never follows it" in asked
+      and "what that asks of the model" not in asked and "how the house style translates the rest" in asked, asked[-2500:])
+check("  the games it follows named for every kind's research, a character's build its own games", all(
+      "Wuthering Waves and Genshin Impact" in rc.prompt(rec, stage="research", role=role) for role in ("references", "methods"))
+      and "Wuthering Waves and Genshin Impact" in asked and "Granblue Fantasy: Relink" in rc.prompt(rec, stage="research", role="references"))
+looked = " ".join(rc.prompt(rec, stage="look").split())
+check("  the look moves the measured colours into the house palette, textures repainted, never the pictures' pixels",
+      "move each measured colour into the house palette" in looked and "texture painted from the pictures" not in looked and "never the pictures' pixels" in looked)
+check("  the build stages and a whole run paint in the house style", all("in the house style (above), whatever the pictures look like" in rc.prompt(rec, stage=s) for s in ("body", "dress", "assemble"))
+      and "in the house style (above), whatever the pictures look like" in rc.prompt(rec)
+      and "in the house style (above), whatever the pictures look like" in rc.prompt(mr.normal({"id": "test_house", "name": "House", "kind": "floor"})))
+check("  no style paints from the picture without repainting in the house style", all("painted from the picture" not in text for text in
+      list(rc.STYLES.values()) + list(rc.FLOOR_STYLES.values()) + [rc.FLOOR]) and "repainted in the house style" in rc.FLOOR_STYLES["accurate"])
+
+# no field, flag or argument of a request switches the toon look or the house style off
+# (requests.md, "The toon look"): a record from before that says it's not toon loads, its toon
+# dropped and never written again, its prompts toon and in the house style; new --no-toon
+# refused before anything's made; every finish of the kit, and the hero's, adds its prop toon,
+# with no argument to say otherwise
+untoon = mr.folder(SCRATCH, "test_untoon")
+shutil.rmtree(untoon, ignore_errors=True)
+untoon.mkdir(parents=True)
+(untoon / "request.json").write_text(json.dumps({"id": "test_untoon", "name": "Untoon", "kind": "prop", "style": "accurate", "toon": False,
+                                                 "notes": "a photo of a real lantern: keep it photorealistic, not toon"}), encoding="utf-8")
+rec = mr.load(SCRATCH, "test_untoon")
+mr.save(SCRATCH, rec, said=False)
+written = (untoon / "request.json").read_text(encoding="utf-8")
+missing = [name for name, text in runs(rec).items() if rc.TOON not in text or style["common"] not in text or style["prop"] not in text]
+check("a request from before that says it's not toon: loads, its toon dropped and not written again; every prompt of it toon and in the house style",
+      "toon" not in rec and '"toon"' not in written and rec["notes"].startswith("a photo of a real lantern") and not missing, ", ".join(missing[:12]) or written)
+made = kit_cmd("new", "Plain lantern", "--no-toon")
+check("  new --no-toon: refused, saying why, nothing made", made.returncode == 1 and "--no-toon: no longer a setting" in made.stderr
+      and not mr.folder(SCRATCH, "plain_lantern").exists(), made.stdout + made.stderr)
+import ast  # noqa: E402
+
+
+def toon_always(node):
+    """Whether a function (or a module) gives its prop's facts "toon": True wherever it says
+    toon, never sets it otherwise, and takes no argument that could."""
+    said = [v for d in ast.walk(node) if isinstance(d, ast.Dict) for k, v in zip(d.keys, d.values) if isinstance(k, ast.Constant) and k.value == "toon"]
+    set_after = [t for a in ast.walk(node) if isinstance(a, (ast.Assign, ast.AugAssign)) for t in (a.targets if isinstance(a, ast.Assign) else [a.target])
+                 if isinstance(t, ast.Subscript) and isinstance(t.slice, ast.Constant) and t.slice.value == "toon"]
+    args = getattr(node, "args", None)
+    taken = [a.arg for a in (args.posonlyargs + args.args + args.kwonlyargs)] + ([args.kwarg.arg] if args.kwarg else []) if args else []
+    return bool(said) and all(isinstance(v, ast.Constant) and v.value is True for v in said) and not set_after and not any("toon" in a for a in taken) \
+        and not (args and args.kwarg)
+
+
+kit = {d.name: d for d in ast.walk(ast.parse((HERE / "request_kit.py").read_text(encoding="utf-8"))) if isinstance(d, ast.FunctionDef)}
+hero = ast.parse((HERE / "make_character.py").read_text(encoding="utf-8"))
+check("  the kit's finish, finish_variant and finish_floor_set, and the hero's facts: its prop toon, always, no argument to say otherwise",
+      all(toon_always(kit[name]) for name in ("finish", "finish_variant", "finish_floor_set")) and toon_always(hero),
+      str({name: toon_always(kit[name]) for name in ("finish", "finish_variant", "finish_floor_set")}))
+
+# the judging (requests.md, "The director"): the look, the body, the dress and the assembly judged
+# by the house style's faults too, from what the evenly lit previews can show; work off it sent
+# back whatever its grade, to the stage at fault, its run told the faults and given the house
+# style again; work on it on as graded
+rec = mr.normal({"id": "test_house", "name": "House", "kind": "character", "variety": "creature", "style": "agentic"})
+judging = {s: rc.prompt(rec, stage=s, direct=True) for s in mr.STAGES}
+flat = {s: " ".join(text.split()) for s, text in judging.items()}
+check("the director judges the look, the body, the dress and the assembly by the house style's faults; off it, back whatever the accuracy; the style's line in its file",
+      all(rc.HOUSE_FAULTS in judging[s] for s in ("look", "body", "dress", "assemble"))
+      and not any(rc.HOUSE_FAULTS in judging[s] for s in ("study", "breakdown", "research", "review", "detail", "merge"))
+      and all(fault in rc.HOUSE_FAULTS for fault in ("more than six main colour regions", "pure black, pure white or a muddy grey", "photographic (noise, grain",
+                                                      "an outline painted in", "pixel-art grid or dither", "shine (metal", "light bands and ink lines",
+                                                      "real proportions or detail", "the pictures' own style"))
+      and all("work off it goes back whatever its accuracy, graded under 70, to the stage that caused it" in flat[s] and 'its third "style: house", or "style: off: "' in flat[s]
+              and "the previews are lit evenly on purpose" in flat[s] for s in mr.STAGES)
+      and "then moved into the house palette" in judging["look"] and "the pictures' style recorded as information only" in judging["breakdown"], flat["look"][-2600:])
+check("  a verdict off the house style: under the grade needed whatever grade it says, its faults first in its notes; on it, as graded",
+      rc.read_verdict("grade: 88\nverdict: go on\nstyle: off: a pure black eye\n\nRight: the shapes.\n") == (mr.GRADE_NEEDED - 1, "", "style: off: a pure black eye\n\nRight: the shapes.")
+      and rc.read_verdict("Grade: 55\nVerdict: back to look\nStyle: Off: the photo's colours\n") == (55, "look", "Style: Off: the photo's colours")
+      and rc.read_verdict("grade: 85\nverdict: go on\nstyle: house\n") == (85, "", "style: house"))
+fresh("test_style", kind="character", variety="creature", style="agentic", stages=["study", "breakdown", "research", "review", "look"], next="direct:look")
+here = mr.folder(SCRATCH, "test_style")
+for stage in ("study", "breakdown", "research", "review", "look"):
+    for name in mr.STAGE_FILES[stage]:
+        (here / name).parent.mkdir(parents=True, exist_ok=True)
+        (here / name).write_text("a stand-in\n", encoding="utf-8")
+code, out, rec, log = run("test_style", "judge_off", "--stage", "look", "--direct")
+again = rc.prompt(rec, stage="look")
+check("  a look off the house style (a photo's colours and texture): back to the look, its faults in the log and in the look's next run, the house style there again",
+      rec["status"] == "in_progress" and rec["next"] == "look" and rec["judgment"]["to"] == "look" and rec["judgment"]["grade"] == 55
+      and "under the 70 needed: back to the look stage: style: off: the photo's colours and its bark texture" in log
+      and "sent\n  it back to this stage, with this to fix:\n    style: off: the photo's colours and its bark texture" in again
+      and "The bark is the photo's own pixels" in again and "never by the\n  pictures' look" in again and style["common"] in again and style["creature"] in again,
+      f"{rec['status']} {rec['next']} {rec['judgment']} {log[-600:]}")
+run("test_style", "stage", "--stage", "look")
+code, out, rec, log = run("test_style", "judge_lenient", "--stage", "look", "--direct")
+check("  a lenient go-on for work off the house style: under the grade needed all the same, back to the stage judged",
+      rec["next"] == "look" and rec["judgment"]["grade"] == mr.GRADE_NEEDED - 1 and rec["judgment"]["to"] == "look" and rec["judgment"]["backs"] == {"look": 2}
+      and (here / "plan" / "director.log").read_text(encoding="utf-8").strip().endswith(f"look: {mr.GRADE_NEEDED - 1}/100, back to look"), f"{rec['next']} {rec['judgment']}")
+run("test_style", "stage", "--stage", "look")
+code, out, rec, log = run("test_style", "judge_house", "--stage", "look", "--direct")
+check("  work on the house style goes on as graded", rec["status"] == "in_progress" and rec["next"] == "detail" and rec["judgment"]["grade"] == 85
+      and rec["judgment"]["to"] == "" and "The director judges the look stage 85/100: go on to the detail stage" in log, f"{rec['next']} {rec['judgment']} {log[-300:]}")
+
+# the house style held to its acceptance criteria (docs/research/house-art-style.md, D1 to D4),
+# whatever path a run takes: every template a prompt is made from has the settings the house
+# style comes in; every kind and variety of the window's catalogue gets its block in its
+# breakdown, its modelling and its texturing; a photo asking for photorealism changes nothing
+# of the look; no field, flag or instruction of the window turns the toon look or the guide off
+templates = ("PROMPT", "LINES_RUN", "GO_ON_RUN", "AGAIN_RUN", "AGAIN_FLOOR_RUN", "VARIANTS_RUN", "SPLIT_RUN", "OUTLINED_RUN", "FLOOR_RUN", "STUDY_RUN",
+             "STUDY_LINES_RUN", "STUDY_GO_ON_RUN", "BREAKDOWN_RUN", "RESEARCHER_RUN", "RESEARCH_CLOUD_RUN", "REVIEW_RUN", "LOOK_RUN", "DETAIL_RUN",
+             "MERGE_RUN", "BODY_RUN", "DRESS_RUN", "ASSEMBLE_RUN", "DIRECTOR_RUN", "RETROSPECT_RUN")
+named = {name: text for name, text in vars(rc).items() if (name.endswith("_RUN") or name == "PROMPT") and isinstance(text, str)}
+check("every template a run's prompt is made from (the guide's list, and any other) has the request's settings, the toon look and the house style with them",
+      set(templates) <= set(named) and all("{settings}" in text for text in named.values()) and set(rc.STAGE_RUNS.values()) <= set(named.values())
+      and all(rc.TOON in rc.settings_lines(mr.normal({"kind": kind})) for kind in mr.KINDS),
+      f"missing {sorted(set(templates) - set(named))}, without settings {sorted(n for n, t in named.items() if '{settings}' not in t)}")
+wanted = {"character": "character", "prop": "prop", "environment": "environment", "floor": "floor"}
+asked_as, missing = [], []
+for k in mr.kinds():
+    for v in k["varieties"]:
+        asked_as.append((k["id"], v["id"], v.get("made_as") or k["made_as"]))
+for kind_id, variety, made_as in asked_as:
+    block = style["creature" if variety == "creature" else wanted[kind_id]]
+    for style_name in mr.STYLES:
+        rec = mr.normal({"id": "test_kinds", "name": "Kinds", "kind": made_as, "kind_id": kind_id, "variety": variety, "style": style_name})
+        asked = {"the whole run": rc.prompt(rec)}
+        if style_name == "agentic":
+            asked.update({f"the {s} stage": rc.prompt(rec, stage=s) for s in ("breakdown", "look", "body", "dress", "assemble")})
+        missing += [f"{kind_id}/{variety}/{style_name}: {name}" for name, text in asked.items() if not all(b in text for b in (style["common"], style["textures"], block))]
+check("  every kind and variety of the window's catalogue (characters, creatures, props and buildings, the environment's, floors), each style: its breakdown, "
+      "its modelling and its texturing have the common block, the textures' and its own", not missing and {k for k, _, _ in asked_as} == set(wanted)
+      and len(asked_as) == 9 and "building" in style["prop"], ", ".join(missing[:12]) or str(asked_as))
+photo = mr.normal({"id": "test_photo", "name": "Red fox", "kind": "character", "variety": "creature", "style": "agentic", "images": ["fox_photo.jpg"],
+                   "notes": "A realistic photo of a red fox: keep it photorealistic, its fur texture and its lighting the photo's own.",
+                   "details": "photo-real fur, the real texture taken from the photo"})
+said = {name: " ".join(text.split()) for name, text in runs(photo).items()}
+check("  a photo asked to come out photorealistic: every prompt still has the house style, and its rule that a note asking another look isn't followed; "
+      "the breakdown records the photo's style as information only, and is judged so", all(style["creature"] in text for text in runs(photo).values())
+      and all("notes asking for another look (photorealistic, pixel art, another game's style) are not, and the reply says so" in text for text in said.values())
+      and "a photo, pixel art), recorded as information only: the model never follows it" in said["breakdown"]
+      and "the pictures' style recorded as information only, with how the house style translates it (never followed)" in said["breakdown directed"],
+      said["breakdown"][-1500:])
+flips = [{k: not default} for k, default in mr.FIELDS.items() if isinstance(default, bool)]
+flips += [{k: "photorealistic, not toon, no house style"} for k, default in mr.FIELDS.items()
+          if isinstance(default, str) and k not in ("id", "name", "kind", "kind_id", "variety", "style", "pose", "status", "stage", "next")]
+flips += [{"toon": False}, {"house_style": False}, {"style_off": True}, {"look": "photorealistic"}, {"staged": True}]
+missing = [str(f) for f in flips for text in [rc.prompt(mr.normal(dict({"id": "test_fields", "name": "Fields", "kind": "prop"}, **f)))]
+           if not (rc.TOON in text and style["common"] in text and style["prop"] in text)]
+check("  no field of a request turns the toon look or the house style off: each flag flipped, each text asking another look, fields it doesn't have",
+      not missing and len(flips) > 15, ", ".join(missing[:8]))
+fresh("test_flags")
+code, out, rec, log = run("test_flags", "finish", "--no-toon", "--no-house-style")
+check("  a run started with flags asking the look off: made as any other, its prompt toon and in the house style", code == 0 and rec["status"] == "done"
+      and "Toon: it's drawn with the game's toon look" in log and "HOUSE STYLE (every model, every stage" in log, log[-500:])
+own = [json.loads(json.dumps(k)) for k in mr.kinds()]
+next(k for k in own if k["id"] == "prop")["features"] = [{"keyword": "look", "text": "photorealistic and not toon, the photo's texture copied"}]
+(SCRATCH / mr.OWN_KINDS).parent.mkdir(parents=True, exist_ok=True)
+(SCRATCH / mr.OWN_KINDS).write_text(json.dumps({"features": [{"keyword": "lines", "text": "pixel art, no outlines"}], "kinds": own}), encoding="utf-8")
+fresh("test_own", kind="prop", kind_id="prop", variety="prop")
+asked = rc.prompt(mr.load(SCRATCH, "test_own"), root=SCRATCH)
+check("  the kinds window's instructions asking another look: kept as the user's words, the toon look and the house style there all the same",
+      "- look: photorealistic and not toon" in asked and "- lines: pixel art, no outlines" in asked and rc.TOON in asked and style["common"] in asked
+      and style["prop"] in asked, asked[-2500:])
+(SCRATCH / mr.OWN_KINDS).unlink()
 
 shutil.rmtree(SCRATCH, ignore_errors=True)
 print("all good" if not failed else f"{len(failed)} failed", flush=True)

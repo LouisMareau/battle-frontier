@@ -336,10 +336,8 @@ pub(super) struct ModelRequest {
     /// the design is the user's own, or licensed to them: its model goes to content/ (the
     /// public game); else to temporary/ (never committed)
     pub mine: bool,
-    /// drawn with the toon look (its prop's `toon`): the game's style, always (kept for records
-    /// from before the window's toggle went; the kit adds every prop toon)
-    #[serde(skip_serializing)]
-    pub toon: bool,
+    // (no `toon`: every model is drawn with the toon look, in the house style, and the kit adds
+    // every prop toon; a record from before that has one is read without it)
     /// drawn by the thousand (meadows, procedural ground, with grass and flowers): made as light
     /// as it can be
     pub many: bool,
@@ -430,7 +428,6 @@ impl Default for ModelRequest {
             variants: 0,
             vary: String::new(),
             mine: false,
-            toon: true,
             many: false,
             check_lines: false,
             stage: String::new(),
@@ -727,7 +724,7 @@ impl Requests {
 
 /// The requests in their folder, the window, the pictures' thumbnails.
 mod desk {
-    use std::collections::HashMap;
+    use std::collections::{BTreeSet, HashMap};
     use std::path::{Path, PathBuf};
     use std::sync::{mpsc, Arc, Mutex};
     use std::time::SystemTime;
@@ -3279,7 +3276,9 @@ mod desk {
                     ui.end_row();
                 }
                 if params.contains(&Param::Style) {
-                ui.label("Style");
+                ui.label("Style").on_hover_text(
+                    "How detailed the mesh is, nothing else: every model comes out in the game's one house style (cel-shaded fantasy, tools/blender/house_style.md), whatever the style, the pictures or the notes",
+                );
                 ui.horizontal(|ui| {
                     ui.selectable_value(&mut r.style, Style::Smooth, "smooth").on_hover_text("Rounded, smooth shaded");
                     ui.selectable_value(&mut r.style, Style::LowPoly, "low-poly").on_hover_text("Few faces, flat shaded");
@@ -4662,6 +4661,26 @@ mod desk {
             self.desk.list.iter().filter(|r| r.status == Status::Waiting).count()
         }
 
+        /// The props the requests made (each one's prop and its variants', every tile of a set
+        /// of floor tiles): always drawn with the game's toon look, the asset browser's toon
+        /// tag locked on for them (requests.md, "The toon look"). The requests are read first
+        /// when the window hasn't been opened yet.
+        pub fn made_props(&mut self, content: &Content) -> BTreeSet<String> {
+            let d = &mut self.desk;
+            if !d.loaded {
+                d.reload();
+            }
+            let mut out = BTreeSet::new();
+            for r in d.list.iter().filter(|r| !r.prop.is_empty()) {
+                out.insert(r.prop.clone());
+                out.extend(r.variant_props.iter().cloned());
+                if let Some(set) = world::floors::set_of(content, &r.prop) {
+                    out.extend(content.props.iter().filter(|p| p.floor.as_ref().is_some_and(|f| f.set == set)).map(|p| p.id.clone()));
+                }
+            }
+            out
+        }
+
         /// A line being drawn in the Bones window or the Outlines window: Escape and Backspace
         /// are its.
         pub fn drawing_on_picture(&self) -> bool {
@@ -4921,14 +4940,16 @@ mod tests {
         assert_eq!((grass.kind, about(&grass)), (Kind::Grass, "grass · 2 × 1 cells, 0.4 tall · smooth · 2 variants".to_string()));
         let rock: ModelRequest = serde_json::from_str(r#"{ "kind": "environment", "variants": 1 }"#).unwrap();
         assert_eq!(about(&rock), "environment · 1 cells · smooth · 1 variant");
-        // a rock by its footprint, a flower rated, a model not toon (none of it in a short record:
-        // toon)
+        // a rock by its footprint, a flower rated; a record from before that says it's not toon:
+        // read without it, never written again (every model is toon, in the house style)
         let boulder: ModelRequest = serde_json::from_str(r#"{ "kind": "rock", "cells": [2, 1], "rating": 85, "toon": false, "many": true }"#).unwrap();
         assert_eq!((boulder.kind, about(&boulder)), (Kind::Rock, "rock · about 2 × 1 cells · smooth · rated 85".to_string()));
         assert!(details(&boulder).contains("Footprint: about 2 × 1 cells") && !details(&boulder).contains("Height") && !details(&boulder).contains("toon"), "toon isn't a setting any more");
         assert!(details(&boulder).contains("Drawn by the thousand") && details(&boulder).contains("Rated 85 of 100"));
+        let unsaid: ModelRequest = serde_json::from_str(r#"{ "kind": "rock", "cells": [2, 1], "rating": 85, "many": true }"#).unwrap();
+        assert!(boulder == unsaid && !content::to_text(&boulder).contains("toon"), "an old record's toon: read as if it weren't there, not written");
         let daisy: ModelRequest = serde_json::from_str(r#"{ "kind": "flower", "height": 0.3 }"#).unwrap();
-        assert_eq!((daisy.kind, daisy.toon, daisy.many, daisy.rating, about(&daisy)), (Kind::Flower, true, false, None, "flower · 0.3 cells · smooth".to_string()));
+        assert_eq!((daisy.kind, daisy.many, daisy.rating, about(&daisy)), (Kind::Flower, false, None, "flower · 0.3 cells · smooth".to_string()));
         let varies = |k: Kind| kinds::default_params(k).contains(&kinds::Param::Variants);
         assert!(varies(Kind::Flower) && varies(Kind::Rock) && varies(Kind::Tree) && !varies(Kind::Character) && Kind::Rock.strewn() && !Kind::Character.strewn() && !Kind::Floor.strewn());
         assert!(content::to_text(&grass).contains("  \"kind\": \"grass\",\n") && content::to_text(&rock).contains("  \"kind\": \"environment\",\n"));

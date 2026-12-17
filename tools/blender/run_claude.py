@@ -21,7 +21,8 @@ pictures, within the request's room for them); the review, the lead's, asks for 
 pass of them when something's missing, else compiles what they found. After each stage the
 director's run (--direct) judges its work against the artwork, 0 to 100: under the grade
 needed (model_requests.py's GRADE_NEEDED) the work goes back to the stage at fault, its run
-told what to fix; the record's "next" says what the editor starts. Its agents run on Sonnet,
+told what to fix, and so does work off the house style ("style: off"), whatever its grade;
+the record's "next" says what the editor starts. Its agents run on Sonnet,
 its director on Opus, unless --model says.
 
 A request whose pictures hold several drawings of the same kind of asset ("several", the
@@ -86,6 +87,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import house_style as hs  # noqa: E402
 import model_requests as mr  # noqa: E402
 import request_lines as rl  # noqa: E402
 
@@ -151,11 +153,14 @@ LINES = """- before building, tell the design from the drawing (requests.md, "Th
   shows as dark and light blobs curving round it, with white glints; rim light, shading,
   shadows, glow halos, a tint from the light or the background), the artist's ways (outlines,
   ink lines, cel-shading bands, brush texture, sparkles, motion lines, perspective) and what's
-  around it (the background, text, other creatures, its shadow on the ground). Shine and
+  around it (the background, text, other creatures, its shadow on the ground). A photo's
+  drawing is its grain and noise, blur and lens, colour grade, real gloss, wear and dirt;
+  pixel art's, its pixel grid, staircase edges and dither. Shine and
   reflections make a glossy material, a glow a glowing one, never pale or dark patches; a
   part's colour is its lit tone, neither its shine nor its shade (python
   tools/blender/model_requests.py colours {id} PICTURE X0 Y0 X1 Y1 lists a box's main
-  colours). What the notes or the details say a thing is, it is. Write both lists as comments
+  colours), then moved into the house palette (the house style above). What the notes or the
+  details say a thing is, it is; the look is always the house style's. Write both lists as comments
   at the top of model.py before any shape, and say in the reply what you took for the drawing;
 - draw the design's lines over each picture (requests.md, "Lines and profiles"): write
   private/requests/{id}/lines.json with each picture's outline (a closed line named
@@ -202,7 +207,7 @@ MODEL = """- write private/requests/{id}/model.py with tools/blender/request_kit
   moves is painted for it (requests.md, "The wind"): kit.fur paints its strands; a plant (its
   leaves, stalks, petals) in ONE kit.plant_wind call with all its moving parts, stalks as stems;
   kit.wind for what moves apart (hair, a cloth, a tail's tuft); nothing else;
-- render it: python tools/blender/run_request.py {id} (it lays the lines on the model too)
+{house_build}- render it: python tools/blender/run_request.py {id} (it lays the lines on the model too)
 - compare private/requests/{id}/compare.png and the previews with the pictures (the shapes,
   proportions and colours, not the light: the previews are lit evenly, on purpose); its last
   row has the lines on the model and how far each outline and the model overlap (aim for
@@ -367,12 +372,13 @@ FLOOR = """- the pictures show a floor, a pavement or a tiling (or a part of one
 - build each in model.py with tools/blender/request_kit.py: kit.box and kit.slab for the
   stones, planks and joints, kit.part with remesh=False to join them crisp (its colours, and
   its paint volumes for veins, inlays and markings), kit.editing for bevels and worn edges, or
-  for what's too fine to model a material whose Base Color is an image painted from the
-  picture; the colours measured with
-  python tools/blender/model_requests.py colours {id} PICTURE X0 Y0 X1 Y1; its pattern
+  for what's too fine to model a material whose Base Color is an image repainted in the house
+  style (flat regions, at most a soft gradient; never the picture's pixels); the colours
+  measured with python tools/blender/model_requests.py colours {id} PICTURE X0 Y0 X1 Y1, then
+  moved into the house palette; its pattern
   running right to the edges where the next tile carries it on, then
   kit.floor_tile(job, "Name", [objects], [north, east, south, west], weight=, turns=) for each;
-- lay it out: files = kit.layout(job) lays the set on 8 x 6 cells by the game's rules and
+{house_build}- lay it out: files = kit.layout(job) lays the set on 8 x 6 cells by the game's rules and
   renders it from above (layout.png) and slanting (layout_side.png), printing every edge that
   doesn't fit (none should); then kit.compare(job, files);
 - render it: python tools/blender/run_request.py {id}, and look at layout.png and compare.png
@@ -444,9 +450,18 @@ STUDY_GO_ON_RUN = (HEAD + STAGED + "The lines are drawn and checked: plan its sh
                    + READ + "{directed}{stage_lessons}" + "{lessons}" + CHECKED_LINES
                    + SHAPE_PLAN.replace("the\n  design and the drawing sorted (above)", "the\n  design and the drawing sorted (requests.md, \"The design, not the drawing\")")
                    + RULES.replace("{end}", "End with one line saying what you planned."))
-# the games whose anime style the game's characters aim at: what the breakdown's research plan
-# and the researchers look to for the style's proportions, faces, hair, shading and rigging
+# the games whose anime style the game's characters are built like: what the breakdown's research
+# plan and the researchers look to for a character's proportions, faces, hair and rigging (the
+# look of every kind is the house style's, HOUSE_GAMES: house_style.py)
 STYLE_GAMES = "Granblue Fantasy: Relink, Wuthering Waves, Genshin Impact, Zenless Zone Zero and DragonSword: Awakening"
+HOUSE_GAMES = hs.HOUSE_GAMES
+# what a model's build says of the house style (the run that builds it, and the body, dress and
+# assembly stages)
+HOUSE_BUILD = """- in the house style (above), whatever the pictures look like: each part's colour a flat base
+  colour in the house palette, a texture only where flat colour can't do it and then painted
+  flat and soft, never from the pictures' pixels; matte materials; no shade, light, highlight
+  or outline baked into a colour, a texture or the mesh (the engine draws them);
+"""
 # the breakdown stage: each contoured element of the study cut out enhanced, contoured again
 # precisely and analysed, and the research planned from what it found
 BREAKDOWN_RUN = (HEAD + STAGED + "Break the artwork down, element by element, for the stages after you (it's started already):\n" + READ + "{directed}{stage_lessons}" + """- read plan/shape.md and plan/notes.log, and the lines the study stage made: python
@@ -478,19 +493,25 @@ BREAKDOWN_RUN = (HEAD + STAGED + "Break the artwork down, element by element, fo
 - write private/requests/{id}/plan/breakdown.md, the index: a line per element (its picture,
   its name, its files, its material in a word, and what to model it as: the skin's, a
   detached part, cards, a painted texture), then the style the pictures are drawn in (anime,
-  cartoon, painterly, realistic) and what that asks of the model in a few lines;
+  cartoon, painterly, realistic, a photo, pixel art), recorded as information only: the model
+  never follows it, whatever it is, but the house style above. Say in a few lines what of the
+  pictures is design (the subject, the shapes, the parts, the proportions, where each colour
+  goes) and how the house style translates the rest (their colours moved into its palette,
+  their surfaces repainted flat and soft, their light, grain, lines and texture dropped);
 - write private/requests/{id}/plan/research_plan.md, the plan the researchers follow, a
   section each ("## subject", "## references", "## methods"), each item a question to answer
   with the element it serves: for the subject, what the design is drawn from and what to
   settle about it; for the references, each material and finish to find references of (a
   metal limb: metal items and how their roughness and specular read; a leather pouch: how
   leather is made and how it reflects; cloth, fur, glass, wood likewise) and each view or
-  detail the pictures lack; for the methods, each unusual thing to learn: the style and what
-  it asks (anime proportions, how anime eyes are made and animated, hair and how it's rigged,
-  when that's the style; the game's characters aim at the anime style of {games}: how those
-  games build, shade and rig their characters is the target), and how each material is done
-  in Blender and the kit (a glossy
-  metal, a rough leather, a texture painted from the picture);
+  detail the pictures lack; for the methods, each unusual thing to learn: the house style
+  and what it asks of this model, whatever its kind (the game's look is that of
+  {house_games}: how those games simplify, colour and paint a thing of this kind, a
+  creature, a character, a prop or a building, a rock, a tree or a plant, a floor, is the
+  target; a character's build also looks to {games}: anime proportions, how anime eyes are
+  made and animated, hair and how it's rigged), and how each material is done in Blender and
+  the kit in the house style (a metal told by its colour, a matte leather, a texture
+  repainted flat and soft, never from the picture's pixels);
 - append to plan/notes.log what you're unsure of and what the study's lines got wrong (so
   the study's next run learns), "[breakdown] " lines;
 """ + RULES.replace("{end}", "End with one line saying how many elements you broke down."))
@@ -551,9 +572,12 @@ REFERENCES = """- first, the reference pictures earlier requests kept, each with
   details (how the fur lies, a scale's shape, a claw, a horn's ridges), of the thing the
   design is drawn from (a named one: itself; a made-up one: what it's built from). For each,
   {fetching};
-- a character: two or three pictures of characters from the anime-styled games the look aims
-  at ({games}), kept as references of the style: how their faces, hair, hands and clothes are
-  built in 3D;
+- two or three pictures of things of the same kind (a creature, a character, a prop or a
+  building, a rock, a tree or a plant, a floor) from the games whose look the house style
+  follows ({house_games}), kept as references of the style only, never of the design: how
+  their shapes are simplified, their colours painted and their surfaces kept clean; a
+  character also from the anime-styled games its build looks to ({games}): how their faces,
+  hair, hands and clothes are built in 3D;
 - write private/requests/{id}/plan/research/references.md: each picture kept, with its file in
   plan/refs/ (or its address), what it shows (which view, which detail), where it came from;
   and the views and details you couldn't find;
@@ -569,10 +593,12 @@ METHODS = """- first, the how-tos earlier requests kept (kit calls that worked, 
   how a surface is sculpted to a reference: for each, find a source that says, read it, and
   keep the gist, worked into the kit's own calls where it maps onto them. A picture that
   shows a technique is kept as the references researcher keeps pictures, at most three;
-- the style: the game's characters aim at the anime style of {games}: look up how those
-  games model their characters (proportions, faces and eyes, hair as cards or strands,
-  cloth), shade them (toon ramps, outlines) and rig them (faces, hair, cloth), and what of
-  it the kit can do (requests.md, "The toon look");
+- the style, whatever the kind: the game's look is the house style (above), that of
+  {house_games}: look up how those games model and paint a thing of this kind (its
+  shapes simplified, its palette, its painted textures, no photographic detail) and shade
+  it (toon ramps, outlines), and what of it the kit can do (requests.md, "The toon look");
+  a character's build also looks to {games}: how they model their characters (proportions,
+  faces and eyes, hair as cards or strands, cloth) and rig them (faces, hair, cloth);
 - write private/requests/{id}/plan/research/methods.md: each how-to a few lines, in the order
   the stages will need them, with its source; what you couldn't find;
 """
@@ -603,7 +629,8 @@ CALIBRATED = """- your grades against the user's ratings of the finished models 
 DIRECTED = """- the director judged the {judged} stage's work {grade} of 100 (under the {needed} needed) and sent
   it back to this stage, with this to fix:
 {notes}
-  Fix that first, then do the stage over as below, its files written afresh;
+  Fix that first (a fault of the house style by the house style above, never by the
+  pictures' look), then do the stage over as below, its files written afresh;
 """
 # the director: a run after each stage, judging its work against the artwork; under the grade
 # needed the work goes back to the stage that caused the fault, its run told what to fix
@@ -612,6 +639,17 @@ next once the last has ended (requests.md, "Made in stages"): {stages}; after ea
 director judges its work (this run). The stages share private/requests/{id}/plan/.
 
 """
+# the house style's faults the director grades the look, the body, the dress and the assembly
+# by (house_style.md; docs/research/house-art-style.md, "Acceptance criteria", C1): seen in the
+# colours, the textures, the materials and the shapes, the previews being lit evenly on purpose
+HOUSE_FAULTS = ("none of the house style's faults (above), any one of which sends the work back whatever its accuracy: more than six main "
+                "colour regions; a base colour pure black, pure white or a muddy grey; the pictures' light, shade or colour grade copied into "
+                "a colour; a texture that's photographic (noise, grain, scratches, a fine pattern) or a picture's pixels, or that has shade, "
+                "light, a highlight or an outline painted in; a pixel-art grid or dither; shine (metal, or a glossy finish anywhere but an eye "
+                "or a gem); forms that won't take the engine's light bands and ink lines (a silhouette that isn't clean and closed, a fold "
+                "that should be inked left soft, a surface broken into many small facets); on a creature, real proportions or detail past "
+                "the house style's simplifying (pores, single hairs, a wet look); a look taken from the pictures' own style (a photo's, "
+                "a painting's, pixel art's)")
 DIRECTOR_CRITERIA = {
     "study": ("the lines: each outline on its picture's silhouette (the overlap on lines_PICTURE.png), the parts' lines on the parts; "
               "the front and the side (profiles.png) true to the pictures' proportions (measure: heights in heads, widths against "
@@ -619,16 +657,17 @@ DIRECTOR_CRITERIA = {
     "breakdown": ("every contoured element of the study has its enhanced cutout, its precise contour sitting on the enhanced edge "
                   "(straight runs straight, the corners listed where the edge turns, curves smooth: look at a few NAME_lines.png against "
                   "their NAME.png) and its analysis true to the picture (measure a few: a straight edge called curved, a metal called "
-                  "cloth, a proportion off by a head sends it back); plan/breakdown.md complete, with the style; plan/research_plan.md "
-                  "asking for each material and finish, each missing view and the style's how-tos"),
+                  "cloth, a proportion off by a head sends it back); plan/breakdown.md complete, the pictures' style recorded as information "
+                  "only, with how the house style translates it (never followed); plan/research_plan.md asking for each material and finish, "
+                  "each missing view and the house style's how-tos"),
     "research": ("the subject found is the design's own (not another creature or thing of a like name); the facts true to the pictures "
                  "(the pictures and the user's notes win over the web); the references show what the pictures lack, of the right "
                  "thing (look at each in plan/refs/); the how-tos map onto the kit; the three files complete, their sources given"),
     "review": ("plan/research.md keeps what's right and drops what misleads; a second pass's questions (plan/research/more.md) are "
                "the gaps that matter; nothing the pictures contradict is kept"),
     "look": ("each colour region measured off the pictures (python tools/blender/model_requests.py colours {id} PICTURE X0 Y0 X1 Y1 "
-             "checks one), its lit tone, on the right part, its borders where the pictures put them; materials.py's COLOURS and PAINT "
-             "as plan/look.md has them"),
+             "checks one), its lit tone, then moved into the house palette (its hue kept, clean and saturated), on the right part, its "
+             "borders where the pictures put them; materials.py's COLOURS and PAINT as plan/look.md has them, matte; " + HOUSE_FAULTS),
     "detail": ("every detached part and detail the pictures show is planned (teeth, claws, tufts, a mane, a crest; on a clothed "
                "character, what stands off the body: a jacket's tails, hair, accessories), none invented, each on the right part with "
                "the right bone, within the budget"),
@@ -637,16 +676,16 @@ DIRECTOR_CRITERIA = {
     "body": ("the renders against the pictures (compare.png: the lines on the model and the overlap numbers; the previews): the "
              "silhouette, the proportions and the masses match where the body stage owns them (on a clothed character, the figure in "
              "its fitted clothes; hair, what hangs or stands off the body and accessories are the dress stage's and don't count "
-             "against the body), the colour regions sit right; a primitive left showing through unchanged isn't accurate"),
+             "against the body), the colour regions sit right; a primitive left showing through unchanged isn't accurate; " + HOUSE_FAULTS),
     "dress": ("the detached parts and the detail on the renders against the pictures: the eyes' size and place, the ears, the horns, "
-              "the fur's density and length, the markings; nothing missing, nothing the pictures don't show"),
+              "the fur's density and length, the markings; nothing missing, nothing the pictures don't show; " + HOUSE_FAULTS),
     "assemble": ("the finished model: preview_idle.png and preview_roar.png (nothing torn, the jaw turning the right way, the lips "
                  "meeting at rest), the last compare.png, the prop added (temporary/ or content/) as designed, the reply honest "
-                 "about what was guessed"),
+                 "about what was guessed and what it changed to fit the house style; " + HOUSE_FAULTS),
 }
 DIRECTOR_RUN = (HEAD + STAGED_DIRECTOR + """You are the director of this request, made in stages: after each stage you judge its work
 against the artwork (the user's pictures and notes: the design, never the drawing's light),
-for how accurate it is. Judged now: the {JUDGED} stage.
+for how accurate it is, and whether it keeps the house style. Judged now: the {JUDGED} stage.
 """ + READ + "{stage_lessons}{calibrated}" + """- read what the stages have made so far, as far as they go: plan/shape.md, plan/research/,
   plan/research.md, plan/look.md, plan/detail.md, plan.md, lines.json and the lines drawn
   (lines_PICTURE.png, profiles.png), materials.py, body.py, detail.py, model.py, the renders
@@ -657,8 +696,16 @@ for how accurate it is. Judged now: the {JUDGED} stage.
 - grade it 0 to 100 (100: exactly as the artwork and the notes have it; {needed} and over goes
   on, under {needed} the work goes back). When it goes back, decide which stage starts over:
   the earliest whose work caused the fault ({before}), the stages after it following;
+- the house style (above) is judged as surely as the accuracy, from the colours, the textures,
+  the materials and the shapes (materials.py, the painted textures, the scripts, the renders'
+  colours: the previews are lit evenly on purpose, without the engine's light bands and ink
+  lines): work off it goes back whatever its accuracy, graded under {needed}, to the stage
+  that caused it (the look for the colours, the materials and the textures it planned; the
+  body or the dress for a texture, a material or a shape they made; the study for a
+  creature's proportions);
 - write private/requests/{id}/plan/director/{judged}.md: its first line "grade: N", its second
-  "verdict: go on" or "verdict: back to STAGE", then what's right, then each fault (where it
+  "verdict: go on" or "verdict: back to STAGE", its third "style: house", or "style: off: "
+  and the house style's faults in a few words, then what's right, then each fault (where it
   shows: which picture, line, render or file; what it should be, measured; how to fix it), and
   why that stage. The stage sent back reads it: be exact and complete;
 - append a line to plan/notes.log: "[director] {judged}: N/100, go on", or "[director]
@@ -730,12 +777,18 @@ LOOK_RUN = (HEAD + STAGED + "Plan its colours and its materials (it's started al
   drawing"): a part's colour is its lit tone, neither its shine nor its shade; shine and
   reflections make a glossy material, a glow a glowing one. Measure each region off the
   pictures: python tools/blender/model_requests.py colours {id} PICTURE X0 Y0 X1 Y1 lists a
-  box's main colours (zoom shows a part closer);
-- write private/requests/{id}/plan/look.md: each colour region with its hex and the part it's
+  box's main colours (zoom shows a part closer); then move each measured colour into the
+  house palette (the house style above: clean and saturated, never muddy grey, no pure black
+  or white, at most five main regions and an accent), whatever the pictures are (a photo's
+  colours pushed cleaner); the regions and where they go stay the pictures';
+- write private/requests/{id}/plan/look.md: each colour region with its hex (the house
+  palette's, the measured one beside it) and the part it's
   on (shape.md's names), where its border runs (in cells, from the profiles); the markings and
   the patterns (a belly, a mask, spots, stripes, the eyes, the teeth, the claws), each as a
   paint volume (its shape, size and place in cells, on which part); what's glossy, matte or
-  glowing; what's too fine to model and would be a texture painted from the pictures;
+  glowing (matte unless the house style says, shine only for an eye or a gem); what's too fine
+  to model and would be a texture repainted in the house style (flat regions, at most a soft
+  gradient), never the pictures' pixels;
 - write private/requests/{id}/materials.py, a module the build stages import with
   kit.load("materials"): COLOURS, a dict of each region's name to its hex (or a material dict,
   as kit.part and kit.wrap take colours); PAINT(kit), a function returning a dict of each
@@ -807,7 +860,7 @@ BODY_RUN = (HEAD + STAGED + "Build its body on the plan (it's started already):\
   materials = kit.load("materials"); body = kit.load("body").build(job, kit, materials);
   kit.fit(body, job.height) (or as the settings above fit it); files = kit.previews(job,
   body); kit.compare(job, files). No finish yet: the assemble stage adds it;
-- render it: python tools/blender/run_request.py {id}
+{house_build}- render it: python tools/blender/run_request.py {id}
 - compare private/requests/{id}/compare.png and the previews with the pictures (the shapes,
   proportions, masses and colour regions, not the light: the previews are lit evenly, on
   purpose); its last row has the lines on the model and how far each outline and the model
@@ -838,7 +891,7 @@ DRESS_RUN = (HEAD + STAGED + "Dress the body built: its detached parts and its d
   kit, materials, body), then fit again when the detail changed its height (kit.fit(body +
   detail, job.height)), then the previews and the compare on body + detail; change nothing
   else in it;
-- render it: python tools/blender/run_request.py {id}
+{house_build}- render it: python tools/blender/run_request.py {id}
 - compare compare.png and the previews with the pictures: the details carry the character
   (the eyes' size and place, the ears, the horns, the fur's density and length); change
   detail.py and render again until they match;
@@ -855,8 +908,9 @@ ASSEMBLE_RUN = (HEAD + STAGED + "Put it together, rig it and finish it (it's sta
   and the lines;
 - in model.py: the body and the detail built and fitted as they are; {assemble}the previews,
   and kit.finish(job, kit.parts(), files, reply=...) (with the category and the settings its
-  kind asks, above); its reply for the user: what was guessed (the notes say), what to look at;
-- render it: python tools/blender/run_request.py {id}, and compare: when something's off that
+  kind asks, above); its reply for the user: what was guessed (the notes say), what to look at,
+  what was changed from the pictures to fit the house style;
+{house_build}- render it: python tools/blender/run_request.py {id}, and compare: when something's off that
   another stage owns (a part's shape in body.py, a colour in materials.py, the fur in
   detail.py), fix it there, the small fixes that finish it, never a remake, and say so in
   plan/notes.log ("[assemble] " lines);
@@ -954,7 +1008,8 @@ STYLES = {
     "smooth": "Style: smooth: rounded shapes, smooth shaded (parts with smooth=True, about 6000 triangles in all).",
     "low_poly": "Style: low-poly: few faces, flat shaded (parts with smooth=False, about 800 triangles in all).",
     "accurate": ("Style: accurate: make it match the pictures as closely as you can, whatever that takes: every part, marking and colour "
-                 "of the design (none of the drawing's light, shade or lines), the proportions measured off the pictures. The body is made in "
+                 "of the design (none of the drawing's light, shade or lines; its colours moved into the house palette), the proportions "
+                 "measured off the pictures. Accurate to the design and its shapes, never to the pictures' look. The body is made in "
                  "one skin, in this order (requests.md, \"Accurate\"): 1. block it out: the primitives laid out for every mass (torso, neck, "
                  "head with the upper jaw, limbs, tail, fleshy ears), a scaffold that goes after; 2. kit.wrap(blockout, name, colours) wraps "
                  "one fresh surface over them all, melted, subdivided, dense; 3. sculpt that skin to the profiles (kit.sculpt: grab, "
@@ -962,7 +1017,7 @@ STYLES = {
                  "and not just the scaffold: a primitive left showing through unchanged isn't accurate; 4. what stays detached (the lower "
                  "jaw, teeth, tongue, eyes, lids, claws, horns, plates) as kit.part parts overlapping it, and the detail the skin can't carry "
                  "grown where the pictures show it as curved cards or meshes: kit.cards for tufts of fur, feathers, scales, leaves (kit.fur "
-                 "for a coat of strands), painted colours for patterns. A bigger budget (20000 triangles or more in all). It may take a long "
+                 "for a coat of strands), painted colours for patterns, repainted in the house style. A bigger budget (20000 triangles or more in all). It may take a long "
                  "time: that's fine."),
 }
 # the agentic style: accurate, made in stages by agents
@@ -979,8 +1034,9 @@ FLOOR_STYLES = {
     "smooth": "Style: smooth: softly rounded edges, smooth shaded; each tile light, as a floor is laid on many cells (about 400 triangles a tile).",
     "low_poly": "Style: low-poly: few faces, flat shaded (about 100 triangles a tile).",
     "accurate": ("Style: accurate: the pattern as close to the pictures as it can be: every stone, plank, joint, vein and inlay where the "
-                 "pictures put it, the colours measured off them (none of the drawing's light or shade), an image texture painted from the "
-                 "picture for what's too fine to model; each tile still light, as a floor is laid on many cells (about 1500 triangles a tile)."),
+                 "pictures put it, the colours measured off them and moved into the house palette (none of the drawing's light or shade), "
+                 "an image texture repainted in the house style for what's too fine to model (flat regions, at most a soft gradient, never "
+                 "the picture's pixels); each tile still light, as a floor is laid on many cells (about 1500 triangles a tile)."),
 }
 FLOOR_STYLES["agentic"] = FLOOR_STYLES["accurate"].replace("Style: accurate:", "Style: agentic (accurate):", 1)
 # a flower, made finely, part by part (requests.md, "A flower"): how it's made, the kit's own;
@@ -1000,8 +1056,10 @@ MANY = ("Drawn by the thousand: it's strewn over whole fields with the grass and
         f"keep its silhouette (about {MANY_VERTICES} in all, as the engine counts them in its .glb: flat faces and seams split vertices), "
         "no subdivision, no faces nobody sees (under the ground, inside), flat colours over textures, few materials, no fur; each loose "
         "piece (a leaf, a petal, a blade) a piece of its own, so the engine leaves pieces out further off.")
-# the game's look, or not (the prop's toon tag)
-TOON = ("Toon: it's drawn with the game's toon look (light in steps, ink lines round it and along its sharp folds; requests.md, "
+# the request's style is the mesh's detail, never its look (the house style's, whatever the style)
+STYLE_IS = "The style is the mesh's detail only: the look is the house style's (below), whatever the style, the pictures or the notes."
+# the game's look, drawn by the engine (every model a request makes is added toon)
+TOON =("Toon: it's drawn with the game's toon look (light in steps, ink lines round it and along its sharp folds; requests.md, "
         "\"The toon look\"): clear shapes and flat colour regions read best, fine surface detail the light's steps would band left out. "
         "The prop is added toon.")
 # a tree (requests.md, "A tree"): how it's made, the kit's own and the engine's; its trunk, its
@@ -1027,7 +1085,7 @@ def settings_lines(record, root=None):
     request_kinds.json, the project's own with `root`)."""
     floor = record["kind"] == "floor"
     styles = FLOOR_STYLES if floor else STYLES
-    out = [styles.get(record["style"], styles["smooth"])]
+    out = [styles.get(record["style"], styles["smooth"]), STYLE_IS]
     if record["style"] in ("accurate", "agentic") and record["details"].strip():
         out.append("Model details from the user: " + record["details"].strip())
     if not floor:
@@ -1065,6 +1123,8 @@ def settings_lines(record, root=None):
     if record["kind"] != "floor" and record.get("many"):
         out.append(MANY)
     out.append(TOON)
+    # the game's one look, whatever the style, the pictures or the notes (house_style.md)
+    out.append(hs.text(record))
     if record["kind"] != "floor" and record["variants"] > 0:
         n = record["variants"]
         how = record["vary"].strip()
@@ -1211,7 +1271,7 @@ def prompt(record, go_on=False, note="", again=False, variants=False, root=None,
     # the research's researchers and its pass, the review's
     second = int(record.get("research_pass") or 1) >= 2
     fetching = (CLOUD_FETCH_HOW if cloud else FETCH_HOW).format(id=rid)
-    charge = ROLE_CHARGE.get(role, "").format(id=rid, fetching=fetching, games=STYLE_GAMES)
+    charge = ROLE_CHARGE.get(role, "").format(id=rid, fetching=fetching, games=STYLE_GAMES, house_games=HOUSE_GAMES)
     # the director's: the stage it judges; a stage it sent back: what it said
     j = record.get("judgment") or {}
     directed = ""
@@ -1229,7 +1289,7 @@ def prompt(record, go_on=False, note="", again=False, variants=False, root=None,
                   assemble=RIGGED.format(rig=rig) if kind == "character" else "", staged=WAS_STAGED if record.get("stages") else "",
                   ROLE=(role or "").upper(), role=role or "", roles="the subject, the references, the methods", pass_=2 if second else 1, more=MORE if second else "",
                   fetching=fetching, charge=charge, review_end=REVIEW_LAST if second else REVIEW_FIRST.format(id=rid), directed=directed,
-                  judged=judged, JUDGED=judged.upper(), files=files, needed=mr.GRADE_NEEDED, criteria=DIRECTOR_CRITERIA.get(judged, "").format(id=rid), games=STYLE_GAMES,
+                  judged=judged, JUDGED=judged.upper(), files=files, needed=mr.GRADE_NEEDED, criteria=DIRECTOR_CRITERIA.get(judged, "").format(id=rid), games=STYLE_GAMES, house_games=HOUSE_GAMES, house_build=HOUSE_BUILD,
                   before=", ".join(mr.STAGES[:mr.STAGES.index(judged) + 1]) if judged else "",
                   folder=Path(root).resolve().as_posix() if root is not None else "the project folder", stage_lessons=stage_lessons, calibrated=calibrated)
     return template.format(id=rid, name=record["name"], what=what, height=height, notes=record["notes"].strip() or "(none)",
@@ -1419,14 +1479,19 @@ def announce(record, part, note, say, go_on=False, direct=False, retrospect=Fals
 
 def read_verdict(text):
     """A director's file: its grade (0 to 100), the stage it sends the work back to ("" when it
-    goes on), and its notes (the rest); None without a grade or a verdict line."""
+    goes on), and its notes (the rest, its style line first); None without a grade or a verdict
+    line. Work off the house style ("style: off") is graded under GRADE_NEEDED whatever the
+    grade written: it goes back (to the stage judged, when the verdict said go on)."""
     grade = re.search(r"^\s*grade:\s*(\d+)", text, re.IGNORECASE | re.MULTILINE)
     verdict = re.search(r"^\s*verdict:\s*(go on|back to\s+([a-z]+))", text, re.IGNORECASE | re.MULTILINE)
     if not grade or not verdict:
         return None
     to = (verdict.group(2) or "").lower()
     notes = "\n".join(line for line in text.splitlines() if not re.match(r"^\s*(grade|verdict):", line, re.IGNORECASE)).strip()
-    return min(100, int(grade.group(1))), to, notes
+    graded = min(100, int(grade.group(1)))
+    if re.search(r"^\s*style:\s*off\b", text, re.IGNORECASE | re.MULTILINE):
+        graded = min(graded, mr.GRADE_NEEDED - 1)
+    return graded, to, notes
 
 
 def conclude(root, rid, part, began, again, note, result, returncode, error, claude, say, go_on=False, direct=False, retrospect=False):

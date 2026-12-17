@@ -254,6 +254,28 @@ check("shows the bounds in Blender", bpy.data.objects.get("test_well bounds") is
 check("measures its footprint and height", record.get("footprint") == [2, 2] and abs(record.get("height", 0) - 2.2) < 0.05, f"{record.get('footprint')} {record.get('height')}")
 check("lays the record out as the project does", record_path.read_text(encoding="utf-8") == bf.to_text(bf.ordered_prop(record)))
 
+# 3a. a model request's prop: the kit's finishes hand write_prop "toon": True, so its record says
+# toon whatever it said before (requests.md, "The toon look"); the add-on's own Add to project
+# leaves the record's say (the well above: not toon)
+toon_mesh = bpy.data.meshes.new("toon_rock")
+bm = bmesh.new()
+bmesh.ops.create_cube(bm, size=1.0)
+bm.to_mesh(toon_mesh)
+bm.free()
+toon_rock = bpy.data.objects.new("toon_rock", toon_mesh)
+bpy.context.collection.objects.link(toon_rock)
+toon_path = scratch / "content" / "data" / "props" / "test_toon_rock.json"
+toon_path.write_text(json.dumps({"id": "test_toon_rock", "name": "Toon rock", "toon": False}), encoding="utf-8")
+bf.write_prop(bpy.context, str(scratch), "content", "test_toon_rock", [toon_rock], {"name": "Toon rock", "category": "rock", "toon": True})
+toon_record = json.loads(toon_path.read_text(encoding="utf-8"))
+check("a model request's prop: toon in its record whatever it said before; the add-on's own leaves it as the record has it",
+      toon_record.get("toon") is True and "toon" not in record, json.dumps(toon_record))
+for o in (toon_rock, bpy.data.objects.get("test_toon_rock bounds")):
+    if o is not None:
+        bpy.data.objects.remove(o, do_unlink=True)
+toon_path.unlink()
+(scratch / "content" / "assets" / "models" / "test_toon_rock.glb").unlink(missing_ok=True)
+
 # 3b. a rigged asset: a flag that waves, its rig and its animation through the pipeline
 clear()
 rigged = make_flag.build_flag(bpy.context.collection)

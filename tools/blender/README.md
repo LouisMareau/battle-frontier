@@ -110,6 +110,8 @@ opens a `battlefrontier://edit/<id>` link, answered by the desktop game (`game -
 
 ## Model requests
 
+Every model a request makes comes out in the game's one house style (cel-shaded fantasy, semi-realistic for creatures, environment and lighting, toward Wuthering Waves and Genshin Impact), whatever the pictures show: they give the subject and the shape, the style gives the look. The guide is `house_style.md` (read by `house_style.py`, and put in every prompt of a run); `requests.md`, "The house style", says how a photo or another style is translated and how the director sends off-style work back. A request's `style` (`smooth`, `low_poly`, `accurate`, `agentic`) is the mesh's detail only, and its toon look can't be switched off.
+
 Pictures dropped on the map editor's **Requests** window (desktop) become requests in
 `private/requests/<id>/`, which a Claude session models when asked to "make the waiting
 requests": `requests.md` is its recipe. Each request gets a `model.py` that builds the model

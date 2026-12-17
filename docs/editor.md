@@ -244,7 +244,8 @@ any time of day (the game itself follows the real clock), and the lamps light up
 ## Post-processing
 
 **Post-processing** sets the toon look, for what's ticked toon (a prop's "toon" in the asset
-browser or its panel, a creature's under the browser's Creatures): the sun's and the lamps'
+browser or its panel, a creature's under the browser's Creatures; what a model request made is
+always toon, its tag lit and locked): the sun's and the lamps'
 light in steps (how many, how soft their edges), the shade turning a colour, a rim of light
 round the edge and a glint; ink lines round it where it stands in front of what's behind it
 (drawn outside it: colour, width, opacity, how far behind counts) and along folds sharper
@@ -324,7 +325,7 @@ checks; the `kept:<path>` page command puts a kept file's text in `data-keptfile
 **Assets** (in the top bar, or drop a file on the window) is the asset browser: every prop
 of both spaces as a detailed list (all of them, or the game's own or the temporary ones
 alone: all · game · temporary by the filter), with its GAME or TEMPORARY tag, what it does
-(blocks, unstackable, on walls, light, toon; a character's or a creature's **free movement**:
+(blocks, unstackable, on walls, light, toon (locked on for a model a request made); a character's or a creature's **free movement**:
 the player's stand-in moves freely, not cell by cell, when it's set on it), its category
 (picked from a dropdown of the types and their sub-types, as the Model requests' kinds and
 varieties go: Characters, a character or a creature; Environment, flora, grass, a flower, a
@@ -332,7 +333,7 @@ tree, a rock; Buildings, their pieces; Props; with a search field pinned at its 
 as it opens: type to narrow the list), size, model or stand-in and folders, shown by folder
 (`Buildings/Inside`, `Buildings/Outside`, `Nature`, `Town`...: a prop's `folders`, or its
 category's). **Creatures** lists the creature records (each with its model, when a prop of the
-`creature` category stands for it on the map, else its pictures; whether it's drawn toon),
+`creature` category stands for it on the map, else its pictures; whether it's drawn toon: locked on when a request's model stands for it),
 its **Models** the creature props: drop a `.glb` on Creatures, or make a prop's category
 creature, and a creature record is made for it (named as the prop, its stats to fill in), to
 save with the rest. A creature's **Drops** open a window of what it leaves when it's beaten: each a droppable item (the picker lists only items whose source is drop), its chance in percent, how many come (the least and the most) and the prospecting it takes; Add a drop, × takes one out. **Items** (in the browser's top line, beside the spaces) lists every item with its category (the Bag's pocket), its cost, where it comes from (dropped, gathered or neither, never both) and the creatures that drop it. Under both, the content check's own words on drops and items show in red as you edit (a gathered item in a drop table, a rate past 100...), and the records changed save with the rest. Drag a row onto a folder to put the prop there too (a chip's × takes it out);
@@ -434,6 +435,10 @@ without one, that key (`run_claude.py` logs what it's on). In the browser it's t
 Claude API key (Anthropic lets no other site sign in with a subscription): typed in the window,
 checked with Anthropic, kept in this browser only (forgotten there with "Forget the key"); the
 site has no key of its own, so nobody's run is ever billed to anyone else.
+
+## The house style of model requests
+
+Every model the **Requests** window makes comes out in the game's one art style: cel-shaded fantasy, semi-realistic for creatures, environment and lighting, toward Wuthering Waves and Genshin Impact. The pictures given give the subject and the shape, never the look: a photo or a picture in another style is translated into the house palette, textures and forms. The window's **Style** (smooth, low-poly, accurate, agentic) is the mesh's detail only, and nothing in a request (its kind, notes, details or pictures) turns the toon look or the house style off. A request made in stages with the director on has its work judged against the house style too, and work off it is sent back with the faults named. The guide is `tools/blender/house_style.md` and its recipe `tools/blender/requests.md`, "The house style"; the research behind it is `docs/research/house-art-style.md`.
 
 ## Model requests in the browser
 

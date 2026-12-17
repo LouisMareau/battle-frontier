@@ -39,7 +39,6 @@ Rules that hold all the way:
   "variants": 0,
   "vary": "",
   "mine": false,
-  "toon": true,
   "many": false,
   "check_lines": false,
   "stage": "",
@@ -83,9 +82,12 @@ are.)
   a rock's is worked out by `lines`); `cells` (grass): the cells it fills, across x and deep z
   (a rock: the cells it stands on, about); `style`: `smooth`, `low_poly` or `accurate` (as
   close to the pictures as it can be, whatever it takes: see "Accurate" below), and with it
-  `details`, the user's word on how to build it.
+  `details`, the user's word on how to build it. The style is the mesh's detail only, never
+  its look: every model comes out in the house style (`house_style.md`), whatever the style,
+  the pictures or the notes.
 - every model is drawn with the game's toon look, its prop added toon (below, "The toon
-  look"; a record's `toon` from before the window's toggle went is read but not written);
+  look"): no field, flag or setting of a request switches it off (a record's `toon` from
+  before is dropped as it's read, and `new --no-toon` is refused);
   `many` (**Expect large
   rendered count**, not for a creature or a floor): it's drawn by the thousand, strewn over
   fields with the grass and the flowers, and made as light as it can be (below, "Drawn by the
@@ -157,7 +159,7 @@ python tools/blender/model_requests.py zoom ID PICTURE [X0 Y0 X1 Y1] [--grid] [-
 python tools/blender/model_requests.py colours ID PICTURE [X0 Y0 X1 Y1]
 python tools/blender/model_requests.py bones ID
 python tools/blender/model_requests.py lines ID
-python tools/blender/model_requests.py new "Name" PICTURE... [--kind prop] [--height 1.2] [--style low_poly] [--notes "..."] [--mine] [--check-lines] [--no-toon] [--many]
+python tools/blender/model_requests.py new "Name" PICTURE... [--kind prop] [--height 1.2] [--style low_poly] [--notes "..."] [--mine] [--check-lines] [--many]
 python tools/blender/model_requests.py rate ID 85
 python tools/blender/model_requests.py lessons ID
 python tools/blender/model_requests.py learnt ID --works "..." --fails "..."
@@ -466,9 +468,19 @@ after each stage, a run of Claude (`--stage STAGE --direct`) judges its work aga
 artwork, the user's pictures and notes, for how accurate it is: the lines on the design, the
 research's facts and references true to the pictures, the colours measured right, the plan
 whole, the renders matching the silhouette and the proportions, the finished model as
-designed. It grades 0 to 100 (100: exactly as designed) in `plan/director/STAGE.md` (its
-first line `grade: N`, its second `verdict: go on` or `verdict: back to STAGE`, then what's
-right and each fault: where it shows, what it should be, how to fix it). At 70 and over
+designed; and for the house style (`house_style.md`), the look's, the body's, the dress's
+and the assembly's work judged by its faults (`HOUSE_FAULTS` in `run_claude.py`): more than
+six main colour regions, a pure black, pure white or muddy grey colour, the pictures' light or
+grade copied, a photographic texture or a picture's pixels, shade, light or an outline
+painted in, a pixel grid or dither, shine, forms that won't take the engine's bands and ink,
+a creature's real proportions or detail, a look taken from the pictures' own style. It
+judges them from the colours, the textures, the materials and the shapes (the previews are
+lit evenly). It grades 0 to 100 (100: exactly as designed) in `plan/director/STAGE.md` (its
+first line `grade: N`, its second `verdict: go on` or `verdict: back to STAGE`, its third
+`style: house` or `style: off: ` and the faults, then what's right and each fault: where it
+shows, what it should be, how to fix it). Work off the house style goes back whatever its
+accuracy: `style: off` counts as under the grade needed, back to the stage the director
+names (or the one judged), whose run reads the faults and the house style again. At 70 and over
 (`GRADE_NEEDED`) the editor starts the next stage; under it the work goes back to the stage
 the director names (at or before the one judged: the earliest whose work caused the fault),
 the stages after it to do again, and that stage's run is told what to fix. A stage sent
@@ -1096,13 +1108,32 @@ thousand, so it's made as light as it can be while it reads right a few cells of
 - each loose piece (a leaf, a petal, a blade) a piece of its own, so the engine leaves pieces out
   further off (as it thins grass); none heavy.
 
+## The house style
+
+Every model a request makes comes out in the game's one art style: cel-shaded fantasy, semi-realistic for creatures, environment and lighting, in the direction of Wuthering Waves and Genshin Impact. Nothing in a request changes that: not its `style` (the mesh's detail only: `smooth`, `low_poly`, `accurate`, `agentic`), not its kind or variety, not its pictures, not its notes or details. A note that asks for another look (photorealistic, pixel art) is ignored for the look and the reply says so; a note about the design is followed.
+
+The guide is `tools/blender/house_style.md`, one file read by `house_style.py`: a common block, a textures block and a block each for a creature, a character, a prop (and a building), the environment (rock, tree, flower, grass) and a floor. Every prompt of a run carries the common and textures blocks and the request's kind's block, in every stage, the director's, the researchers', the cloud's and the retrospective's. Its research and the numbers are in `docs/research/house-art-style.md`. In short: a strong silhouette that reads from the game's camera, big clean forms; at most about five main colour regions and one accent, each a flat, clean, saturated base colour, never pure black or white or muddy grey; textures only when flat colour can't do it, painted (flat regions, at most a soft gradient inside one, small, few hues), never photographic; matte materials; fur, hair, cloth and foliage as clean clumps. Shade, light, rim, highlights and the ink line are never painted in: the engine does them (below, "The toon look").
+
+The pictures give the subject, the shape, the parts, the proportions and where each colour goes, and nothing else; the house style gives the look. So a picture's style (photo, anime, cartoon, painterly, pixel art) is written down by the breakdown as information and never followed, and what's translated of it:
+
+- its colours are measured, then moved into the house palette (cleaner and more saturated, none of the picture's light, grade or grain);
+- its textures are repainted flat and soft, never its pixels copied;
+- its light, shade, shine, reflections, wear, grain, blur, outlines, bands, a pixel grid or dither are the drawing, not the design, and are left out;
+- a realistic creature keeps its true anatomy and colour layout, simplified into clean volumes (the eyes a little large, a coat as clumps and regions with a gradient, no pores or single hairs); a rock keeps its silhouette and its two to four main planes as big smooth masses with sharp creases between them.
+
+**Judged, and sent back.** With the director on (the agentic style), the look's, the body's, the dress's and the assembly's work is judged against the house style as well as the artwork, by its faults (`HOUSE_FAULTS` in `run_claude.py`; the director's paragraph under "Made in stages"): the judgment file's third line says `style: house` or `style: off: ` and the faults, and work that is off the house style goes back, whatever its accuracy, to the stage that caused it, whose run reads the faults and the guide again. The director sees evenly lit previews, so it judges the colours, the textures, the materials and the shapes, not the bands or the ink. The other styles have no director: their run says in its reply what it changed to fit the house style.
+
 ## The toon look
 
 Every request's model is drawn with the game's toon look: the light in steps and ink lines
 round it and along its sharp folds (the Post-processing window sets how). Clear shapes and
 flat colour regions read best in it; fine surface detail the light's steps would band is left
 out, a texture's soft gradients too. Its prop is added toon (`kit.finish` sets the record's
-`toon`); the asset browser's toon tag switches it off when it's wanted otherwise.
+`toon`), and it stays toon: the game draws it, with the same light steps and ink lines as
+everything toon, so the asset browser's toon tag is lit and locked for every model a request
+made (its prop, its variants, every tile of its set of floor tiles, the creature its model
+stands for, and a placed one's panel). The editor knows them by the requests in
+`private/requests/`: a request deleted, its model's tag switches again.
 
 ## What the ratings teach
 

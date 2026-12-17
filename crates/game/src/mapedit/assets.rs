@@ -111,6 +111,10 @@ fn hex_rgb(hex: &str) -> [u8; 3] {
     [(v >> 16) as u8, (v >> 8) as u8, v as u8]
 }
 
+/// The toon tag of a model a request made (and of the creature it stands for): lit and locked,
+/// the game drawing it toon as it draws everything toon (requests.md, "The toon look").
+const MADE_TOON: &str = "Made by a model request: always drawn with the game's toon look, the same light steps and ink lines as everything toon (Post-processing sets them)";
+
 /// A change to a prop, made once the list is drawn.
 type Change = Box<dyn FnOnce(&mut Prop)>;
 /// A change to an item, made once the list is drawn.
@@ -1103,6 +1107,7 @@ impl MapEditor {
         let mut changes: Vec<(String, Change)> = vec![];
         let mut out_of: Option<(String, String)> = None;
         let (mut search, mut open) = (std::mem::take(&mut self.assets.category_search), self.assets.category_open);
+        let made = self.requests.made_props(&content);
         egui::Grid::new("asset-grid").striped(true).num_columns(8).spacing([14.0, 5.0]).show(ui, |ui| {
             for h in ["Name", "Id", "", "Does", "Category", "Size", "Model", "Folders"] {
                 ui.label(RichText::new(h).strong().size(11.5));
@@ -1154,8 +1159,10 @@ impl MapEditor {
                     if lit.clicked() {
                         light_edit = Some(p.id.clone());
                     }
+                    // (a request's model: toon, never switched off)
                     let toon = !p.toon;
-                    let r = ui.selectable_label(p.toon, "toon").on_hover_text("Drawn with the toon look: light in steps, ink lines (Post-processing sets how)");
+                    let locked = p.toon && made.contains(&p.id);
+                    let r = ui.add_enabled(!locked, egui::Button::selectable(p.toon, "toon")).on_hover_text("Drawn with the toon look: light in steps, ink lines (Post-processing sets how)").on_disabled_hover_text(MADE_TOON);
                     mark(&format!("uiToon_{}", p.id), &r);
                     if r.clicked() {
                         changes.push((p.id.clone(), Box::new(move |q: &mut Prop| q.toon = toon)));
@@ -1245,6 +1252,7 @@ impl MapEditor {
         let mut changes: Vec<(String, bool)> = vec![];
         let mut drops_edit = None;
         let checked = self.drop_checked();
+        let made = self.requests.made_props(&content);
         egui::Grid::new("creature-grid").striped(true).num_columns(7).spacing([14.0, 5.0]).show(ui, |ui| {
             for h in ["Name", "Id", "", "Model", "Types", "Does", "Drops"] {
                 ui.label(RichText::new(h).strong().size(11.5));
@@ -1262,7 +1270,9 @@ impl MapEditor {
                 };
                 ui.label(c.types.join(", "));
                 ui.horizontal(|ui| {
-                    let r = ui.selectable_label(c.toon, "toon").on_hover_text("Drawn with the toon look: ink lines round its picture (Post-processing sets how)");
+                    // (its model a request's: toon, never switched off)
+                    let locked = c.toon && c.prop.as_ref().is_some_and(|p| made.contains(p));
+                    let r = ui.add_enabled(!locked, egui::Button::selectable(c.toon, "toon")).on_hover_text("Drawn with the toon look: ink lines round its picture (Post-processing sets how)").on_disabled_hover_text(MADE_TOON);
                     mark(&format!("uiToon_{}", c.id), &r);
                     if r.clicked() {
                         changes.push((c.id.clone(), !c.toon));
@@ -1401,6 +1411,7 @@ impl MapEditor {
         let Some(e) = self.content.props.entry(id).cloned() else { return };
         let p = e.value;
         let mut after = p.clone();
+        let made = self.requests.made_props(&self.content);
         section(ui, "Prop");
         ui.horizontal(|ui| {
             badge(ui, e.space);
@@ -1481,7 +1492,8 @@ impl MapEditor {
             if solid.clicked() {
                 after.unstackable = !after.unstackable;
             }
-            let toon = ui.selectable_label(after.toon, "toon").on_hover_text("Drawn with the toon look: light in steps, ink lines (Post-processing sets how)");
+            // (a request's model: toon, never switched off)
+            let toon = ui.add_enabled(!(after.toon && made.contains(id)), egui::Button::selectable(after.toon, "toon")).on_hover_text("Drawn with the toon look: light in steps, ink lines (Post-processing sets how)").on_disabled_hover_text(MADE_TOON);
             mark("uiPropToon", &toon);
             if toon.clicked() {
                 after.toon = !after.toon;
@@ -2399,6 +2411,92 @@ mod tests {
         let after = snapshot(&root);
         assert_eq!(after.len(), 2);
         assert_ne!(before, after);
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// A frame of the asset browser (the folder shown), or of a placed prop's panel, `events`
+    /// in it.
+    fn browse(ctx: &egui::Context, ed: &mut MapEditor, panel: Option<&str>, events: Vec<egui::Event>) {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1200.0));
+        let mut out = ctx.run_ui(egui::RawInput { events, screen_rect: Some(screen), ..Default::default() }, |ui| match panel {
+            Some(id) => ed.prop_settings(ui, id),
+            None => ed.asset_table(ui),
+        });
+        out.textures_delta.clear();
+    }
+
+    /// A click on a marked widget, as a pointer makes it: over it and down, then up.
+    fn click(ctx: &egui::Context, ed: &mut MapEditor, panel: Option<&str>, name: &str) {
+        browse(ctx, ed, panel, vec![]);
+        let at = crate::platform::hook(name).unwrap_or_else(|| panic!("{name} isn't drawn"));
+        let (x, y) = at.split_once(',').unwrap();
+        let pos = egui::pos2(x.parse().unwrap(), y.parse().unwrap());
+        let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        browse(ctx, ed, panel, vec![egui::Event::PointerMoved(pos), button(true)]);
+        browse(ctx, ed, panel, vec![button(false)]);
+    }
+
+    /// The models the requests made are drawn toon, always: their toon tag in the asset browser
+    /// lit and locked (a request's prop and its variants', every tile of its set of floor
+    /// tiles, the creature its model stands for, a placed one's panel), whatever's clicked; a
+    /// hand-made prop's still switches either way, and a request's model from before that isn't
+    /// toon can be made toon, never made not toon again.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_requests_models_stay_toon() {
+        let root = std::env::temp_dir().join(format!("bf-toon-locked-{}", std::process::id()));
+        for (id, record) in [
+            ("lock_toad", r#"{ "name": "Lock toad", "kind": "character", "variety": "creature", "status": "done", "prop": "lock_toad", "variant_props": ["lock_toad_variant_2"] }"#),
+            ("lock_ruins", r#"{ "name": "Lock ruins", "kind": "floor", "status": "done", "prop": "lock_ruins_slab" }"#),
+            ("lock_lamp", r#"{ "name": "Lock lamp", "kind": "prop", "status": "in_progress", "prop": "lock_lamp" }"#),
+            ("lock_vase", r#"{ "name": "Lock vase", "kind": "prop" }"#),
+        ] {
+            std::fs::create_dir_all(root.join("private/requests").join(id)).unwrap();
+            std::fs::write(root.join("private/requests").join(id).join("request.json"), record).unwrap();
+        }
+        let mut c = content::Content::default();
+        let tile = |set: &str| Some(content::FloorTile { set: set.into(), ..Default::default() });
+        for (id, category, toon, floor) in [
+            ("lock_toad", "creature", true, None),
+            ("lock_toad_variant_2", "creature", true, None),
+            ("lock_ruins_slab", "floor", true, tile("lock_ruins")),
+            ("lock_ruins_step", "floor", true, tile("lock_ruins")),
+            ("lock_lamp", "decoration", false, None),
+            ("lock_barrel", "decoration", false, None),
+            ("lock_tiles", "floor", true, tile("lock_tiles")),
+        ] {
+            c.props.put(Prop { id: id.into(), name: id.into(), category: category.into(), footprint: [1, 1], toon, floor, ..Default::default() }, Space::Content);
+        }
+        let mut ed = MapEditor::new(Arc::new(c), None, crate::platform::Files::new("."));
+        ed.requests = requests::Requests::at(&root);
+        assert_eq!(
+            ed.requests.made_props(&ed.content).into_iter().collect::<Vec<_>>(),
+            ["lock_lamp", "lock_ruins_slab", "lock_ruins_step", "lock_toad", "lock_toad_variant_2"],
+            "each request's prop, its variants, its set's every tile; none of one not made, nor a hand-made set's"
+        );
+        let ctx = egui::Context::default();
+        crate::title::install_fonts(&ctx);
+        let toon = |ed: &MapEditor, id: &str| ed.content.props.get(id).unwrap().toon;
+        for id in ["lock_toad", "lock_toad_variant_2", "lock_ruins_slab", "lock_ruins_step"] {
+            click(&ctx, &mut ed, None, &format!("uiToon_{id}"));
+            assert!(toon(&ed, id), "{id}: a request's model stays toon");
+        }
+        click(&ctx, &mut ed, None, "uiToon_lock_barrel");
+        assert!(toon(&ed, "lock_barrel"), "a hand-made prop made toon");
+        click(&ctx, &mut ed, None, "uiToon_lock_barrel");
+        assert!(!toon(&ed, "lock_barrel"), "and not toon again");
+        click(&ctx, &mut ed, None, "uiToon_lock_tiles");
+        assert!(!toon(&ed, "lock_tiles"), "a hand-made set's tile switches too");
+        click(&ctx, &mut ed, None, "uiToon_lock_lamp");
+        assert!(toon(&ed, "lock_lamp"), "a request's model from before that wasn't toon: made toon");
+        click(&ctx, &mut ed, None, "uiToon_lock_lamp");
+        assert!(toon(&ed, "lock_lamp"), "then locked");
+        // a placed one's panel, and the creature a request's model stands for (made with it)
+        click(&ctx, &mut ed, Some("lock_toad"), "uiPropToon");
+        assert!(toon(&ed, "lock_toad"), "its panel's toon tag locked too");
+        ed.assets.folder = Some(CREATURES.into());
+        click(&ctx, &mut ed, None, "uiToon_lock_toad");
+        assert!(ed.content.creatures.get("lock_toad").is_some_and(|c| c.toon), "the creature its model stands for, toon still");
         std::fs::remove_dir_all(&root).ok();
     }
 }

@@ -1064,7 +1064,8 @@ def write_prop(context, root, space, aid, objects, facts, recentre=True, apply_m
         # a tile of a set of floor tiles: its set and its edges (`content::FloorTile`)
         record["floor"] = facts["floor"]
     if "toon" in facts:
-        # (a model request's: the game's look, unless the request says otherwise)
+        # (a model request's: always toon, the game's look, whatever the request says;
+        # request_kit.py's finishes and make_character.py's facts)
         record["toon"] = bool(facts["toon"])
     # its light and its sound, from the prop's origin (a record's own stay when there's none)
     if lights:

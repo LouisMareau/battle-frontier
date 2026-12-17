@@ -39,6 +39,8 @@ Python, and from Blender through request_kit.py. tools/blender/requests.md is th
                                               [--details "..."] [--pose as_is] [--shapes 8-30|unlimited]
                                               [--notes "..."] [--variants 2] [--vary "size, colours"]
                                               [--mine] [--check-lines] [--many]
+                                              (--style: the mesh's detail only; the look is
+                                              always the house style, house_style.md)
     python tools/blender/model_requests.py fetch ID URL [--name NAME]
                                               a reference picture from the web into the request's
                                               plan/refs/ by its name (the research stage's: png,
@@ -117,8 +119,7 @@ FIELDS = {
     "variants": 0,
     "vary": "",
     "mine": False,
-    # drawn with the toon look (its prop's `toon`): the game's style, on unless the user says
-    "toon": True,
+    # (no `toon` any more: GONE, below)
     # drawn by the thousand (meadows, procedural ground, with grass and flowers): made as light as
     # it can be
     "many": False,
@@ -174,6 +175,10 @@ FIELDS = {
     "parent": "",
     "children": [],
 }
+# fields a request had once and no longer has, dropped from a record from before as it's read:
+# `staged` (made in stages by a toggle: the agentic style now) and `toon` (the toon look, which
+# a request could switch off: every model is drawn with it, in the house style, house_style.md)
+GONE = ("staged", "toon")
 # a creature (rigged), a prop, grass (filling its cells to their edges), a flower (made finely:
 # its stem, leaves, petals and heart), a rock (made finely, on about its cells: its `cells` its
 # footprint, its height its pictures' proportions'), an environment asset (rocks, bushes,
@@ -196,7 +201,8 @@ OWN_KINDS = Path("private") / "requests" / "kinds.json"
 # world::mesh::GROWN_HEAVIEST and GROWN_MOST: more and it doesn't grow
 GRASS_MOST = 60000
 GRASS_THINNEST = 1000
-# the agentic style: accurate, made in stages by agents (requests.md, "Made in stages")
+# how detailed the mesh is, never its look (always the house style: house_style.md); the agentic
+# style: accurate, made in stages by agents (requests.md, "Made in stages")
 STYLES = ("smooth", "low_poly", "accurate", "agentic")
 POSES = ("t_pose", "as_is")
 # "unlimited" shapes stop at about this many
@@ -367,7 +373,7 @@ def normal(record):
     if record.get("staged") and out["style"] != "agentic":
         out["style"] = "agentic"
     for k, v in record.items():
-        if k not in out and k != "staged":
+        if k not in out and k not in GONE:
             out[k] = v
     return out
 
@@ -1754,6 +1760,10 @@ def main(argv):
         if "--many" in argv:
             argv.remove("--many")
             fields["many"] = True
+        # the toon look isn't a request's to switch off any more (GONE): said before anything's made
+        if "--no-toon" in argv:
+            raise SystemExit("--no-toon: no longer a setting: every model is drawn with the game's toon look, in the house style "
+                             "(house_style.md), whatever the request says")
         # a kind of the window's (one the user added): made as its own, asked as it; a variety of it
         if fields["kind"] not in KINDS:
             k = next((k for k in kinds(root) if k.get("id") == fields["kind"]), None)
