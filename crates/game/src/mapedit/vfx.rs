@@ -63,6 +63,7 @@ impl MapEditor {
 
     /// The systems the map and its props play of themselves, spawned where they stand when
     /// they've changed (those before let go): each with a seed of its own, its place among them.
+    /// The page's `vfxplaced` says how many play, written each time they're worked out.
     fn spawn_placed_vfx(&mut self) {
         if !self.placed_vfx_stale {
             return;
@@ -70,6 +71,8 @@ impl MapEditor {
         self.placed_vfx_stale = false;
         let places = world::vfx_places::places(&self.map, &self.content, self.level_height);
         if places == self.placed_vfx.0 {
+            // nothing changed: they play on (none after none still says 0)
+            crate::platform::set_hook("vfxplaced", &self.placed_vfx.1.len().to_string());
             return;
         }
         if let Some(fx) = self.systems.as_mut() {
@@ -287,6 +290,37 @@ mod tests {
         ed.clear_vfx();
         ed.tick_vfx(1.0 / 30.0);
         assert_eq!(places(&ed).len(), 2, "started again");
+    }
+
+    /// The page's `vfxplaced` says how many the map now open places, 0 on a map with none: after
+    /// a map with two in another editor (the menu's world, then `map:` opening a fresh editor),
+    /// and after every system is let go (`vfx:off`) on a map that has none left.
+    #[test]
+    fn a_map_with_no_placed_systems_hooks_none() {
+        let with_two = || {
+            let mut ed = editor();
+            let mut c = (*ed.content).clone();
+            let lamp = content::Prop { id: "glow_post".into(), category: "decoration".into(), footprint: [1, 1], vfx: vec![content::PropVfx { system: "motes_check".into(), at: [0.0, 1.0, 0.0], ..Default::default() }], ..Default::default() };
+            c.props.put(lamp, content::Space::Content);
+            ed.content = Arc::new(c);
+            ed.map.vfx = vec![content::MapVfx { system: "motes_check".into(), at: [4.5, 4.5], ..Default::default() }];
+            ed.map.props.push(content::Placed { prop: "glow_post".into(), at: [10.5, 10.5], level: 2, ..Default::default() });
+            ed.tick_vfx(1.0 / 30.0);
+            assert_eq!(crate::platform::hook("vfxplaced").as_deref(), Some("2"));
+            ed
+        };
+        // the menu's world placed two; the editor opened next, on a map with none
+        let _menu = with_two();
+        let mut ed = editor();
+        ed.tick_vfx(1.0 / 30.0);
+        assert_eq!(crate::platform::hook("vfxplaced").as_deref(), Some("0"), "a fresh editor on a map with none");
+        // every system let go, then the map has none left
+        let mut ed = with_two();
+        ed.clear_vfx();
+        ed.map.vfx.clear();
+        ed.map.props.clear();
+        ed.tick_vfx(1.0 / 30.0);
+        assert_eq!(crate::platform::hook("vfxplaced").as_deref(), Some("0"), "let go, then a map with none");
     }
 
     /// Out of the camera's view a system isn't drawn; past its `max_distance` from where the

@@ -211,6 +211,17 @@ try {
   await openMap(MAP, '23:30');
   const placed = await until('vfxplaced', (v) => Number(v) >= 2);
   check('the map and its well place their systems (fireflies and the well glow)', Number(placed) === 2 && Number(await data('vfx')) === 2, `${placed} placed, ${await data('vfx')} systems`);
+  // the copy without effects opened after it, in the same page (back to the menu, a fresh
+  // editor on the copy, as `map:` opens one): the page's count says none placed, not the
+  // meadow's 2 it once kept; then the meadow again for what follows
+  await cmd('back');
+  await browser.waitFor('document.body.dataset.state === "menu"', { timeout: 60000, what: 'the menu after the meadow' });
+  await cmd(`map:${PLAIN}`);
+  await browser.waitFor(`document.body.dataset.state === "maps" && document.body.dataset.map === ${JSON.stringify(PLAIN)} && document.body.dataset.loading === "0"`, { timeout: 90000, what: `the map ${PLAIN} after the meadow` });
+  const placedAfter = await until('vfxplaced', (v) => v === '0');
+  check('the copy without effects after the meadow: none placed', placedAfter === '0' && Number(await data('vfx')) === 0, `${placedAfter} placed, ${await data('vfx')} systems`);
+  await openMap(MAP, '23:30');
+  await until('vfxplaced', (v) => Number(v) >= 2);
   const night = await look('night-well', WELL_VIEW);
   check('  alive at night', night.alive > 20, `${night.alive} alive`);
   check(`  their lights drawn (the halo, the pulses) on top of the map's ${lamps}: within the Normal budget of 4`, night.lights > lamps && night.lights - lamps <= 4, `${night.lights} lights`);
