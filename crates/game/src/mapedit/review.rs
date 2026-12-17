@@ -423,6 +423,7 @@ fn pane_of(collection: &str) -> Option<dock::Pane> {
         "settings" => dock::Pane::Post,
         "moves" => dock::Pane::Abilities,
         "fx" => dock::Pane::Timeline,
+        "vfx" | "emitters" => dock::Pane::Vfx,
         _ => return None,
     })
 }

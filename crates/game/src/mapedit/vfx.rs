@@ -51,13 +51,15 @@ impl MapEditor {
         self.map.ground_at(x.floor() as i32, z.floor() as i32).map_or(0.0, |l| l as f32 * self.level_height)
     }
 
-    fn vfx_quality(&self) -> Quality {
+    pub(super) fn vfx_quality(&self) -> Quality {
         Quality { particles: self.particles, particle_lights: self.particle_lights.min(255) as u8 }
     }
 
     /// The systems playing, `dt` seconds on: told the time, the Options and where the camera
     /// looks, stepped at the runtime's pace over the map's ground; those done let go.
     pub(super) fn tick_vfx(&mut self, dt: f64) {
+        // the Visual effects panel's preview, played apart
+        self.tick_preview(dt);
         if self.systems.is_none() {
             return;
         }
@@ -77,19 +79,36 @@ impl MapEditor {
         fx.advance(dt, &ground);
     }
 
+    /// What the systems playing draw, those the camera sees (the Visual effects panel's preview
+    /// with them); `view_proj` none: all of them.
+    fn vfx_drawn_by(&self, view_proj: Option<glam::Mat4>) -> Drawn {
+        let mut out = match &self.systems {
+            Some(fx) => crate::vfx_draw::draw(fx, &self.content, self.hours, view_proj),
+            None => Drawn::default(),
+        };
+        if let Some(fx) = self.vfx_edit.preview.drawn() {
+            let d = crate::vfx_draw::draw(fx, &self.content, self.hours, view_proj);
+            out.batches.extend(d.batches);
+            out.lights.extend(d.lights);
+            out.textures.extend(d.textures);
+            out.textures.sort();
+            out.textures.dedup();
+        }
+        out
+    }
+
     /// What the systems playing draw, those the camera sees.
     pub(super) fn vfx_drawn(&self) -> Drawn {
-        match &self.systems {
-            Some(fx) => crate::vfx_draw::draw(fx, &self.content, self.hours, Some(self.view_proj)),
-            None => Drawn::default(),
-        }
+        self.vfx_drawn_by(Some(self.view_proj))
     }
 
     /// The pictures the systems playing draw, read from their files and sent to the GPU (one
     /// that can't be read is left out).
     pub(super) fn load_vfx(&mut self, r: &mut SceneRenderer, rs: &RenderState) {
-        let Some(fx) = &self.systems else { return };
-        let wanted = crate::vfx_draw::draw(fx, &self.content, self.hours, None).textures;
+        if self.systems.is_none() && self.vfx_edit.preview.drawn().is_none() {
+            return;
+        }
+        let wanted = self.vfx_drawn_by(None).textures;
         for (key, pixelated) in wanted {
             if r.has_texture(&key) || self.vfx_failed.contains(&key) {
                 continue;

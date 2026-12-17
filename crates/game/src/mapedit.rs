@@ -46,6 +46,12 @@ mod timeline;
 mod trample;
 mod underwater;
 mod vfx;
+mod vfx_edit;
+mod vfx_fields;
+mod vfx_graph;
+mod vfx_preview;
+mod vfx_save;
+mod vfx_view;
 mod walk;
 mod welcome;
 mod worlds;
@@ -345,6 +351,10 @@ pub struct MapEditor {
     builds: builds::Builds,
     /// the JSON panel: the map's files as Save writes them
     json: json::Json,
+    /// the Visual effects panel: a particle system or a shared emitter as a graph, or its JSON
+    vfx_edit: vfx_edit::VfxEdits,
+    /// the visual effects changed in their panel and not saved yet: ("vfx" or "emitters", id)
+    vfx_dirty: std::collections::BTreeSet<(&'static str, String)>,
     /// the welcome (what the editor is, how to add to the game) on top of everything
     pub welcome: bool,
     /// its "Don't show this again"
@@ -977,6 +987,8 @@ impl MapEditor {
             requests: requests::Requests::default(),
             builds: Default::default(),
             json: Default::default(),
+            vfx_edit: Default::default(),
+            vfx_dirty: Default::default(),
             welcome: false,
             welcome_hide: false,
             backdrop_t0: None,
@@ -1484,6 +1496,7 @@ impl MapEditor {
             (!self.tl.fx_dirty.is_empty(), Self::save_fx, ["fx"].as_slice()),
             (!self.tpl.dirty.is_empty(), Self::save_templates, ["templates"].as_slice()),
             (!self.terrains_dirty.is_empty(), Self::save_terrains, ["terrains"].as_slice()),
+            (!self.vfx_dirty.is_empty(), Self::save_vfx, ["vfx", "emitters"].as_slice()),
         ];
         for (changed, save, collections) in parts {
             if changed {
@@ -2281,7 +2294,7 @@ impl MapEditor {
 
     /// Whether anything of the editor's waits to be saved.
     fn any_unsaved(&self) -> bool {
-        self.dirty || self.assets.changed() > 0 || self.post_changed() || !self.abilities.dirty.is_empty() || !self.tl.fx_dirty.is_empty() || !self.tpl.dirty.is_empty() || !self.terrains_dirty.is_empty() || self.worlds.dirty
+        self.dirty || self.assets.changed() > 0 || self.post_changed() || !self.abilities.dirty.is_empty() || !self.tl.fx_dirty.is_empty() || !self.tpl.dirty.is_empty() || !self.terrains_dirty.is_empty() || !self.vfx_dirty.is_empty() || self.worlds.dirty
     }
 
     /// The editor's own edits since the last save (`edits`), as a review is told, looked
@@ -2378,6 +2391,7 @@ impl MapEditor {
             dock::Pane::Abilities => self.abilities.open,
             dock::Pane::Builds => self.builds.open,
             dock::Pane::Json => self.json.open,
+            dock::Pane::Vfx => self.vfx_edit.open,
             dock::Pane::Toolbox | dock::Pane::Inspector => return None,
         })
     }
@@ -2392,6 +2406,7 @@ impl MapEditor {
             dock::Pane::Abilities => self.abilities.open = open,
             dock::Pane::Builds => self.builds.open = open,
             dock::Pane::Json => self.json.open = open,
+            dock::Pane::Vfx => self.vfx_edit.open = open,
             dock::Pane::Toolbox | dock::Pane::Inspector => {}
         }
     }
@@ -2422,6 +2437,7 @@ impl MapEditor {
             dock::Pane::World => self.pane(ui, p, "World", |ed, ui| ed.worlds_panel(ui)),
             dock::Pane::Timeline => self.pane(ui, p, "Timeline", |ed, ui| ed.timeline_panel(ui)),
             dock::Pane::Json => self.pane(ui, p, "JSON", |ed, ui| ed.json_panel(ui)),
+            dock::Pane::Vfx => self.pane(ui, p, "Visual effects", |ed, ui| ed.vfx_panel(ui)),
             dock::Pane::Toolbox => self.pane(ui, p, "Toolbox", |ed, ui| {
                 ed.toolbar(ui);
                 // painting, the brush pinned under what scrolls
@@ -3101,8 +3117,9 @@ impl MapEditor {
     }
 
     fn keys(&mut self, ctx: &egui::Context) {
-        // a line being drawn over a request's picture (its bones, its outlines) has Escape and Backspace
-        if ctx.egui_wants_keyboard_input() || self.requests.drawing_on_picture() || self.welcome {
+        // a line being drawn over a request's picture (its bones, its outlines) has Escape and Backspace;
+        // the VFX canvas focused has Delete, Ctrl+Z and the rest
+        if ctx.egui_wants_keyboard_input() || self.requests.drawing_on_picture() || self.welcome || self.vfx_edit.canvas_focused(ctx) {
             return;
         }
         let (mods, keys) = ctx.input(|i| (i.modifiers, i.keys_down.clone()));

@@ -2,10 +2,11 @@
 //! `data/vfx/`, its emitters inside; an emitter shared between systems is one file under
 //! `data/emitters/`, which a system's emitter `extends`. Every stage is an ordered list of
 //! modules from a fixed catalogue the engine knows (`VFX_CATALOGUE`), and every input of a
-//! module is a constant or a binding (`VfxBind`). Fields a record doesn't know are read past
-//! (a later build's file still reads); a module's inputs and a renderer's other keys are kept
-//! as written, in their order. The design is `docs/vfx.md`; the types and the checks are
-//! pinned in `docs/research/vfx-content-model.md`.
+//! module is a constant or a binding (`VfxBind`). Fields a record doesn't know are kept as
+//! written (a later build's file still reads, and the editor's save keeps them): a module's
+//! inputs and a renderer's other keys in their order, a system's, an emitter's, a handler's, an
+//! action's and a user parameter's after its own fields. The design is `docs/vfx.md`; the
+//! types and the checks are pinned in `docs/research/vfx-content-model.md`.
 
 use std::collections::{btree_map::Entry, BTreeMap, BTreeSet, VecDeque};
 
@@ -91,6 +92,28 @@ pub struct VfxSystem {
     /// `System.<node id>` for one of the system's own and `User.<name>` for a parameter
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub layout: BTreeMap<String, [i32; 2]>,
+    /// the comments and groups drawn on its graph (its emitters' own views keep theirs)
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<VfxNote>,
+    /// every other key, as written
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// A note the editor drew on a graph, never read by the engine: a comment (`size` unwritten:
+/// its text where it is) or a group (a box `size` grid units big, its text the title; what's
+/// wholly inside moves with it). Places are grid units of 8 pixels, as `layout`'s; `color` is
+/// "#rrggbb" (unwritten: the editor's own).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VfxNote {
+    pub id: String,
+    pub text: String,
+    pub at: [i32; 2],
+    #[serde(skip_serializing_if = "is_default")]
+    pub size: [i32; 2],
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub color: String,
 }
 
 impl VfxSystem {
@@ -145,6 +168,12 @@ pub struct VfxEmitter {
     pub on: Option<Vec<VfxHandler>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub renderers: Option<Vec<VfxRenderer>>,
+    /// the comments and groups drawn on its view in the editor (never inherited)
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<VfxNote>,
+    /// every other key, as written
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
 }
 
 impl VfxEmitter {
@@ -191,6 +220,8 @@ impl VfxEmitter {
             particle_update: pick(&self.particle_update, &shared.particle_update),
             on: pick(&self.on, &shared.on),
             renderers: pick(&self.renderers, &shared.renderers),
+            notes: self.notes.clone(),
+            extra: self.extra.clone(),
         }
     }
 }
@@ -253,6 +284,9 @@ pub struct VfxParam {
     pub max: Option<Number>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub values: Vec<String>,
+    /// every other key, as written
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
 }
 
 impl VfxParam {
@@ -306,6 +340,9 @@ pub struct VfxHandler {
     pub from: String,
     #[serde(rename = "do")]
     pub actions: Vec<VfxAction>,
+    /// every other key, as written
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
 }
 
 /// One thing a handler does (`VFX_ACTIONS`): `spawn_system` plays the system `system` there, a
@@ -319,6 +356,9 @@ pub struct VfxAction {
     pub system: String,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub params: BTreeMap<String, Value>,
+    /// every other key, as written
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
 }
 
 /// How an emitter's particles are drawn, by `type`: "sprite" (a quad of `texture`, or of its
@@ -1958,8 +1998,9 @@ mod tests {
 
     #[test]
     fn unknown_fields_are_taken_in_stride() {
-        // a later build's fields don't stop a record reading; a module's inputs and a renderer's
-        // other keys are kept as written, in their order, the rest are left out when it's written
+        // a later build's fields don't stop a record reading, and every one is kept as written: a
+        // module's inputs and a renderer's other keys in their order, the rest after the fields
+        // their record knows (so the editor's save drops none)
         let text = json!({
             "id": "later", "name": "Later", "duration": 1.0, "ambience": [1, 2],
             "user": { "Heat": { "type": "float", "default": 2, "unit": "K" } },
@@ -1975,19 +2016,80 @@ mod tests {
         assert_eq!((m.id.as_str(), m.module.as_str(), m.inputs.keys().map(String::as_str).collect::<Vec<_>>()), ("m1", "drag", vec!["amount", "falloff", "after"]));
         let r = &s.emitters[0].renderers.as_ref().unwrap()[0];
         assert_eq!((r.ty.as_str(), r.extra.keys().map(String::as_str).collect::<Vec<_>>()), ("ribbon", vec!["width", "length"]));
+        let keys = |m: &Map<String, Value>| m.keys().cloned().collect::<Vec<_>>().join(",");
+        assert_eq!((keys(&s.extra), keys(&s.emitters[0].extra), keys(&s.user["Heat"].extra)), ("ambience".into(), "trail".into(), "unit".into()));
+        let h = &s.emitters[0].on.as_ref().unwrap()[0];
+        assert_eq!((keys(&h.extra), keys(&h.actions[0].extra)), ("priority".into(), "delay".into()));
         assert_eq!(
             serde_json::to_value(&s).unwrap(),
             json!({
-                "id": "later", "name": "Later", "duration": 1.0,
-                "user": { "Heat": { "type": "float", "default": 2 } },
+                "id": "later", "name": "Later", "duration": 1.0, "ambience": [1, 2],
+                "user": { "Heat": { "type": "float", "default": 2, "unit": "K" } },
                 "emitters": [{
-                    "id": "a",
+                    "id": "a", "trail": true,
                     "particle_update": [{ "id": "m1", "module": "drag", "amount": 2, "falloff": "soft", "after": 0.5 }],
-                    "on": [{ "event": "Hit", "do": [{ "action": "spawn_system", "system": "b" }] }],
+                    "on": [{ "event": "Hit", "priority": 2, "do": [{ "action": "spawn_system", "system": "b", "delay": 1 }] }],
                     "renderers": [{ "type": "ribbon", "texture": "fx/trail.png", "width": { "curve": [[0, 0.3], [1, 0]] }, "length": 0.4 }]
                 }]
             })
         );
+        // written after what the record knows: a file that has them last reads and writes the same
+        let last = r#"{
+  "id": "later",
+  "name": "Later",
+  "duration": 1.0,
+  "emitters": [
+    {
+      "id": "a",
+      "on": [
+        {
+          "event": "Hit",
+          "do": [
+            { "action": "spawn_system", "system": "b", "delay": 1 }
+          ],
+          "priority": 2
+        }
+      ],
+      "trail": true
+    }
+  ],
+  "ambience": [1, 2]
+}
+"#;
+        assert_eq!(crate::to_text(&serde_json::from_str::<VfxSystem>(last).unwrap()), last);
+    }
+
+    #[test]
+    fn notes_on_a_graph_read_and_write_as_drawn() {
+        // a system's comments and groups, and an emitter's own view's; none written when there
+        // are none, so a file without them is written as it was
+        let text = r##"{
+  "id": "puff",
+  "name": "Puff",
+  "duration": 1.0,
+  "emitters": [
+    {
+      "id": "smoke",
+      "max_particles": 8,
+      "notes": [
+        { "id": "comment1", "text": "Rises slowly", "at": [2, -3] }
+      ]
+    }
+  ],
+  "notes": [
+    { "id": "group1", "text": "Smoke", "at": [-2, -4], "size": [40, 20], "color": "#5a78aa" }
+  ]
+}
+"##;
+        assert_eq!(round_trip::<VfxSystem>(text), Vec::<String>::new());
+        let s: VfxSystem = serde_json::from_str(text).unwrap();
+        assert_eq!(crate::to_text(&s), text);
+        assert_eq!((s.notes[0].size, s.emitters[0].notes[0].size), ([40, 20], [0, 0]));
+        let bare = VfxSystem { notes: vec![], emitters: vec![VfxEmitter { notes: vec![], ..s.emitters[0].clone() }], ..s.clone() };
+        assert!(!crate::to_text(&bare).contains("notes"));
+        // an emitter's notes are its own, never the shared one's it extends
+        let own = VfxEmitter { id: "mine".into(), extends: "smoke".into(), ..Default::default() };
+        assert!(own.resolved(&s.emitters[0]).notes.is_empty());
     }
 
     #[test]

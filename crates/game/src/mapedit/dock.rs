@@ -44,6 +44,7 @@ pub(super) enum Pane {
     Abilities,
     Builds,
     Json,
+    Vfx,
 }
 
 /// Where a docked panel goes.
@@ -85,7 +86,7 @@ impl Default for PaneState {
 }
 
 impl Pane {
-    pub const ALL: [Pane; 10] = [Pane::Toolbox, Pane::Inspector, Pane::Assets, Pane::World, Pane::Timeline, Pane::Requests, Pane::Post, Pane::Abilities, Pane::Builds, Pane::Json];
+    pub const ALL: [Pane; 11] = [Pane::Toolbox, Pane::Inspector, Pane::Assets, Pane::World, Pane::Timeline, Pane::Requests, Pane::Post, Pane::Abilities, Pane::Builds, Pane::Json, Pane::Vfx];
 
     pub fn title(self) -> &'static str {
         match self {
@@ -99,6 +100,7 @@ impl Pane {
             Pane::Abilities => "Abilities",
             Pane::Builds => "Builds",
             Pane::Json => "JSON",
+            Pane::Vfx => "Visual effects",
         }
     }
 
@@ -115,6 +117,7 @@ impl Pane {
             Pane::Abilities => "abilities",
             Pane::Builds => "builds",
             Pane::Json => "json",
+            Pane::Vfx => "vfx",
         }
     }
 
@@ -131,6 +134,7 @@ impl Pane {
             Pane::Abilities => "uiAbilities",
             Pane::Builds => "uiBuilds",
             Pane::Json => "uiJson",
+            Pane::Vfx => "uiVfx",
         }
     }
 
@@ -147,6 +151,7 @@ impl Pane {
             Pane::Abilities => "Every ability: make one, change what it does, how it grows and what it becomes, and its timeline",
             Pane::Builds => "Build the game into a folder: the desktop program or the site, without the terminal",
             Pane::Json => "The map's files as Save writes them: its record, each chunk square, its world",
+            Pane::Vfx => "A particle system or a shared emitter as a graph, or its JSON (the asset browser's Visual effects opens one)",
         }
     }
 
@@ -162,6 +167,7 @@ impl Pane {
             Pane::Abilities => egui::include_image!("../../icons/abilities.svg"),
             Pane::Builds => egui::include_image!("../../icons/builds.svg"),
             Pane::Json => egui::include_image!("../../icons/json.svg"),
+            Pane::Vfx => egui::include_image!("../../icons/vfx.svg"),
         }
     }
 
@@ -183,6 +189,7 @@ impl Pane {
             Pane::Abilities => floating(Side::Bottom, [160.0, 60.0, 1000.0, 640.0]),
             Pane::Builds => floating(Side::Right, [700.0, 80.0, 440.0, 560.0]),
             Pane::Json => floating(Side::Right, [620.0, 70.0, 560.0, 640.0]),
+            Pane::Vfx => floating(Side::Bottom, [180.0, 80.0, 960.0, 620.0]),
         }
     }
 
@@ -193,6 +200,7 @@ impl Pane {
             Pane::Abilities => Vec2::new(520.0, 320.0),
             Pane::Builds => Vec2::new(380.0, 300.0),
             Pane::Json => Vec2::new(360.0, 240.0),
+            Pane::Vfx => Vec2::new(520.0, 320.0),
             _ => Vec2::new(220.0, 140.0),
         }
     }
@@ -204,6 +212,7 @@ impl Pane {
             Pane::Inspector => 240.0,
             Pane::Requests => 420.0,
             Pane::Post => 300.0,
+            Pane::Vfx => 240.0,
             _ => 140.0,
         }
     }
@@ -837,5 +846,29 @@ mod tests {
         let mut d = Dock::default();
         d.panes.extend(old.panes);
         assert_eq!(d.sequence()[..3], [Pane::Assets, Pane::Toolbox, Pane::Inspector], "both at 0: the Toolbox first, as listed");
+    }
+
+    /// Every panel is listed once, in its place, and has a key and a mark of its own.
+    #[test]
+    fn every_panel_is_listed_once() {
+        let place = |p: Pane| match p {
+            Pane::Toolbox => 0,
+            Pane::Inspector => 1,
+            Pane::Assets => 2,
+            Pane::World => 3,
+            Pane::Timeline => 4,
+            Pane::Requests => 5,
+            Pane::Post => 6,
+            Pane::Abilities => 7,
+            Pane::Builds => 8,
+            Pane::Json => 9,
+            Pane::Vfx => 10,
+        };
+        assert!(Pane::ALL.iter().enumerate().all(|(i, &p)| place(p) == i));
+        let keys: std::collections::BTreeSet<_> = Pane::ALL.iter().map(|p| p.key()).collect();
+        let marks: std::collections::BTreeSet<_> = Pane::ALL.iter().map(|p| p.mark()).collect();
+        assert_eq!((keys.len(), marks.len()), (Pane::ALL.len(), Pane::ALL.len()));
+        // the key is what the layout keeps it by
+        assert!(Pane::ALL.iter().all(|p| serde_json::to_string(p).unwrap() == format!("\"{}\"", p.key())));
     }
 }

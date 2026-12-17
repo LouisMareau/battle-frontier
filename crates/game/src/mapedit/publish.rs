@@ -274,6 +274,7 @@ pub(super) fn group(path: &str) -> &'static str {
         ("data", "worlds" | "regions") => "Worlds",
         ("data", "settings") => "Settings",
         ("data", "items") => "Items",
+        ("data", "vfx" | "emitters") => "Visual effects",
         ("data", _) => "Other records",
         ("assets", "models") => "Models",
         ("assets", "sounds") => "Sounds",
@@ -1744,6 +1745,7 @@ mod tests {
         assert_eq!(group("content/data/maps/pond.json"), "Maps and their events");
         assert_eq!(group("content/assets/models/gone.glb"), "Models");
         assert_eq!(group("content/data/moves/x.json"), "Abilities and moves");
+        assert_eq!((group("content/data/vfx/x.json"), group("content/data/emitters/x.json")), ("Visual effects", "Visual effects"));
         assert_eq!(group("content/README.md"), "Other files");
         assert_eq!(branch_name("A bigger pond, on the meadow!", 7), "publish/a-bigger-pond-on-the-meadow-7");
         assert_eq!(branch_name("!!!", 7), "publish/7");

@@ -129,6 +129,10 @@ const CREATURE_MODELS: &str = "Creatures/Models";
 /// dropped on it.
 const ITEMS: &str = "Items";
 
+/// The same for the visual effects (particle systems and shared emitters), each opened in the
+/// Visual effects panel.
+const VFX: &str = "#vfx";
+
 /// The content check's words on items and drops (`Content::validate`, the same lines the
 /// `content` tool prints): every item, the world's Bag and only the creatures that drop
 /// something, so the maps aren't checked each time.
@@ -912,6 +916,12 @@ impl MapEditor {
             if items.clicked() {
                 self.assets.folder = Some(ITEMS.into());
             }
+            // the visual effects, as the items: records, not props
+            let vfx = ui.selectable_label(self.assets.folder.as_deref() == Some(VFX), format!("Visual effects ({})", content.vfx.len() + content.emitters.len())).on_hover_text("Every particle system and shared emitter, to open in the Visual effects panel");
+            mark("uiFolder_Vfx", &vfx);
+            if vfx.clicked() {
+                self.assets.folder = Some(VFX.into());
+            }
             // what files hovering would do: in this line, so nothing moves under them
             if self.assets.hovering {
                 let to = self.assets.folder.clone().unwrap_or_else(|| IMPORTED.into());
@@ -1033,6 +1043,10 @@ impl MapEditor {
         }
         if self.assets.folder.as_deref() == Some(ITEMS) {
             self.item_table(ui);
+            return;
+        }
+        if self.assets.folder.as_deref() == Some(VFX) {
+            self.vfx_table(ui);
             return;
         }
         let content = self.content.clone();
