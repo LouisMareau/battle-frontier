@@ -1,0 +1,54 @@
+{
+  "why": "The budget scenario: eight systems at the Many level's frame cap (4096), each 448 motes kept full by a rate (spawning pauses at the cap) with every update module but the wind, each mote raising an event as it dies that drives a 64-particle emitter. About 3900 alive, about 50 events a step.",
+  "quality": "many",
+  "warm": 60,
+  "steps": 300,
+  "system": {
+    "id": "swarm",
+    "duration": 0,
+    "seed": 11,
+    "bounds": { "centre": [0, 1.5, 0], "extent": [4, 3, 4] },
+    "emitters": [
+      {
+        "id": "motes",
+        "max_particles": 448,
+        "update": [{ "module": "spawn_rate", "per_second": 600 }],
+        "particle_spawn": [
+          { "module": "initial_position", "shape": "sphere", "radius": 1.5, "offset": [0, 1.5, 0] },
+          { "module": "initial_velocity", "shape": "cone", "axis": [0, 1, 0], "angle": 60, "speed": { "range": [1, 3] } },
+          { "module": "initial_lifetime", "seconds": { "range": [0.8, 1.6] } },
+          { "module": "initial_size", "size": { "range": [0.05, 0.12] } },
+          { "module": "initial_color", "color": "#ffb060" },
+          { "module": "initial_rotation", "angle": { "range": [0, 360] }, "spin": 90 },
+          { "module": "emit_on_death", "event": "Pop" }
+        ],
+        "particle_update": [
+          { "module": "gravity", "accel": -3 },
+          { "module": "drag", "amount": 0.8 },
+          { "module": "curl_noise", "strength": 0.6, "frequency": 0.5 },
+          { "module": "attractor", "at": [0, 1.5, 0], "strength": 1.5, "radius": 3 },
+          { "module": "scale_by_age", "curve": [[0, 0.5], [0.3, 1], [1, 0]] },
+          { "module": "colour_by_age", "color": [2, 0.6, 0.2, 1], "alpha": { "curve": [[0, 1], [1, 0]] } },
+          { "module": "ground_bounce", "restitution": 0.4 }
+        ]
+      },
+      {
+        "id": "pops",
+        "max_particles": 64,
+        "spawn": [{ "module": "spawn_burst", "count": 1 }],
+        "particle_spawn": [{ "module": "initial_lifetime", "seconds": 0.1 }, { "module": "initial_size", "size": 0.2 }],
+        "on": [{ "event": "Pop", "do": [] }]
+      }
+    ]
+  },
+  "plays": [
+    { "seed": 1, "at": [6, 0, 0] },
+    { "seed": 2, "at": [4.24, 0, 4.24] },
+    { "seed": 3, "at": [0, 0, 6] },
+    { "seed": 4, "at": [-4.24, 0, 4.24] },
+    { "seed": 5, "at": [-6, 0, 0] },
+    { "seed": 6, "at": [-4.24, 0, -4.24] },
+    { "seed": 7, "at": [0, 0, -6] },
+    { "seed": 8, "at": [4.24, 0, -4.24] }
+  ]
+}

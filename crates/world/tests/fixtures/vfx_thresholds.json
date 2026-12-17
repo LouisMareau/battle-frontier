@@ -1,0 +1,12 @@
+{
+  "limits": [
+    { "name": "fuzz.particle_steps", "max": 971600, "why": "measured 777234 particle-steps over the 24 committed seeds of 240 steps (vfx_fuzz.rs); +25 %, as the solver's thresholds" },
+    { "name": "fuzz.events", "max": 87100, "why": "measured 69654 events (60884 of them from seed 9, whose particles of no lifetime die as they spawn and fill the 256-a-step cap); +25 %" },
+    { "name": "fuzz.nests", "max": 364, "why": "measured 291 nested systems played, 370 cut at 3 deep or past 16 systems; +25 %" },
+    { "name": "fuzz.peak_alive", "max": 4096, "why": "measured 3540 at most in one step (seed 21); the frame cap at Many is 4096 and is the real bound" },
+    { "name": "budget.particle_steps", "max": 1411900, "min": 1155100, "why": "measured 1283519 over 360 steps (60 warm, 300 measured) of vfx_bench.json, about 3565 alive a step; +-10 %, so a change that makes the scenario cheap (no longer a few thousand particles) fails as much as one that makes it dear" },
+    { "name": "budget.update_evals", "max": 9213100, "why": "measured 8375521 particle_update module evaluations (7 a mote, none a pop); +10 %" },
+    { "name": "budget.events", "max": 16225, "min": 13275, "why": "measured 14750 death events, about 41 a step across the eight systems; +-10 %" },
+    { "name": "budget.peak_alive", "max": 4096, "min": 3500, "why": "measured 3925 (8 x 448 motes and their pops); at most the frame cap at Many, and at least 3500 so the budget is about a few thousand particles" }
+  ]
+}

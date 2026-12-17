@@ -33,6 +33,7 @@ pub mod stroke_ground;
 pub mod stroke_layer;
 pub mod templates;
 pub mod trees;
+pub mod vfx_sim;
 pub mod volume;
 pub mod water;
 pub mod wfc;
