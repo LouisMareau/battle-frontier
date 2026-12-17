@@ -106,6 +106,7 @@ Cloudflare Pages deploys the site from Git. Its settings are:
 - [docs/roster.md](docs/roster.md): the game's own creatures, types, moves and abilities, and how to add a creature.
 - [docs/blender.md](docs/blender.md): props, buildings and maps to and from Blender.
 - [docs/engine.md](docs/engine.md): the crates, the light, frame pacing and performance.
+- [docs/vfx.md](docs/vfx.md): the particle systems' design: the record, the simulation, how they glow and are lit, the node editor, the budget and the tests; nothing of it built yet.
 - [docs/development.md](docs/development.md): every check, the desktop flags and the browser hooks.
 - [CONTRIBUTING.md](CONTRIBUTING.md): how to contribute.
 
