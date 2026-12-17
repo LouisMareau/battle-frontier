@@ -879,7 +879,7 @@ impl MapEditor {
                 _ => ("", 1.0, 0.0),
             };
             let n = m.timeline.clips.len();
-            let clip = Clip { kind: kind.into(), who: who.into(), at, seconds, what: what.into(), value, count: if kind == "input" { 3 } else { 0 } };
+            let clip = Clip { kind: kind.into(), who: who.into(), at, seconds, what: what.into(), value, count: if kind == "input" { 3 } else { 0 }, ..Default::default() };
             self.change_clips(|t| {
                 t.clips.push(clip);
                 if t.seconds < at + seconds + 0.5 {

@@ -6,8 +6,9 @@ like code. This is what the public game ships.
 - `data/<collection>/<id>.json`: the records. Collections: `types`, `creatures`, `moves`,
   `abilities`, `items`, `natures`, `growth_rates`, `egg_groups`, `regions`, `encounters`,
   `parties`, and for the world `settings`, `terrains`, `props`, `maps`, `spawns`, `worlds`,
-  `templates`, `fx`, `modules`, `recipes`. Fields: `crates/content/src/model.rs` (the source
-  of truth; `modules` in `crates/content/src/module.rs`, `recipes` in `crates/content/src/recipe.rs`).
+  `templates`, `fx`, `modules`, `recipes`, and for particle effects `vfx` and `emitters`. Fields: `crates/content/src/model.rs` (the source
+  of truth; `modules` in `crates/content/src/module.rs`, `recipes` in `crates/content/src/recipe.rs`, `vfx` and `emitters` in `crates/content/src/vfx.rs`).
+  A `vfx` record is one particle system with its emitters inside; an `emitters` record is an emitter shared between systems, which a system's emitter `extends` (one level only: a lane it writes replaces the shared one whole). An emitter's `sim` is `"cpu"` when unwritten, and `"gpu"` is accepted for the later GPU path. The renderer type `ribbon` is reserved in the format and the check refuses it until it is built. The design is in `docs/vfx.md`.
 - `assets/`: the pictures and sounds the records name. Paths in records are relative to
   this folder (`"front": "creatures/emberkit/front.png"` is `content/assets/creatures/emberkit/front.png`).
 - `bundle.json`: generated for the browser (`cargo run -p engine-content --bin content -- bundle content`,

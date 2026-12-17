@@ -134,7 +134,7 @@ mod tests {
     use super::*;
 
     fn clip(kind: &str, who: &str, at: f64, seconds: f64, what: &str, value: f64, count: u8) -> Clip {
-        Clip { kind: kind.into(), who: who.into(), at, seconds, what: what.into(), value, count }
+        Clip { kind: kind.into(), who: who.into(), at, seconds, what: what.into(), value, count, ..Default::default() }
     }
 
     #[test]

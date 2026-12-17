@@ -1,6 +1,6 @@
 # VFX: the particle systems
 
-A VFX system is a particle effect written as data: a burst of sparks when a move hits, fireflies over a meadow at night, smoke from a chimney. It is modelled on Unreal's Niagara. This page is the design the build cards work from, decided with the code in front of us but **not built yet**: nothing on it is in the game. Where it says what the code does today, that was read at commit `66ab016`. The findings behind every decision, with their stamps, are in `docs/research/vfx-niagara-mapping.md`. How a move's timeline plays an effect today is in [editor.md](editor.md) (**Abilities, the Timeline, the FX editor and the World view**); what glows and how is in [maps.md](maps.md) (**Terrains, meadows, water, wind and the rest of a map's data**) and [engine.md](engine.md) (**Light**).
+A VFX system is a particle effect written as data: a burst of sparks when a move hits, fireflies over a meadow at night, smoke from a chimney. It is modelled on Unreal's Niagara. This page is the design the build cards work from, decided with the code in front of us. **Built so far:** the record, its two collections, its checks and its review diff, in the content crate (see **What the content crate does now** below). **Not built yet:** the simulation, the renderers and the editor, so no system plays in the game. Where it says what the code does today, that was read at commit `66ab016`. The findings behind every decision, with their stamps, are in `docs/research/vfx-niagara-mapping.md`. How a move's timeline plays an effect today is in [editor.md](editor.md) (**Abilities, the Timeline, the FX editor and the World view**); what glows and how is in [maps.md](maps.md) (**Terrains, meadows, water, wind and the rest of a map's data**) and [engine.md](engine.md) (**Light**).
 
 ## The decisions in short
 
@@ -110,6 +110,17 @@ An emitter inside a system that extends it, keeping the shared spawn modules and
   ]
 }
 ```
+
+## What the content crate does now
+
+The record, the checks and the review diff are built in `crates/content` (`vfx.rs`, with `lib.rs`, `model.rs` and `diff.rs`); nothing reads them yet at play time. The examples above are pinned by tests, apart from number spelling: the writer prints `30.0` where an example says `30`, and the tests pin that list.
+
+- **Types.** `VfxSystem` and `VfxEmitter` (one type, used as a shared record and as a system's element). An emitter's lanes are unwritten or written, so an unwritten lane is inherited through `extends` and a written one, even `[]`, replaces it whole. `sim` is unwritten for `"cpu"`. A renderer keeps keys it does not know, so a reserved `ribbon` reads and writes back as it was. Every record takes unknown fields in stride. The module catalogue, with the stage each module may stand in and each input's type, is in the code (`VFX_CATALOGUE`).
+- **Collections.** `vfx` and `emitters` load from `content/` and `temporary/` and from bundles like every other collection, the game's record winning over the temporary one. A timeline clip has an optional `params` map, skipped when empty, so no existing clip is written differently, and `"vfx"` is a clip kind. A golden test pins an `fx`-only move's JSON.
+- **Checks.** `content check` reports every problem with a path to the emitter, module or renderer, for example `emitters[a].renderers[0]: type "ribbon" isn't built yet: ribbons come later (use sprite or mesh)`. It covers: an unknown module, or one in a stage it may not stand in; an unknown parameter or a wrong type, against the catalogue and the `user` table; the limits (512 particles an emitter, 1024 a system, 8 emitters, 32 modules a lane, 16 curve points, 32 user parameters, a nesting depth of 3 hops); a `sim` that is not `cpu` or `gpu`; an event raised and no handler for it; a `ribbon` renderer; a missing texture or flipbook sheet under `assets/`; a `spawn_system` target that does not exist, nested systems that loop back and nesting that is too deep; an `extends` that names no shared emitter, a shared emitter that itself extends another (one level only) and an `extends` loop; a `User.` parameter a shared emitter binds that the extending system does not declare; and a vfx clip whose `params` do not match the system's `user` table (a vfx clip needs a system; `params` on any other clip is refused). Every message has a test that pins its exact words. The check does not yet refuse `"gpu"` on a non-cosmetic emitter: it only checks the word, and that rule waits for the GPU card, F-259.
+- **Review diff.** A system's or an emitter's changes show field by field: emitters by id, module lists lane by lane (a module by its `id`), parameters by name. A reordered lane gets its own `order` line, and short lists are printed as they are. A change to `layout` alone, the nodes moved on the canvas, is one line. `vfx` and `emitters` are in the review's list of edited collections.
+
+Layout keys are still the editor card's to write; the research note `docs/research/vfx-content-model.md` recommends `<emitter>.<node>`, `System.<id>` and `User.<Name>` so emitters that extend the same shared emitter do not collide.
 
 ## Playing a system
 

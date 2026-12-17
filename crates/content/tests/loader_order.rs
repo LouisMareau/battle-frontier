@@ -39,6 +39,8 @@ fn orders(c: &Content) -> Vec<(&'static str, Vec<String>)> {
         ids(&c.fx),
         ids(&c.modules),
         ids(&c.recipes),
+        ids(&c.vfx),
+        ids(&c.emitters),
     ]
 }
 

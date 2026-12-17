@@ -120,8 +120,9 @@ pub struct FieldChange {
 
 /// How a record's fields changed from `before` to `after` (both the record as JSON; a record
 /// added or removed whole has one change at its root). Objects field by field; lists of
-/// records keyed by their items' `id` or `name` (the rest by place); a map's `terrain` and
-/// `levels` rows as cells painted.
+/// records keyed by their items' `id` or `name`, with their order when it changed (a lane of a
+/// vfx system's modules runs in its order), the rest by place; a map's `terrain` and `levels`
+/// rows as cells painted.
 pub fn fields(before: &Value, after: &Value) -> Vec<FieldChange> {
     let mut out = vec![];
     walk("", before, after, &mut out);
@@ -152,7 +153,14 @@ fn walk(path: &str, a: &Value, b: &Value, out: &mut Vec<FieldChange>) {
             if (name == "terrain" || name == "levels") && x.iter().chain(y.iter()).all(Value::is_string) {
                 out.push(cells_painted(path, x, y));
             } else if let (Some(ka), Some(kb)) = (keys_of(x), keys_of(y)) {
-                // records in a list, each by its key
+                // records in a list, each by its key; first the order of those in both, when it
+                // changed (an item added or taken out alone isn't a new order)
+                let was: Vec<&str> = ka.iter().map(|(k, _)| k.as_str()).filter(|k| kb.iter().any(|(kk, _)| kk == k)).collect();
+                let now: Vec<&str> = kb.iter().map(|(k, _)| k.as_str()).filter(|k| ka.iter().any(|(kk, _)| kk == k)).collect();
+                if was != now {
+                    let detail = if was.len() <= 8 { format!("order {} -> {}", was.join(", "), now.join(", ")) } else { format!("order of {} changed", was.len()) };
+                    out.push(FieldChange { path: path.to_string(), kind: Kind::Modified, detail });
+                }
                 for (k, va) in &ka {
                     let p = format!("{path}[{k}]");
                     match kb.iter().find(|(kk, _)| kk == k) {
@@ -222,7 +230,8 @@ fn cells_painted(path: &str, x: &[Value], y: &[Value]) -> FieldChange {
     FieldChange { path: path.to_string(), kind: Kind::Modified, detail: format!("{n} cell{} painted", if n == 1 { "" } else { "s" }) }
 }
 
-/// A value in a few characters: a scalar as is, a list or an object by its size.
+/// A value in a few characters: a scalar as is, a list of up to 6 scalars as is (a position, a
+/// curve's point), a longer list or an object by its size.
 fn short(v: &Value) -> String {
     match v {
         Value::Null => "none".into(),
@@ -230,10 +239,27 @@ fn short(v: &Value) -> String {
             let s: String = s.chars().take(40).collect();
             if s.chars().count() >= 40 { format!("\"{s}…\"") } else { format!("\"{s}\"") }
         }
+        Value::Array(a) if a.len() <= 6 && a.iter().all(|x| !x.is_array() && !x.is_object()) => format!("[{}]", a.iter().map(short).collect::<Vec<_>>().join(", ")),
         Value::Array(a) => format!("[{} item{}]", a.len(), if a.len() == 1 { "" } else { "s" }),
         Value::Object(o) => format!("{{{} field{}}}", o.len(), if o.len() == 1 { "" } else { "s" }),
         other => other.to_string(),
     }
+}
+
+/// A record's `layout` changes in words: "3 nodes moved", or "4 nodes (2 moved, 1 placed, 1
+/// taken out)".
+fn nodes_moved(changes: &[&FieldChange]) -> String {
+    let mut counts = Counts::default();
+    for c in changes {
+        counts.count(c.kind);
+    }
+    let n = changes.len();
+    let nodes = format!("{n} node{}", if n == 1 { "" } else { "s" });
+    if counts.modified == n {
+        return format!("{nodes} moved");
+    }
+    let parts: Vec<String> = [(counts.modified, "moved"), (counts.added, "placed"), (counts.removed, "taken out")].into_iter().filter(|(k, _)| *k > 0).map(|(k, w)| format!("{k} {w}")).collect();
+    format!("{nodes} ({})", parts.join(", "))
 }
 
 /// How many of a kind of thing changed each way.
@@ -424,15 +450,22 @@ impl Review {
     }
 
     /// Everything, in words: the records by collection with their fields, the assets, the code
-    /// by area with its lines; what the window lists and what Claude is asked to review.
+    /// by area with its lines; what the window lists and what Claude is asked to review. A
+    /// record's `layout` changes (a vfx system's nodes, moved on the canvas) are one line when
+    /// there are several, so a tidied canvas doesn't bury the changes that play.
     pub fn summary(&self) -> String {
         let mut out = vec![format!("Pull request #{} by {}: {} ({} files)", self.number, self.author, self.title, self.files.len())];
         for (collection, counts) in self.collections() {
             out.push(format!("\n{collection}: {}", counts.text()));
             for (id, kind) in self.records_of(&collection) {
                 out.push(format!("  {id}: {}", kind.word()));
-                for c in self.changed(&collection, &id, "") {
+                let changes = self.changed(&collection, &id, "");
+                let layout: Vec<&FieldChange> = changes.iter().copied().filter(|c| c.path.starts_with("layout.")).collect();
+                for c in changes.iter().filter(|c| layout.len() < 2 || !c.path.starts_with("layout.")) {
                     out.push(format!("    {} {}: {}", c.kind.word(), c.path, c.detail));
+                }
+                if layout.len() > 1 {
+                    out.push(format!("    layout: {}", nodes_moved(&layout)));
                 }
             }
         }
@@ -515,7 +548,7 @@ mod tests {
         let before = json!({"terrain": ["gggg", "gggg"], "levels": ["0000", "0000"], "props": [{"prop": "well", "at": [1, 1]}]});
         let after = json!({"terrain": ["ggdd", "gggg", "dddd"], "levels": ["0000", "0010"], "props": [{"prop": "well", "at": [2, 1]}, {"prop": "lamp", "at": [0, 0]}]});
         let said: Vec<String> = fields(&before, &after).iter().map(|c| format!("{} {} {}", c.kind.word(), c.path, c.detail)).collect();
-        assert_eq!(said, ["modified terrain 6 cells painted", "modified levels 1 cell painted", "modified props[0].at [2 items] -> [2 items]", "added props[+] 1 more"]);
+        assert_eq!(said, ["modified terrain 6 cells painted", "modified levels 1 cell painted", "modified props[0].at [1, 1] -> [2, 1]", "added props[+] 1 more"]);
         assert!(fields(&before, &before).is_empty());
     }
 
@@ -561,5 +594,146 @@ mod tests {
         let text = r.summary();
         assert!(text.contains("terrains: 1 added, 1 modified") && text.contains("    modified growth.meadow.density: 48 -> 56") && text.contains("code, crates/game:") && text.contains("README.md (modified, +3 -0)"), "{text}");
         assert_eq!(FileChange { from: Some("a.rs".into()), ..file("b.rs", "renamed", 1, 1) }.line(), "b.rs (renamed from a.rs, +1 -1)");
+    }
+
+    /// A record's changes as the window lists them: how, where, what.
+    fn said(before: &Value, after: &Value) -> Vec<String> {
+        fields(before, after).iter().map(|c| format!("{} {} {}", c.kind.word(), c.path, c.detail)).collect()
+    }
+
+    /// A vfx system as the editor writes it (every node with its id), as `records_json` has it.
+    fn burst() -> Value {
+        let s: crate::VfxSystem = serde_json::from_value(json!({
+            "id": "fire_burst", "name": "Fire burst", "duration": 0.6,
+            "user": { "Size": { "type": "float", "default": 1.0, "min": 0.2, "max": 3.0 } },
+            "emitters": [
+                {
+                    "id": "sparks", "extends": "ember_sparks", "max_particles": 32,
+                    "particle_update": [
+                        { "id": "m1", "module": "gravity", "accel": -4.0 },
+                        { "id": "m2", "module": "drag", "amount": 1.2 },
+                        { "id": "m3", "module": "scale_by_age", "curve": [[0, 1], [1, 0]] }
+                    ]
+                },
+                { "id": "flash", "max_particles": 1, "renderers": [{ "id": "r1", "type": "light", "kind": "point", "range": 4 }] }
+            ],
+            "layout": { "flash": [0, 8], "sparks": [0, 0], "sparks.m1": [12, 2], "sparks.m2": [12, 3], "sparks.m3": [12, 4] }
+        }))
+        .unwrap();
+        serde_json::to_value(&s).unwrap()
+    }
+
+    #[test]
+    fn a_vfx_systems_changes_by_emitter_lane_and_parameter() {
+        let before = burst();
+        // a module added mid-lane: one item, by its id
+        let mut after = before.clone();
+        after["emitters"][0]["particle_update"].as_array_mut().unwrap().insert(1, json!({ "id": "m9", "module": "wind", "strength": 0.5 }));
+        assert_eq!(said(&before, &after), ["added emitters[sparks].particle_update[m9] {3 fields}"]);
+        // the same in a file written without ids: by place, the weaker form
+        let unnamed = |v: &Value| {
+            let mut v = v.clone();
+            for m in v["emitters"][0]["particle_update"].as_array_mut().unwrap() {
+                m.as_object_mut().unwrap().shift_remove("id");
+            }
+            v
+        };
+        assert_eq!(
+            said(&unnamed(&before), &unnamed(&after)),
+            [
+                "modified emitters[sparks].particle_update[1].module \"drag\" -> \"wind\"",
+                "removed emitters[sparks].particle_update[1].amount 1.2",
+                "added emitters[sparks].particle_update[1].strength 0.5",
+                "modified emitters[sparks].particle_update[2].module \"scale_by_age\" -> \"drag\"",
+                "removed emitters[sparks].particle_update[2].curve [2 items]",
+                "added emitters[sparks].particle_update[2].amount 1.2",
+                "added emitters[sparks].particle_update[+] 1 more",
+            ]
+        );
+        // a parameter's default, by its name
+        let mut after = before.clone();
+        after["user"]["Size"]["default"] = json!(1.5);
+        assert_eq!(said(&before, &after), ["modified user.Size.default 1.0 -> 1.5"]);
+        // a lane reordered: one change, its new order (a lane runs in its order)
+        let mut after = before.clone();
+        after["emitters"][0]["particle_update"].as_array_mut().unwrap().swap(0, 1);
+        assert_eq!(said(&before, &after), ["modified emitters[sparks].particle_update order m1, m2, m3 -> m2, m1, m3"]);
+        // the emitters reordered, a module taken out (the rest keep their order) and a curve's point
+        let mut after = before.clone();
+        after["emitters"].as_array_mut().unwrap().swap(0, 1);
+        after["emitters"][1]["particle_update"].as_array_mut().unwrap().remove(1);
+        after["emitters"][1]["particle_update"][1]["curve"][1] = json!([1, 0.2]);
+        assert_eq!(
+            said(&before, &after),
+            ["modified emitters order sparks, flash -> flash, sparks", "removed emitters[sparks].particle_update[m2] {3 fields}", "modified emitters[sparks].particle_update[m3].curve[1] [1, 0] -> [1, 0.2]"]
+        );
+        // a node moved on the canvas, and nothing else: its position
+        let mut after = before.clone();
+        after["layout"]["sparks.m3"] = json!([14, 4]);
+        assert_eq!(said(&before, &after), ["modified layout.sparks.m3 [12, 4] -> [14, 4]"]);
+        // the shared emitter an emitter builds on
+        let mut after = before.clone();
+        after["emitters"][0]["extends"] = json!("ember_big");
+        after["emitters"][1]["extends"] = json!("ember_sparks");
+        assert_eq!(said(&before, &after), ["modified emitters[sparks].extends \"ember_sparks\" -> \"ember_big\"", "added emitters[flash].extends \"ember_sparks\""]);
+        // a long list's new order, by how many
+        let plants = |order: &[usize]| json!({ "plants": order.iter().map(|i| json!({ "name": format!("p{i}") })).collect::<Vec<_>>() });
+        assert_eq!(said(&plants(&[0, 1, 2, 3, 4, 5, 6, 7, 8]), &plants(&[8, 7, 6, 5, 4, 3, 2, 1, 0])), ["modified plants order of 9 changed"]);
+    }
+
+    #[test]
+    fn a_vfx_system_and_a_shared_emitter_are_reviewed_and_a_tidied_canvas_is_one_line() {
+        let system: crate::VfxSystem = serde_json::from_value(burst()).unwrap();
+        let shared: crate::VfxEmitter = serde_json::from_value(json!({ "id": "ember_sparks", "name": "Ember sparks", "max_particles": 64, "particle_update": [{ "id": "m1", "module": "gravity", "accel": -4.0 }] })).unwrap();
+        let mut saved = Content::default();
+        saved.vfx.put(system.clone(), Space::Content);
+        saved.emitters.put(shared.clone(), Space::Content);
+        let mut now = saved.clone();
+        assert!(Review::between(&saved, &now).is_empty());
+        // three nodes moved and one placed on the canvas, and a module's input changed; the
+        // shared emitter's gravity
+        let mut moved = system.clone();
+        for (key, at) in [("sparks", [2, 0]), ("sparks.m1", [14, 2]), ("sparks.m2", [14, 3]), ("User.Size", [-6, 2])] {
+            moved.layout.insert(key.into(), at);
+        }
+        moved.emitters[0].particle_update.as_mut().unwrap()[1].inputs.insert("amount".into(), json!(2.0));
+        now.vfx.put(moved, Space::Content);
+        let mut stronger = shared.clone();
+        stronger.particle_update.as_mut().unwrap()[0].inputs.insert("accel".into(), json!(-6.0));
+        now.emitters.put(stronger, Space::Content);
+        let r = Review::between(&saved, &now);
+        assert_eq!((r.record_kind("vfx", "fire_burst"), r.record_kind("emitters", "ember_sparks")), (Some(Kind::Modified), Some(Kind::Modified)));
+        assert!(r.files.iter().any(|f| f.path == "content/data/vfx/fire_burst.json") && r.files.iter().any(|f| f.path == "content/data/emitters/ember_sparks.json"), "{:?}", r.files);
+        assert_eq!((r.name_of("vfx", "fire_burst"), r.name_of("emitters", "ember_sparks")), ("Fire burst".to_string(), "Ember sparks".to_string()));
+        assert_eq!(r.changed("emitters", "ember_sparks", "particle_update").iter().map(|c| c.path.as_str()).collect::<Vec<_>>(), ["particle_update[m1].accel"]);
+        assert!(r.touches("vfx", "fire_burst", "emitters[sparks]") && !r.touches("vfx", "fire_burst", "emitters[flash]"));
+        // the window lists each node; the summary tells them in one line
+        assert_eq!(r.changed("vfx", "fire_burst", "layout").len(), 4);
+        let text = r.summary();
+        assert!(text.contains("  fire_burst: modified\n    modified emitters[sparks].particle_update[m2].amount: 1.2 -> 2.0\n    layout: 4 nodes (3 moved, 1 placed)"), "{text}");
+        assert!(text.contains("    modified particle_update[m1].accel: -4.0 -> -6.0") && !text.contains("layout.sparks"), "{text}");
+        // one node moved is told as it is; only moves, by how many
+        let review = |changes: Vec<FieldChange>| {
+            let mut r = Review { files: vec![FileChange { path: "content/data/vfx/fire_burst.json".into(), ..Default::default() }], ..Default::default() };
+            r.fields.insert("vfx/fire_burst".into(), changes);
+            r.summary()
+        };
+        let moved = |key: &str| FieldChange { path: format!("layout.{key}"), kind: Kind::Modified, detail: "[12, 4] -> [14, 4]".into() };
+        assert!(review(vec![moved("sparks.m3")]).contains("  fire_burst: modified\n    modified layout.sparks.m3: [12, 4] -> [14, 4]"));
+        let text = review(vec![moved("sparks"), moved("sparks.m1"), moved("sparks.m3")]);
+        assert!(text.contains("  fire_burst: modified\n    layout: 3 nodes moved") && !text.contains("layout.sparks"), "{text}");
+        let text = review(vec![moved("sparks"), FieldChange { path: "layout.sparks.m2".into(), kind: Kind::Removed, detail: "[12, 3]".into() }]);
+        assert!(text.contains("    layout: 2 nodes (1 moved, 1 taken out)"), "{text}");
+    }
+
+    #[test]
+    fn a_short_list_of_values_is_told_as_it_is() {
+        assert_eq!(short(&json!([12, 4])), "[12, 4]");
+        assert_eq!(short(&json!([0, 0.8, 0.5])), "[0, 0.8, 0.5]");
+        assert_eq!(short(&json!(["a", true, null, 1, 2, 3])), "[\"a\", true, none, 1, 2, 3]");
+        assert_eq!(short(&json!([])), "[]");
+        assert_eq!(short(&json!([1, 2, 3, 4, 5, 6, 7])), "[7 items]");
+        assert_eq!(short(&json!([[0, 1], [1, 0]])), "[2 items]", "a curve: by its size");
+        assert_eq!(short(&json!([{ "id": "m1" }])), "[1 item]");
     }
 }

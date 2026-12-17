@@ -59,6 +59,8 @@ fn rows(content: &Content, collection: &str) -> Vec<Row> {
         "templates" => rows_of(&content.templates),
         "modules" => rows_of(&content.modules),
         "recipes" => rows_of(&content.recipes),
+        "vfx" => rows_of(&content.vfx),
+        "emitters" => rows_of(&content.emitters),
         _ => vec![],
     }
 }

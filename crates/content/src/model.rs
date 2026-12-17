@@ -307,7 +307,8 @@ pub struct Timeline {
 /// of the model's animations), "motion" (lunge, hop, shake, pulse, flash; `value`: how far
 /// or hard), "fx" (an fx record, anchored on `who`), "sound" (a file under assets/;
 /// `value`: volume), "input" (tap, cast, block, charge, rhythm; `value`: the window in ms,
-/// `count`: rhythm beats), "camera" (shake, zoom; `value`: how much).
+/// `count`: rhythm beats), "camera" (shake, zoom; `value`: how much), "vfx" (a vfx system,
+/// anchored on `who`; `params`: its user parameters).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Clip {
@@ -321,22 +322,26 @@ pub struct Clip {
     pub value: f64,
     #[serde(skip_serializing_if = "is_default")]
     pub count: u8,
+    /// a vfx clip's values for its system's user parameters, by name (none: their defaults)
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub params: BTreeMap<String, serde_json::Value>,
 }
 
 impl Default for Clip {
     fn default() -> Clip {
-        Clip { kind: "animation".into(), who: "user".into(), at: 0.0, seconds: 0.0, what: String::new(), value: 0.0, count: 0 }
+        Clip { kind: "animation".into(), who: "user".into(), at: 0.0, seconds: 0.0, what: String::new(), value: 0.0, count: 0, params: BTreeMap::new() }
     }
 }
 
-pub const CLIP_KINDS: [&str; 6] = ["animation", "motion", "fx", "sound", "input", "camera"];
+pub const CLIP_KINDS: [&str; 7] = ["animation", "motion", "fx", "sound", "input", "camera", "vfx"];
 pub const MOTIONS: [&str; 5] = ["lunge", "hop", "shake", "pulse", "flash"];
 pub const INPUTS: [&str; 5] = ["tap", "cast", "block", "charge", "rhythm"];
 pub const CAMERAS: [&str; 2] = ["shake", "zoom"];
 
 impl Timeline {
-    /// What's wrong with it (empty when nothing); `fx` says whether an fx record exists.
-    pub fn problems(&self, fx: &dyn Fn(&str) -> bool) -> Vec<String> {
+    /// What's wrong with it (empty when nothing); `fx` says whether an fx record exists, `vfx`
+    /// gives a vfx system's user parameters (none: no such system).
+    pub fn problems(&self, fx: &dyn Fn(&str) -> bool, vfx: &dyn Fn(&str) -> Option<BTreeMap<String, crate::VfxParam>>) -> Vec<String> {
         let mut out = vec![];
         if self.seconds < 0.0 || self.seconds > 60.0 {
             out.push(format!("a timeline of {} s: 0 to 60", self.seconds));
@@ -352,15 +357,29 @@ impl Timeline {
             if c.at < 0.0 || c.at > self.seconds.max(0.0) || c.seconds < 0.0 {
                 out.push(format!("{at}: at {} s for {} s, off the timeline", c.at, c.seconds));
             }
+            let user = if c.kind == "vfx" { vfx(&c.what) } else { None };
             let named = match c.kind.as_str() {
                 "motion" => MOTIONS.contains(&c.what.as_str()),
                 "input" => INPUTS.contains(&c.what.as_str()),
                 "camera" => CAMERAS.contains(&c.what.as_str()),
                 "fx" => fx(&c.what),
+                "vfx" => user.is_some(),
                 _ => !c.what.is_empty(),
             };
             if !named {
-                out.push(format!("{at}: no such {}", if c.kind == "fx" { "fx record" } else { "one" }));
+                out.push(format!("{at}: no such {}", match c.kind.as_str() { "fx" => "fx record", "vfx" => "vfx system", _ => "one" }));
+            }
+            if c.kind != "vfx" && !c.params.is_empty() {
+                out.push(format!("{at}: params on a {} clip: only a vfx clip has them", c.kind));
+            }
+            // a vfx clip's values for its system's user parameters: each one it has, of its type
+            if let Some(user) = &user {
+                for (k, v) in &c.params {
+                    match user.get(k) {
+                        None => out.push(format!("{at}: parameter \"{k}\": the system has no such user parameter")),
+                        Some(p) => out.extend(p.refuses(v).map(|why| format!("{at}: parameter \"{k}\": {why}"))),
+                    }
+                }
             }
         }
         out

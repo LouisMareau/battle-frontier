@@ -21,6 +21,7 @@ pub mod ramp;
 pub mod recipe;
 pub mod script;
 pub mod socket;
+pub mod vfx;
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -32,6 +33,7 @@ pub use model::*;
 pub use module::*;
 pub use ramp::*;
 pub use recipe::*;
+pub use vfx::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -96,10 +98,12 @@ record!(Template, "templates");
 record!(Fx, "fx");
 record!(Module, "modules");
 record!(Recipe, "recipes");
+record!(VfxSystem, "vfx");
+record!(VfxEmitter, "emitters");
 
-pub const COLLECTIONS: [&str; 21] = [
+pub const COLLECTIONS: [&str; 23] = [
     "types", "creatures", "moves", "abilities", "items", "natures", "growth_rates", "egg_groups", "regions", "encounters", "parties",
-    "settings", "terrains", "props", "maps", "spawns", "worlds", "templates", "fx", "modules", "recipes",
+    "settings", "terrains", "props", "maps", "spawns", "worlds", "templates", "fx", "modules", "recipes", "vfx", "emitters",
 ];
 
 #[derive(Clone, Debug)]
@@ -302,6 +306,10 @@ pub struct Content {
     pub modules: Collection<Module>,
     /// patterns of blocks that force a tag on the modules laid there (volume layer)
     pub recipes: Collection<Recipe>,
+    /// particle systems: emitters and their module stacks, played by id
+    pub vfx: Collection<VfxSystem>,
+    /// shared emitters the systems extend
+    pub emitters: Collection<VfxEmitter>,
     /// what couldn't be read
     pub problems: Vec<String>,
 }
@@ -462,13 +470,15 @@ impl Content {
             "fx" => go!(fx),
             "modules" => go!(modules),
             "recipes" => go!(recipes),
+            "vfx" => go!(vfx),
+            "emitters" => go!(emitters),
             other => return Err(format!("{path}: no collection named \"{other}\"")),
         }
         Ok(())
     }
 
     /// The collections the editor edits (the rest never change in it).
-    pub const EDITED: [&'static str; 11] = ["props", "creatures", "items", "terrains", "templates", "maps", "settings", "moves", "fx", "worlds", "spawns"];
+    pub const EDITED: [&'static str; 13] = ["props", "creatures", "items", "terrains", "templates", "maps", "settings", "moves", "fx", "worlds", "spawns", "vfx", "emitters"];
 
     /// Every record of a collection as JSON, by id, with its space (`EDITED` ones, else none).
     pub fn records_json(&self, collection: &str) -> Vec<(String, Space, serde_json::Value)> {
@@ -489,6 +499,8 @@ impl Content {
             "fx" => go!(fx),
             "worlds" => go!(worlds),
             "spawns" => go!(spawns),
+            "vfx" => go!(vfx),
+            "emitters" => go!(emitters),
             _ => vec![],
         }
     }
@@ -512,6 +524,8 @@ impl Content {
             "fx" => go!(fx),
             "worlds" => go!(worlds),
             "spawns" => go!(spawns),
+            "vfx" => go!(vfx),
+            "emitters" => go!(emitters),
             _ => {}
         }
     }
@@ -547,6 +561,8 @@ impl Content {
             "fx" => go!(fx),
             "modules" => go!(modules),
             "recipes" => go!(recipes),
+            "vfx" => go!(vfx),
+            "emitters" => go!(emitters),
             _ => false,
         }
     }
@@ -589,6 +605,8 @@ impl Content {
         self.fx.sort_by_key(|f| f.id.clone());
         self.modules.sort_by_key(|m| m.id.clone());
         self.recipes.sort_by_key(|r| r.id.clone());
+        self.vfx.sort_by_key(|s| s.id.clone());
+        self.emitters.sort_by_key(|e| e.id.clone());
     }
 
     /// One space's records as the files they're kept in: "<collection>/<id>.json" (under
@@ -605,7 +623,7 @@ impl Content {
                 $(texts(&self.$field, space, &mut out);)*
             };
         }
-        all!(types, creatures, moves, abilities, items, natures, growth_rates, egg_groups, regions, encounters, parties, settings, terrains, props, maps, spawns, worlds, templates, fx, modules, recipes);
+        all!(types, creatures, moves, abilities, items, natures, growth_rates, egg_groups, regions, encounters, parties, settings, terrains, props, maps, spawns, worlds, templates, fx, modules, recipes, vfx, emitters);
         out
     }
 
@@ -646,6 +664,8 @@ impl Content {
         count!(fx, "fx");
         count!(modules, "modules");
         count!(recipes, "recipes");
+        count!(vfx, "vfx");
+        count!(emitters, "emitters");
         out
     }
 
@@ -775,7 +795,7 @@ impl Content {
                     need(self.items.contains(i), format!("{at}: evolution item \"{i}\", no such item"));
                 }
             }
-            for p in m.timeline.problems(&|id| self.fx.contains(id)) {
+            for p in m.timeline.problems(&|id| self.fx.contains(id), &|id| self.vfx.get(id).map(|s| s.user.clone())) {
                 need(false, format!("{at}: timeline: {p}"));
             }
         }
@@ -783,6 +803,25 @@ impl Content {
             for p in f.problems() {
                 need(false, format!("fx/{}: {p}", f.id));
             }
+        }
+        // particle systems: each shared emitter on its own, each system with the emitters it
+        // extends, then the systems they spawn in turn
+        let shared_emitter = |id: &str| self.emitters.get(id).cloned();
+        let user_of = |id: &str| self.vfx.get(id).map(|s| s.user.clone());
+        for e in self.emitters.iter() {
+            for p in e.problems(&shared_emitter, &user_of) {
+                need(false, format!("emitters/{}: {p}", e.id));
+            }
+        }
+        let mut spawns = BTreeMap::new();
+        for s in self.vfx.iter() {
+            for p in s.problems(&shared_emitter, &user_of) {
+                need(false, format!("vfx/{}: {p}", s.id));
+            }
+            spawns.insert(s.id.clone(), s.spawns(&shared_emitter));
+        }
+        for p in vfx_nesting_problems(&spawns) {
+            need(false, p);
         }
         let styles = self.world().strokes;
         for m in self.modules.iter() {
@@ -1823,7 +1862,8 @@ pub mod disk {
     }
 
     /// Files records name that aren't there, under `root`: props' models and sounds,
-    /// creatures' sounds, maps' ambience, actors' pictures and the sounds scripts play.
+    /// creatures' sounds, maps' ambience, actors' pictures, the sounds scripts play and the
+    /// pictures particle systems draw.
     pub fn missing_files(root: &Path, content: &Content) -> Vec<String> {
         let mut out = vec![];
         let mut look = |space: Space, who: String, what: &str, file: &str| {
@@ -1855,6 +1895,17 @@ pub mod disk {
                         look(e.space, format!("fx/{} mesh {i}", e.value.id), what, file);
                     }
                 }
+            }
+        }
+        // a system's emitters' own renderers (what one inherits is looked at on the shared emitter)
+        for e in content.vfx.entries() {
+            for (at, what, file) in e.value.textures() {
+                look(e.space, format!("vfx/{}: {at}", e.value.id), what, file);
+            }
+        }
+        for e in content.emitters.entries() {
+            for (at, what, file) in e.value.textures() {
+                look(e.space, format!("emitters/{}: {at}", e.value.id), what, file);
             }
         }
         for e in content
