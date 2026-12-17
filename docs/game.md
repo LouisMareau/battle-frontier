@@ -12,7 +12,7 @@ says so), in white Roboto: an item hovered grows a little and steps right; one p
 right while the others slide left and fade (every tween 0.3 s at most). The **Options** are in
 tabs, each in categories that a click on their name closes and opens (a closed one is a
 single row for the game's buttons, A opening it): **Game** (Battles: text speed, timing
-windows and rings; World: the time of day), **Graphics** (Quality: resolution, shadows;
+windows and rings; World: the time of day), **Graphics** (Quality: resolution, shadows, indirect light, **Particles**: Few, Normal or Many, how many sparks, embers and motes the effects make and how many of them light what's round them;
 Post-processing: **Pixelation**, the world in big square pixels in 15-bit colour, its **Pixel
 density** from 0, the fewest (about as many as the GBC's 160 by 144 screen had, with the
 camera 16 cells off), to 1, the screen's own (none), the pixels bigger as the camera comes

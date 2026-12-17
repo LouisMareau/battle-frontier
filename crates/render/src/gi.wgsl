@@ -90,7 +90,8 @@ fn gi_clear(@builtin(global_invocation_id) id: vec3<u32>) {
 // what the screen showed shining at a point last frame, but the ground (the field knows
 // its glow of itself): where the point lands on the screen, four taps over the point's own
 // width (`width`, in the world), each where the screen shows that point or something
-// standing on it (up to two cells high: a blade's tip, a flower's head)
+// standing on it (up to two cells high: a blade's tip, a flower's head, a spark); a pixel's
+// shine counted at most 4 a channel, as the bloom counts it
 fn gi_screen_glow(at: vec3<f32>, width: f32) -> vec3<f32> {
     let clip = g.view_proj * vec4<f32>(at, 1.0);
     if (clip.w <= 0.01) {
@@ -115,7 +116,7 @@ fn gi_screen_glow(at: vec3<f32>, width: f32) -> vec3<f32> {
         let dist = k2 * k2 * LOOK_FAR;
         if (dist > d - 2.0 && dist < d + 0.75) {
             let e = textureLoad(gi_emit, t, 0);
-            sum = sum + e.rgb * (1.0 - e.a);
+            sum = sum + min(e.rgb, vec3<f32>(4.0)) * (1.0 - e.a);
         }
     }
     return sum * 0.25;

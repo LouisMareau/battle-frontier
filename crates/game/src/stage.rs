@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use glam::{Mat4, Vec2, Vec3, Vec4};
 use render::map::Spot;
-use render::scene::{Billboard, Frame, Glow, Lighting, Shape, ShapeKind, SpotLight, MAX_LIGHTS};
+use render::scene::{Billboard, Frame, Glow, Lighting, Shape, ShapeKind, SpotLight};
 use rules::battle::{Side, Uid, WeatherKind};
 
 /// world units per sprite pixel
@@ -124,6 +124,17 @@ pub struct Stage {
     pub wind: render::scene::Wind,
     /// the picture's light (the content's world settings)
     pub radiance: render::scene::Radiance,
+    /// the effects' lights this frame (their `light` renderers'), and how many of them are
+    /// drawn at most (the Options' Particles, set each frame), on top of the battlers' lamps
+    pub vfx_lights: Vec<SpotLight>,
+    pub particle_lights: usize,
+    /// the Options' particles scale (0.25, 0.5, 1), set each frame
+    pub particles: f32,
+    /// the particle systems playing (made from the content when the first is spawned), each
+    /// with where it plays; and how many were spawned by hand (each one's seed)
+    systems: Option<world::vfx_sim::Effects>,
+    vfx_runs: BTreeMap<u64, VfxRun>,
+    vfx_spawned: u64,
 }
 
 /// An ability's timeline playing out on the stage, from `t0` (ms).
@@ -135,6 +146,24 @@ pub struct Playing {
     pub targets: Vec<Uid>,
     /// the sound clips played
     played: BTreeSet<usize>,
+    /// the `vfx` clips started
+    vfx_started: BTreeSet<usize>,
+}
+
+/// Where a particle system plays on the stage: on a battler's feet (it follows them, facing
+/// whom they face), or at a point.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum VfxAt {
+    On(Uid),
+    At(Vec3),
+}
+
+/// A particle system playing on the stage: where, and for how long (seconds of its own; 0: as
+/// long as it plays of itself).
+#[derive(Clone, Copy, Debug)]
+struct VfxRun {
+    at: VfxAt,
+    seconds: f32,
 }
 
 /// The world settings' wind, for the renderer: the way it blows on the ground, how strong,
@@ -269,6 +298,12 @@ impl Stage {
             retro: Default::default(),
             wind: Default::default(),
             radiance: Default::default(),
+            vfx_lights: vec![],
+            particle_lights: render::scene::Quality::default().particle_lights as usize,
+            particles: render::scene::Quality::default().particles,
+            systems: None,
+            vfx_runs: BTreeMap::new(),
+            vfx_spawned: 0,
         }
     }
 
@@ -277,7 +312,7 @@ impl Stage {
     /// Plays an ability's timeline from now: the user's and the target's motions, the FX
     /// round them, the sounds, the camera. What was playing stops.
     pub fn start_timeline(&mut self, key: &str, user: Uid, targets: Vec<Uid>, timeline: content::Timeline, now: f64) {
-        self.playing = Some(Playing { key: key.to_string(), t0: now, timeline, user, targets, played: BTreeSet::new() });
+        self.playing = Some(Playing { key: key.to_string(), t0: now, timeline, user, targets, played: BTreeSet::new(), vfx_started: BTreeSet::new() });
     }
 
     /// The sounds that came due since last asked.
@@ -345,9 +380,105 @@ impl Stage {
                 out.push((Self::flipbook(&fx, space, mesh).0, mesh.pixelated));
             }
         }
+        out.extend(self.vfx_drawn(None).textures);
         out.sort();
         out.dedup();
         out
+    }
+
+    // ------------------------------------------------------------ particle systems
+
+    /// Plays particle system `id` (`content/data/vfx`) at `at` with `params` (its user
+    /// parameters' values), as long as it plays of itself: its key, or none when there's no such
+    /// system or too many play already. Each one spawned this way has a seed of its own (how
+    /// many came before it), never the clock's.
+    pub fn spawn_vfx(&mut self, id: &str, at: VfxAt, params: &BTreeMap<String, serde_json::Value>) -> Option<u64> {
+        let seed = self.vfx_spawned;
+        self.vfx_spawned += 1;
+        self.play_vfx(id, at, params, seed, 0.0)
+    }
+
+    /// Plays a system with `seed`, stopped after `seconds` of its own (0: when it ends).
+    fn play_vfx(&mut self, id: &str, at: VfxAt, params: &BTreeMap<String, serde_json::Value>, seed: u64, seconds: f32) -> Option<u64> {
+        let anchor = self.vfx_anchor(at)?;
+        if self.systems.is_none() {
+            let content = self.content.as_ref()?;
+            self.systems = Some(world::vfx_sim::Effects::from_content(content, self.vfx_quality()).0);
+        }
+        let key = self.systems.as_mut()?.play(id, params, seed, anchor)?;
+        self.vfx_runs.insert(key, VfxRun { at, seconds });
+        Some(key)
+    }
+
+    /// Where the camera looks, on the ground.
+    pub fn looked_at(&self) -> Vec3 {
+        Vec3::new(self.cam_focus.x, 0.0, self.cam_focus.z)
+    }
+
+    /// Every particle system playing let go at once.
+    pub fn clear_vfx(&mut self) {
+        self.systems = None;
+        self.vfx_runs.clear();
+    }
+
+    /// The particle systems playing (none before the first is spawned).
+    pub fn systems(&self) -> Option<&world::vfx_sim::Effects> {
+        self.systems.as_ref()
+    }
+
+    fn vfx_quality(&self) -> world::vfx_sim::Quality {
+        world::vfx_sim::Quality { particles: self.particles, particle_lights: self.particle_lights.min(255) as u8 }
+    }
+
+    /// Where a system plays: on a battler's feet, facing whom they face; none for a battler
+    /// who isn't there.
+    fn vfx_anchor(&self, at: VfxAt) -> Option<world::vfx_sim::Anchor> {
+        match at {
+            VfxAt::At(p) => Some(world::vfx_sim::Anchor::at(p)),
+            VfxAt::On(u) => {
+                let v = self.vis.get(&u)?;
+                let a = self.facing(u).to_radians();
+                Some(world::vfx_sim::Anchor { at: v.pos, forward: Vec3::new(-a.sin(), 0.0, a.cos()) })
+            }
+        }
+    }
+
+    /// The systems playing, a frame of `dt` seconds on: moved with whoever they're on, told the
+    /// time and the Options, stepped at the runtime's pace, stopped past their clip's time, and
+    /// let go when done.
+    fn step_vfx(&mut self, dt: f64) {
+        if self.systems.is_none() {
+            return;
+        }
+        let quality = self.vfx_quality();
+        let target = self.playing.as_ref().and_then(|p| p.targets.first()).and_then(|u| self.vis.get(u)).map(|v| v.pos);
+        let places: Vec<(u64, Option<world::vfx_sim::Anchor>, f32)> = self.vfx_runs.iter().map(|(&k, r)| (k, self.vfx_anchor(r.at), r.seconds)).collect();
+        let (hours, focus) = (self.hours, self.cam_focus);
+        let Some(fx) = self.systems.as_mut() else { return };
+        fx.set_quality(quality);
+        fx.set_focus(focus);
+        for (key, anchor, seconds) in places {
+            let Some(i) = fx.get_mut(key) else { continue };
+            if let Some(a) = anchor {
+                i.set_anchor(a);
+            }
+            let a = i.anchor();
+            i.set_engine(crate::vfx_draw::engine(&a, hours, quality.particles, a.at, target.unwrap_or(a.at + a.forward * 5.0)));
+            if seconds > 0.0 && i.age() >= seconds {
+                i.stop();
+            }
+        }
+        fx.advance(dt, &world::vfx_sim::Flat(0.0));
+        let live: BTreeSet<u64> = fx.instances().map(|(k, _)| k).collect();
+        self.vfx_runs.retain(|k, _| live.contains(k));
+    }
+
+    /// What the systems playing draw (those `view_proj` sees; all with none).
+    fn vfx_drawn(&self, view_proj: Option<Mat4>) -> crate::vfx_draw::Drawn {
+        match (&self.systems, &self.content) {
+            (Some(fx), Some(content)) => crate::vfx_draw::draw(fx, content, self.hours, view_proj),
+            _ => Default::default(),
+        }
     }
 
     /// The FX meshes that aren't billboards, placed round whoever they're on, as the
@@ -572,6 +703,24 @@ impl Stage {
                 }
             }
         }
+        // its particle systems as the playhead passes them, on whoever they're on, each seeded
+        // by its clip's place (the same particles each time the timeline plays)
+        let mut due = vec![];
+        if let Some(p) = &mut self.playing {
+            let t = (now - p.t0) / 1000.0;
+            for (i, c) in p.timeline.clips.iter().enumerate().filter(|(_, c)| c.kind == "vfx") {
+                if t >= c.at && p.vfx_started.insert(i) {
+                    let who = if c.who == "target" { p.targets.first().copied() } else { Some(p.user) };
+                    if let Some(u) = who {
+                        due.push((i, c.clone(), u));
+                    }
+                }
+            }
+        }
+        for (i, c, u) in due {
+            self.play_vfx(&c.what, VfxAt::On(u), &c.params, i as u64, c.seconds as f32);
+        }
+        self.step_vfx(dt as f64);
         let poses = self.timeline_poses(now);
         let mut gone = vec![];
         for (&u, v) in self.vis.iter_mut() {
@@ -682,11 +831,18 @@ impl Stage {
         let (view_proj, eye) = self.camera(now, viewport.width() / viewport.height().max(1.0));
         self.view_proj = view_proj;
         let (mut light, tint) = self.lighting();
+        // the particle systems the camera sees, and their lights (kept to their budget below)
+        let drawn = self.vfx_drawn(Some(view_proj));
+        let particles = drawn.batches;
+        self.vfx_lights = drawn.lights;
         let mut billboards = vec![];
         let mut shapes = vec![];
         let mut glows = vec![];
         let tint4 = [tint.x, tint.y, tint.z, 1.0];
         let lamps = lamps_at(self.hours);
+        // the lamps the battlers carry (each with its glow), by their distance to the camera's
+        // target, kept beside the effects' lights by `lights::merge` below
+        let mut carried: Vec<(f32, (SpotLight, Glow))> = vec![];
         let poses = self.timeline_poses(now);
         for person in &self.people {
             billboards.push(Billboard {
@@ -750,13 +906,13 @@ impl Stage {
             let r = (((x1 - x0) as f32) * PX * 0.45).max(0.35) * scale;
             shapes.push(Shape { kind: ShapeKind::Disc { radius: r, squash: 0.6 }, center: v.pos + Vec3::Y * 0.03, color: [0.0, 0.0, 0.0, 0.3 * fade], additive: false });
             // the light it carries: the player's side faces the foes (away from the camera)
-            if let Some(l) = v.light.as_ref().filter(|l| (!l.night || lamps > 0.0) && light.lights.len() < MAX_LIGHTS) {
+            if let Some(l) = v.light.as_ref().filter(|l| !l.night || lamps > 0.0) {
                 let forward = if v.side == Side::Player { Vec3::NEG_Z } else { Vec3::Z };
                 let placed = world::lights::carried(l, v.pos + Vec3::Y * lift, forward);
                 let k = l.intensity as f32 * if l.night { lamps } else { 1.0 } * scale * fade;
                 let c = world::color(&l.color);
-                light.lights.push(spot_light(l, placed.pos, placed.dir, k));
-                glows.push(Glow { pos: placed.pos, size: 0.25 + 0.12 * k, color: [c[0], c[1], c[2], (0.6 * k).min(1.0)] });
+                let glow = Glow { pos: placed.pos, size: 0.25 + 0.12 * k, color: [c[0], c[1], c[2], (0.6 * k).min(1.0)] };
+                carried.push((placed.pos.distance(self.cam_focus), (spot_light(l, placed.pos, placed.dir, k), glow)));
             }
             if let Some(mut color) = v.aura {
                 let k = 1.0 + ((now / 180.0) as f32).sin() * 0.12;
@@ -765,6 +921,15 @@ impl Stage {
             }
             let _ = u;
         }
+        // the effects' lights on top, at most their budget (they draw their own sprites: no
+        // glow of theirs), the farthest lamps going when they're too many together
+        let theirs = self.vfx_lights.iter().map(|l| (l.pos.distance(self.cam_focus), *l)).collect();
+        let (kept, theirs) = crate::lights::merge(carried, theirs, self.particle_lights);
+        for (l, glow) in kept {
+            light.lights.push(l);
+            glows.push(glow);
+        }
+        light.lights.extend(theirs);
         for &(u, center, color) in &self.targets {
             if let Some(v) = self.vis.get(&u) {
                 let c = if center { color } else { [1.0, 1.0, 1.0, 0.6] };
@@ -849,7 +1014,7 @@ impl Stage {
             }
         }
         let streaks = self.rain.iter().map(|&p| (p, p + Vec3::new(-0.05, -0.5, 0.05))).collect();
-        Frame { view_proj, camera_pos: eye, light, shadows: true, billboards, shapes, glows, animated: vec![], streaks, time: (now / 1000.0) as f32, grid: false, focus: None, dim: 0.0, overlays: vec![], marks_through_water: false, water_opacity: 1.0, toon: self.toon, retro: self.retro, frost: false, wind: self.wind, see_through: None, ceiling: None, pushers: vec![], radiance: self.radiance }
+        Frame { view_proj, camera_pos: eye, light, shadows: true, billboards, shapes, glows, particles, animated: vec![], streaks, time: (now / 1000.0) as f32, grid: false, focus: None, dim: 0.0, overlays: vec![], marks_through_water: false, water_opacity: 1.0, toon: self.toon, retro: self.retro, frost: false, wind: self.wind, see_through: None, ceiling: None, pushers: vec![], radiance: self.radiance }
     }
 
     /// Screen position (egui points) of a point in the world; None behind the camera.
@@ -937,6 +1102,7 @@ pub fn lighting_at(hours: f32, weather: Option<WeatherKind>, target: Vec3, radiu
             fog_far: 70.0 * far,
             light_view_proj: light_proj * light_view,
             lights: vec![],
+            tint: p.tint,
         },
         p.tint,
     )
@@ -966,5 +1132,117 @@ mod day_tests {
         assert_eq!(lamps_at(23.0), 1.0);
         assert_eq!(lamps_at(3.0), 1.0);
         assert!(lamps_at(19.25) > 0.2 && lamps_at(19.25) < 0.8 && lamps_at(6.25) > 0.2 && lamps_at(6.25) < 0.8);
+    }
+}
+
+#[cfg(test)]
+mod vfx_tests {
+    use super::*;
+    use render::scene::ParticleBlend;
+
+    /// A small system: a burst of 12 glowing sparks lasting half a second (its own duration
+    /// 0.25 s), each a point light too.
+    const SPARKS: &str = r##"{
+      "id": "sparks_check",
+      "name": "Sparks",
+      "duration": 0.25,
+      "bounds": { "centre": [0, 1, 0], "extent": [3, 3, 3] },
+      "emitters": [{
+        "id": "sparks",
+        "max_particles": 16,
+        "spawn": [{ "module": "spawn_burst", "count": 12, "at": 0.0 }],
+        "particle_spawn": [
+          { "module": "initial_position", "shape": "sphere", "radius": 0.3, "offset": [0, 1, 0] },
+          { "module": "initial_lifetime", "seconds": 0.5 },
+          { "module": "initial_color", "color": "#ff8a3d" }
+        ],
+        "renderers": [
+          { "type": "sprite", "texture": "#glow", "blend": "additive", "glow": 2 },
+          { "type": "light", "kind": "point", "color": "#ff8a3d", "intensity": 2, "range": 3 }
+        ]
+      }]
+    }"##;
+
+    fn stage() -> Stage {
+        let mut c = content::Content::default();
+        c.vfx.put(serde_json::from_str(SPARKS).unwrap(), content::Space::Content);
+        let mut s = Stage::new(Spot { x: 8.0, z: 8.0, depth: 9 }, 23.0);
+        s.content = Some(Arc::new(c));
+        s
+    }
+
+    fn vis_at(pos: Vec3) -> Vis {
+        Vis {
+            side: Side::Player, light: None, sound: None, toon: false, texture: String::new(), bbox: [0, 0, 64, 64], lift: 0.0, float: false, phase: 0.0, home: pos, pos, placed: true,
+            spawn: None, leaving: None, pocketed: None, flash_until: 0.0, flash_power: 0.0, shake_from: 0.0, pulse: None, aura: None, motion: None,
+        }
+    }
+
+    fn rect() -> egui::Rect {
+        egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))
+    }
+
+    /// Spawned by id at a point, a system draws nothing before it's stepped, then its sparks
+    /// as one added batch of glow 2 on the built-in glow, round where it was spawned, with a
+    /// light each (the budget of 4 keeping 4); it's let go once they're gone. At the Options'
+    /// Many all 12 sparks spawn, at Normal half of them.
+    #[test]
+    fn a_system_spawned_by_id_draws_its_batches_and_ends() {
+        let mut s = stage();
+        s.particles = 1.0;
+        let at = Vec3::new(8.0, 0.0, 8.0);
+        assert!(s.spawn_vfx("sparks_check", VfxAt::At(at), &BTreeMap::new()).is_some());
+        assert!(s.spawn_vfx("nothing", VfxAt::At(at), &BTreeMap::new()).is_none(), "no such system");
+        assert!(s.frame(0.0, rect()).particles.is_empty(), "nothing alive before a step");
+        s.update(0.0, 1.0 / 30.0);
+        let f = s.frame(33.0, rect());
+        assert_eq!(f.particles.len(), 1);
+        let b = &f.particles[0];
+        assert_eq!((b.texture.as_str(), b.blend, b.glow, b.instances.len()), ("#glow", ParticleBlend::Additive, 2.0, 12));
+        assert!(b.instances.iter().all(|p| (Vec3::from(p.pos) - (at + Vec3::Y)).length() < 0.35), "round where it was spawned");
+        assert_eq!(f.light.lights.len(), 4, "its lights kept to the budget");
+        assert!(s.fx_textures(33.0).is_empty(), "a built-in picture needs no loading");
+        assert_eq!(s.systems().map(|x| x.alive()), Some(12));
+        // past its sparks' lives: let go
+        for _ in 0..40 {
+            s.update(0.0, 1.0 / 30.0);
+        }
+        assert_eq!(s.systems().map(|x| x.len()), Some(0));
+        assert!(s.frame(2000.0, rect()).particles.is_empty());
+        s.particles = 0.5;
+        s.spawn_vfx("sparks_check", VfxAt::At(at), &BTreeMap::new());
+        s.update(0.0, 1.0 / 30.0);
+        assert_eq!(s.systems().map(|x| x.alive()), Some(6), "half at Normal");
+        s.clear_vfx();
+        assert!(s.systems().is_none());
+    }
+
+    /// A `vfx` clip at 0.3 s starts as the playhead passes it and not before, on its battler's
+    /// feet; the timeline played again gives the same particles (its seed is the clip's place).
+    #[test]
+    fn a_vfx_clip_starts_on_time_and_plays_the_same_twice() {
+        let timeline = content::Timeline {
+            seconds: 1.0,
+            clips: vec![content::Clip { kind: "vfx".into(), who: "user".into(), at: 0.3, what: "sparks_check".into(), ..Default::default() }],
+        };
+        let play = || {
+            let mut s = stage();
+            s.vis.insert(1, vis_at(Vec3::new(6.0, 0.0, 9.0)));
+            s.vis.insert(2, vis_at(Vec3::new(6.0, 0.0, 3.0)));
+            s.start_timeline("t", 1, vec![2], timeline.clone(), 0.0);
+            s.update(250.0, 1.0 / 60.0);
+            assert_eq!(s.systems().map_or(0, |x| x.len()), 0, "not before 0.3 s");
+            s.update(320.0, 1.0 / 60.0);
+            assert_eq!(s.systems().map_or(0, |x| x.len()), 1, "started as the playhead passed it");
+            for k in 0..6 {
+                s.update(340.0 + k as f64 * 17.0, 1.0 / 60.0);
+            }
+            let f = s.frame(450.0, rect());
+            f.particles.iter().flat_map(|b| b.instances.iter().map(|p| p.pos)).collect::<Vec<_>>()
+        };
+        let (a, b) = (play(), play());
+        assert!(!a.is_empty());
+        assert!(a.iter().all(|p| (Vec3::from(*p) - Vec3::new(6.0, 1.0, 9.0)).length() < 0.5), "on its battler's feet");
+        assert_eq!(a, b, "the same particles twice");
     }
 }

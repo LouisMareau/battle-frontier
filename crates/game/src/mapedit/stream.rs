@@ -1014,6 +1014,7 @@ impl MapEditor {
         self.load_sprites(r, rs);
         self.load_models(r, rs);
         self.load_fx(r, rs);
+        self.load_vfx(r, rs);
         self.hold_around();
         // (the building being designed laid before it's drawn: drawing lays nothing)
         self.bake_draft();

@@ -72,11 +72,16 @@ pub struct Quality {
     pub shadow_size: u32,
     /// the indirect light of what glows (the radiance cascades, each frame; WebGPU only)
     pub indirect: bool,
+    /// how many particles the effects spawn, of all they ask for (the Options' Particles:
+    /// 0.25 few, 0.5 normal, 1 many), and how many lights of theirs are drawn at most, on top
+    /// of the lamps (1, 4, 8)
+    pub particles: f32,
+    pub particle_lights: u8,
 }
 
 impl Default for Quality {
     fn default() -> Self {
-        Quality { scale: 1.0, shadow_size: SHADOW_SIZE, indirect: true }
+        Quality { scale: 1.0, shadow_size: SHADOW_SIZE, indirect: true, particles: 0.5, particle_lights: 4 }
     }
 }
 
@@ -237,6 +242,8 @@ struct Globals {
     focus: [f32; 4],
     /// x: how many lights
     light_count: [f32; 4],
+    /// the pictures' tint (`Lighting::tint`): what lights a lit particle besides the lamps
+    tint: [f32; 4],
     /// the toon look (see the shader)
     toon_a: [f32; 4],
     toon_b: [f32; 4],
@@ -252,7 +259,8 @@ struct Globals {
     clouds_b: [f32; 4],
     /// the old handhelds' screens: x their pixel's size in the screen's pixels (0: none), y
     /// the LCD's colours (0 none, 1 GBA, 2 GBC), z how dark its gaps, w a channel's steps (31:
-    /// 15-bit colour, 0: all); and b: xy the screen's size in pixels
+    /// 15-bit colour, 0: all); and b: xy the screen's size in pixels, zw the scene's as it's
+    /// drawn (the pixelation's few big pixels, or the quality's resolution)
     retro_a: [f32; 4],
     retro_b: [f32; 4],
     /// the wind: xy the way it blows (x, z), z how strong, w how gusty; b: xy how far its gusts
@@ -391,6 +399,10 @@ pub struct Lighting {
     pub light_view_proj: Mat4,
     /// the lamps lit this frame (the first MAX_LIGHTS count)
     pub lights: Vec<SpotLight>,
+    /// the pictures' tint at this time of day: what the game tints the billboards' colour by
+    /// (`Billboard::color`), and what lights a lit particle besides the lamps and the indirect
+    /// light, so a white one is as bright as a billboard
+    pub tint: Vec3,
 }
 
 /// An upright picture: a creature, a person. Turns with the camera around the vertical axis.
@@ -440,7 +452,139 @@ pub struct Glow {
     pub color: [f32; 4],
 }
 
-/// Everything the game wants drawn this frame.
+/// How a batch of particles is drawn over what's behind it: blended (as see-through as their
+/// alpha says), added on (what shines: sparks, fire, magic), or cut out of their texture and
+/// solid (drawn with the billboards, hiding what's behind them).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ParticleBlend {
+    Alpha,
+    Additive,
+    Cutout,
+}
+
+/// Which way a particle's quad faces: the eye, fully; upright, turning about the vertical alone
+/// (as the billboards do); along its velocity (its top the way it goes), as wide as it's seen
+/// across it; or flat on the ground (its top to the north).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ParticleFacing {
+    Camera,
+    Upright,
+    Velocity,
+    Ground,
+}
+
+/// How a batch's alpha is drawn while the pixelation is on (with it off, smooth): `Auto`
+/// dithered for an alpha batch (its edges crisp in the big pixels), smooth for the others;
+/// `Smooth` and `Dither` whatever the batch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PixelStyle {
+    Auto,
+    Smooth,
+    Dither,
+}
+
+/// A particle as it's drawn, one instance of its batch's quad: where its middle is, how big
+/// (width and height, cells), turned in its own plane (radians, anticlockwise as it faces you),
+/// which way it goes (cells a second: what the `Velocity` facing follows), its colour (linear,
+/// past 1 for what shines; its alpha how much of what's behind it covers) and the part of the
+/// texture it shows (u0, v0, u1, v1: a flipbook's frame; all of it by default).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct ParticleInstance {
+    pub pos: [f32; 3],
+    pub size: [f32; 2],
+    pub rotation: f32,
+    pub velocity: [f32; 3],
+    pub color: [f32; 4],
+    pub uv: [f32; 4],
+}
+
+impl Default for ParticleInstance {
+    /// A white particle a cell wide at the origin, still, showing the whole texture.
+    fn default() -> ParticleInstance {
+        ParticleInstance { pos: [0.0; 3], size: [1.0; 2], rotation: 0.0, velocity: [0.0; 3], color: [1.0; 4], uv: [0.0, 0.0, 1.0, 1.0] }
+    }
+}
+
+/// One renderer's particles this frame (an emitter's): drawn with `texture` (a key added with
+/// `add_texture`, a built-in such as `GLOW` or `WHITE` too; a batch whose texture isn't there
+/// isn't drawn), over what's behind them as `blend` says, their colour times `glow` (the
+/// content's 0 to 4, a terrain's scale: `particle_shine` in the shader), facing as `facing`
+/// says. `lit`: lit as a billboard is, by the pictures' tint (`Lighting::tint`), the lamps and
+/// the indirect light, then dimmed outside an editor's focus (an added batch never is; else
+/// as drawn); `soft`: faded over that many cells in front of what's solid behind them (not a
+/// cut-out batch: it's solid); `pixelated`: their texture was added pixel-sharp (its sampler
+/// draws it so); `pixel_style`: their alpha under the pixelation. `mesh`: none, a quad each;
+/// else a copy each of the mesh kept for particles under that key (`set_particle_mesh`; a
+/// batch naming none kept isn't drawn), turned as the quad would be (its x the quad's right, y
+/// its up, z toward the eye), but on the ground standing as it's modelled (its y up, its z
+/// south), turned about the vertical; as big every way as the particle is wide.
+#[derive(Clone, Debug)]
+pub struct ParticleBatch {
+    pub texture: String,
+    pub blend: ParticleBlend,
+    pub lit: bool,
+    pub glow: f32,
+    pub soft: f32,
+    pub facing: ParticleFacing,
+    pub pixelated: bool,
+    pub pixel_style: PixelStyle,
+    pub mesh: Option<String>,
+    pub instances: Vec<ParticleInstance>,
+}
+
+/// A particle as the instance buffer has it: its own, then how its batch draws it (`batch`: x
+/// which way it faces, 0 to 3 in `ParticleFacing`'s order; y its glow, 0 to 4; z what else,
+/// the sum of the `PARTICLE_*` bits; w how soft its edges are, cells).
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct ParticleGpu {
+    particle: ParticleInstance,
+    batch: [f32; 4],
+}
+
+/// A particle's batch is added on (the shader's `particle_flag`, by these bits)...
+const PARTICLE_ADDED: u32 = 1;
+/// ... lit (never an added one) ...
+const PARTICLE_LIT: u32 = 2;
+/// ... and dithered while the pixelation is on (its pixels whole or not at all)
+const PARTICLE_DITHERED: u32 = 4;
+
+/// What a batch's particles carry of it (`ParticleGpu::batch`).
+fn gpu_batch(b: &ParticleBatch) -> [f32; 4] {
+    let added = b.blend == ParticleBlend::Additive;
+    let dithered = match b.pixel_style {
+        PixelStyle::Auto => b.blend == ParticleBlend::Alpha,
+        PixelStyle::Smooth => false,
+        // (a cut-out one is dithered by its colour's alpha whatever the style)
+        PixelStyle::Dither => b.blend != ParticleBlend::Cutout,
+    };
+    let flags = if added { PARTICLE_ADDED } else { 0 } | if b.lit && !added { PARTICLE_LIT } else { 0 } | if dithered { PARTICLE_DITHERED } else { 0 };
+    let soft = if b.blend == ParticleBlend::Cutout { 0.0 } else { b.soft.max(0.0) };
+    [b.facing as u32 as f32, b.glow.clamp(0.0, 4.0), flags as f32, soft]
+}
+
+/// A run of this frame's particles drawn at once: copies of the quad (`mesh` none) or of a mesh
+/// kept for particles, with a texture; `first` and `count` in the instance buffer.
+struct ParticleDraw {
+    texture: String,
+    mesh: Option<String>,
+    first: u32,
+    count: u32,
+}
+
+/// A particle draw's pipelines: the quad's and a mesh's.
+struct ParticlePipelines {
+    quad: wgpu::RenderPipeline,
+    mesh: wgpu::RenderPipeline,
+}
+
+/// A particle's bytes in the instance buffer.
+const PARTICLE_BYTES: u64 = std::mem::size_of::<ParticleGpu>() as u64;
+
+/// The unit quad every particle is a copy of: its two triangles' corners, -0.5 to 0.5 each way.
+const PARTICLE_QUAD: [[f32; 2]; 6] = [[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]];
+
 /// A vertex of a model that moves with a rig: like a map's, with the joints that place
 /// it and their weights.
 #[repr(C)]
@@ -467,6 +611,7 @@ pub struct Animated {
     pub joints: Vec<Mat4>,
 }
 
+/// Everything the game wants drawn this frame.
 #[derive(Clone, Debug)]
 pub struct Frame {
     pub view_proj: Mat4,
@@ -476,6 +621,9 @@ pub struct Frame {
     pub billboards: Vec<Billboard>,
     pub shapes: Vec<Shape>,
     pub glows: Vec<Glow>,
+    /// the particles' batches (the cut-out ones with the billboards; the blended ones, then the
+    /// added ones, over what's see-through, before the overlays)
+    pub particles: Vec<ParticleBatch>,
     /// skinned models in their poses
     pub animated: Vec<Animated>,
     /// rain streaks: (top, bottom) points
@@ -842,6 +990,8 @@ struct Target {
     bloom_binds: Vec<wgpu::BindGroup>,
     /// the indirect light's field passes, reading what this target last showed shining
     gi_bind: Option<wgpu::BindGroup>,
+    /// the looks, for the particles drawn over what's solid (how far it is: their soft edges)
+    particle_looks: wgpu::BindGroup,
 }
 
 struct DrawCall {
@@ -1006,6 +1156,25 @@ pub struct SceneRenderer {
     /// an editor's marks (`Frame::marks_through_water`): blended as the other shapes, but
     /// before the see-through water, so they're seen through it on the floor they mark
     mark_draws: Vec<DrawCall>,
+    /// the particles: the unit quad they're copies of (or one of `particle_meshes`, by key),
+    /// and this frame's (`ParticleGpu`, grown as needed and kept), drawn by batch (`first` and
+    /// `count` in particles): the cut-out ones in the solid pass after the billboards, the
+    /// blended (each batch back to front) and the added ones in the see-through pass; the
+    /// glowing ones of those two again, into what shines, in a pass of their own after it
+    /// (`particle_emit*`). Those three read the looks the solid pass wrote (their soft edges),
+    /// bound alone in a group of their own (`Target::particle_looks`)
+    particle_quad: wgpu::Buffer,
+    particle_meshes: HashMap<String, GpuMesh>,
+    particle_buffer: Option<(wgpu::Buffer, u64)>,
+    particle_cutout_draws: Vec<ParticleDraw>,
+    particle_alpha_draws: Vec<ParticleDraw>,
+    particle_add_draws: Vec<ParticleDraw>,
+    particle_emit_draws: Vec<ParticleDraw>,
+    particle_cutout: ParticlePipelines,
+    particle_alpha: ParticlePipelines,
+    particle_add: ParticlePipelines,
+    particle_emit: ParticlePipelines,
+    particle_looks_layout: wgpu::BindGroupLayout,
     sky: [f32; 3],
     output_srgb: bool,
 }
@@ -1412,6 +1581,43 @@ impl SceneRenderer {
         let on_top = wgpu::DepthStencilState { format: DEPTH, depth_write_enabled: Some(false), depth_compare: Some(wgpu::CompareFunction::Always), stencil: Default::default(), bias: Default::default() };
         let overlay_pipeline = pipeline("overlay", &main_layout, "vs_sprite", "fs_sprite_blend", &sprite_buffers, clear(alpha, true), Some(on_top));
         let add_pipeline = pipeline("additive", &main_layout, "vs_sprite", "fs_sprite_blend", &sprite_buffers, clear(Some(additive), true), Some(depth(false)));
+        // the particles: the unit quad's corners (or a mesh's vertices, at locations of their
+        // own: a map's position, normal, uv and colour), and a particle an instance
+        // (`ParticleGpu`); the cut-out ones solid as the billboards, the others over what's
+        // solid as the shapes, reading the looks the solid pass wrote (group 3, its own: their
+        // soft edges)
+        let quad_attrs = wgpu::vertex_attr_array![0 => Float32x2];
+        let mesh_attrs = wgpu::vertex_attr_array![0 => Float32x3, 8 => Float32x3, 9 => Float32x2, 10 => Float32x4];
+        let particle_attrs = wgpu::vertex_attr_array![1 => Float32x3, 2 => Float32x2, 3 => Float32, 4 => Float32x3, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4];
+        let instances = wgpu::VertexBufferLayout { array_stride: PARTICLE_BYTES, step_mode: wgpu::VertexStepMode::Instance, attributes: &particle_attrs };
+        let quad_buffers = [Some(wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<[f32; 2]>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &quad_attrs }), Some(instances.clone())];
+        let mesh_buffers = [Some(wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<MapVertex>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &mesh_attrs }), Some(instances)];
+        let particle_looks_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("particle looks"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 3,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Uint, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
+                count: None,
+            }],
+        });
+        let over_layout = layout("particles", &[Some(&globals_layout), Some(&texture_layout), Some(&shadow_layout), Some(&particle_looks_layout)]);
+        let particles = |label: &str, layout: &wgpu::PipelineLayout, fs: &str, targets: Vec<Option<wgpu::ColorTargetState>>, depth_state: wgpu::DepthStencilState| ParticlePipelines {
+            quad: pipeline(label, layout, "vs_particle", fs, &quad_buffers, targets.clone(), Some(depth_state.clone())),
+            mesh: pipeline(label, layout, "vs_particle_mesh", fs, &mesh_buffers, targets, Some(depth_state)),
+        };
+        let particle_cutout = particles("particles cut-out", &main_layout, "fs_particle_cutout", solid(true), depth(true));
+        let particle_alpha = particles("particles blended", &over_layout, "fs_particle", clear(alpha, true), depth(false));
+        let particle_add = particles("particles added", &over_layout, "fs_particle", clear(Some(additive), true), depth(false));
+        // what glows of them into what shines, added on; its alpha (the ground's 1: "the field
+        // knows this one") taken down by as much as the particle covers, so the indirect light's
+        // screen term counts the particle's glow there (`fs_particle_emit`)
+        let shines = wgpu::BlendState {
+            color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add },
+            alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add },
+        };
+        let particle_emit = particles("particles shining", &over_layout, "fs_particle_emit", vec![Some(wgpu::ColorTargetState { format: EMIT, blend: Some(shines), write_mask: wgpu::ColorWrites::ALL })], depth(false));
+        let particle_quad = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("particle quad"), contents: bytemuck::cast_slice(&PARTICLE_QUAD), usage: wgpu::BufferUsages::VERTEX });
         let blit_pipeline = pipeline("blit", &post_pipeline_layout, "vs_blit", "fs_blit", &[], vec![Some(wgpu::ColorTargetState { format: output, blend: None, write_mask: wgpu::ColorWrites::ALL })], None);
         let frosted = || vec![Some(wgpu::ColorTargetState { format: FROST, blend: None, write_mask: wgpu::ColorWrites::ALL })];
         let frost_pipeline = pipeline("frost", &post_pipeline_layout, "vs_blit", "fs_frost", &[], frosted(), None);
@@ -1456,7 +1662,7 @@ impl SceneRenderer {
             ground_pipeline, ground_cut_pipeline, water_pipeline, water_cut_pipeline, water_absorb_pipeline, water_add_pipeline, water_absorb_cut_pipeline, water_add_cut_pipeline, water_depth_pipeline, water_depth_cut_pipeline, cutting: false, ground_layout, worlds: BTreeMap::new(), extra: vec![], fade: vec![], grass, blades,
             textures: HashMap::new(), meshes: vec![], map_name: None, spot: None, target: None, sprite_buffer: None,
             sprite_draws: vec![], blend_draws: vec![], add_draws: vec![], overlay_draws: vec![], overlay_pipeline,
-            mark_draws: vec![], sky: [0.1, 0.1, 0.1],
+            mark_draws: vec![], particle_quad, particle_meshes: HashMap::new(), particle_buffer: None, particle_cutout_draws: vec![], particle_alpha_draws: vec![], particle_add_draws: vec![], particle_emit_draws: vec![], particle_cutout, particle_alpha, particle_add, particle_emit, particle_looks_layout, sky: [0.1, 0.1, 0.1],
             output_srgb: output.is_srgb(),
         };
         r.add_texture(device, queue, WHITE, &[255, 255, 255, 255], 1, 1, false);
@@ -1557,6 +1763,10 @@ impl SceneRenderer {
             pass.set_bind_group(3, &self.bones.bind, &[0]);
             pass.set_pipeline(&self.skinned_pipeline);
             pass.draw(0..3, 0..1);
+            for p in [&self.particle_cutout.quad, &self.particle_cutout.mesh] {
+                pass.set_pipeline(p);
+                pass.draw(0..3, 0..1);
+            }
             pass.set_bind_group(1, &ground.3, &[]);
             pass.set_pipeline(&self.ground_pipeline);
             pass.draw(0..3, 0..1);
@@ -1568,7 +1778,7 @@ impl SceneRenderer {
             }
         }
         {
-            let mut pass = Self::clear_pass(&mut encoder, &target);
+            let mut pass = Self::clear_pass(&mut encoder, &target, true);
             pass.set_bind_group(0, &self.globals_bind, &[0]);
             pass.set_bind_group(1, &self.textures[WHITE].bind, &[]);
             pass.set_bind_group(2, &self.shadow_bind, &[]);
@@ -1577,8 +1787,27 @@ impl SceneRenderer {
                 pass.set_pipeline(p);
                 pass.draw(0..3, 0..1);
             }
+            pass.set_vertex_buffer(1, zeros.slice(..));
+            pass.set_bind_group(3, &target.particle_looks, &[]);
+            for p in [&self.particle_alpha.quad, &self.particle_alpha.mesh, &self.particle_add.quad, &self.particle_add.mesh] {
+                pass.set_pipeline(p);
+                pass.draw(0..3, 0..1);
+            }
             pass.set_bind_group(1, &ground.3, &[]);
             for p in [&self.water_depth_pipeline, &self.water_depth_cut_pipeline, &self.water_absorb_pipeline, &self.water_add_pipeline, &self.water_absorb_cut_pipeline, &self.water_add_cut_pipeline] {
+                pass.set_pipeline(p);
+                pass.draw(0..3, 0..1);
+            }
+        }
+        {
+            let mut pass = Self::emit_pass(&mut encoder, &target);
+            pass.set_bind_group(0, &self.globals_bind, &[0]);
+            pass.set_bind_group(1, &self.textures[WHITE].bind, &[]);
+            pass.set_bind_group(2, &self.shadow_bind, &[]);
+            pass.set_bind_group(3, &target.particle_looks, &[]);
+            pass.set_vertex_buffer(0, zeros.slice(..));
+            pass.set_vertex_buffer(1, zeros.slice(..));
+            for p in [&self.particle_emit.quad, &self.particle_emit.mesh] {
                 pass.set_pipeline(p);
                 pass.draw(0..3, 0..1);
             }
@@ -1649,6 +1878,23 @@ impl SceneRenderer {
         self.skinned.contains_key(key)
     }
 
+    /// A mesh kept under `key` for particles to be drawn as (`ParticleBatch::mesh`): a copy a
+    /// particle, as big every way as the particle is wide (a mesh a cell across stays one at
+    /// width 1), its colour times the particle's, its uv (0 to 1) over the particle's part of
+    /// the texture. Replaces what `key` held; with no triangles, or an index past its vertices,
+    /// what it held goes.
+    pub fn set_particle_mesh(&mut self, device: &wgpu::Device, key: &str, vertices: &[MapVertex], indices: &[u32]) {
+        let mesh = if indices.iter().all(|&i| (i as usize) < vertices.len()) { GpuMesh::new(device, vertices, indices) } else { None };
+        match mesh {
+            Some(m) => self.particle_meshes.insert(key.to_string(), m),
+            None => self.particle_meshes.remove(key),
+        };
+    }
+
+    pub fn has_particle_mesh(&self, key: &str) -> bool {
+        self.particle_meshes.contains_key(key)
+    }
+
     /// The sun's shadow map, `size` texels a side, bound with the indirect light's probes.
     fn make_light(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, sampler: &wgpu::Sampler, size: u32, probes: (&wgpu::TextureView, &wgpu::TextureView)) -> (wgpu::TextureView, wgpu::BindGroup) {
         let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -1678,7 +1924,7 @@ impl SceneRenderer {
     /// Sets the resolution, the shadows and the indirect light (taking effect on the next
     /// frame).
     pub fn set_quality(&mut self, device: &wgpu::Device, q: Quality) {
-        let q = Quality { scale: q.scale.clamp(0.25, 1.0), shadow_size: q.shadow_size.min(device.limits().max_texture_dimension_2d), indirect: q.indirect };
+        let q = Quality { scale: q.scale.clamp(0.25, 1.0), shadow_size: q.shadow_size.min(device.limits().max_texture_dimension_2d), ..q };
         if q.shadow_size > 0 && q.shadow_size != self.shadow_size {
             (self.shadow_view, self.shadow_bind) = Self::make_light(device, &self.shadow_layout, &self.shadow_sampler, q.shadow_size, self.gi.as_ref().map_or((&self.blank_gi.0, &self.blank_gi.1), Gi::views));
             self.shadow_size = q.shadow_size;
@@ -2139,6 +2385,7 @@ impl SceneRenderer {
             shadow: shadow_params(&light_view_proj, self.shadow_size),
             focus: frame.focus.unwrap_or([0.0; 4]),
             light_count: [l.lights.len().min(MAX_LIGHTS) as f32, 0.0, 0.0, 0.0],
+            tint: l.tint.extend(0.0).to_array(),
             toon_a: [t.bands.clamp(1, 5) as f32, t.softness.clamp(0.0, 1.0), t.shadow.clamp(0.0, 1.0), t.rim.max(0.0)],
             toon_b: [t.shadow_color.x, t.shadow_color.y, t.shadow_color.z, t.rim_width.clamp(0.0, 1.0)],
             toon_c: [t.glint.max(0.0), t.glint_size.clamp(0.0, 1.0), (t.ink_width * scale).max(1.0), t.ink_opacity.clamp(0.0, 1.0)],
@@ -2158,7 +2405,7 @@ impl SceneRenderer {
                 // in 15-bit colours while it's on, however big its pixels just now
                 if frame.retro.pixelation.is_some_and(|d| d < 1.0) { 31.0 } else { 0.0 },
             ],
-            retro_b: [screen[0] as f32, screen[1] as f32, 0.0, 0.0],
+            retro_b: [screen[0] as f32, screen[1] as f32, size[0] as f32, size[1] as f32],
             wind: {
                 let [x, z, strength] = frame.wind.sea();
                 [x, z, strength, frame.wind.gusts.clamp(0.0, 1.0)]
@@ -2379,6 +2626,52 @@ impl SceneRenderer {
         let (sprite_buffer, _) = self.sprite_buffer.as_ref().unwrap();
         if !bytes.is_empty() {
             queue.write_buffer(sprite_buffer, 0, bytes);
+        }
+        // this frame's particles: one instance buffer, a draw a batch (whose texture is there,
+        // and its mesh if it names one; batches alike one after the other, one draw: each
+        // particle carries how its batch draws it), a blended batch's back to front
+        self.particle_cutout_draws.clear();
+        self.particle_alpha_draws.clear();
+        self.particle_add_draws.clear();
+        self.particle_emit_draws.clear();
+        let mut particles: Vec<ParticleGpu> = vec![];
+        let mut order: Vec<(f32, usize)> = vec![];
+        for b in frame.particles.iter().filter(|b| !b.instances.is_empty() && self.textures.contains_key(&b.texture) && b.mesh.as_ref().is_none_or(|m| self.particle_meshes.contains_key(m))) {
+            let first = particles.len() as u32;
+            let batch = gpu_batch(b);
+            if b.blend == ParticleBlend::Alpha {
+                // the furthest first: each blended over what's behind it
+                order.clear();
+                order.extend(b.instances.iter().enumerate().map(|(k, p)| (Vec3::from(p.pos).distance_squared(cam), k)));
+                order.sort_by(|x, y| y.0.total_cmp(&x.0));
+                particles.extend(order.iter().map(|&(_, k)| ParticleGpu { particle: b.instances[k], batch }));
+            } else {
+                particles.extend(b.instances.iter().map(|&particle| ParticleGpu { particle, batch }));
+            }
+            let draws = match b.blend {
+                ParticleBlend::Alpha => &mut self.particle_alpha_draws,
+                ParticleBlend::Additive => &mut self.particle_add_draws,
+                ParticleBlend::Cutout => &mut self.particle_cutout_draws,
+            };
+            let mesh = b.mesh.as_deref();
+            push_particles(draws, &b.texture, mesh, first, particles.len() as u32 - first);
+            // what glows of the see-through ones, again into what shines (the cut-out ones
+            // write theirs as they're drawn)
+            if b.glow > 0.0 && b.blend != ParticleBlend::Cutout {
+                push_particles(&mut self.particle_emit_draws, &b.texture, mesh, first, particles.len() as u32 - first);
+            }
+        }
+        if !particles.is_empty() {
+            let bytes: &[u8] = bytemuck::cast_slice(&particles);
+            let needed = bytes.len() as u64;
+            if self.particle_buffer.as_ref().map(|(_, cap)| *cap < needed).unwrap_or(true) {
+                let cap = needed.next_power_of_two();
+                let buffer = device.create_buffer(&wgpu::BufferDescriptor { label: Some("particles"), size: cap, usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+                self.particle_buffer = Some((buffer, cap));
+            }
+            if let Some((buffer, _)) = &self.particle_buffer {
+                queue.write_buffer(buffer, 0, bytes);
+            }
         }
         // the skinned models' joints, each model's placed in the world, in one buffer (a
         // uniform one: a model's first BONES_WINDOW, all its window holds)
@@ -2637,11 +2930,15 @@ impl SceneRenderer {
                 stats.triangles += d.count / 3;
             }
         }
+        // the cut-out particles, solid as the billboards
+        self.draw_particles(&mut pass, &self.particle_cutout, &self.particle_cutout_draws, &mut stats);
         drop(pass);
-        // then what's see-through, over it
-        let mut pass = Self::clear_pass(encoder, target);
+        // then what's see-through, over it (the particles reading the looks just written)
+        let shining = !self.particle_emit_draws.is_empty();
+        let mut pass = Self::clear_pass(encoder, target, shining);
         pass.set_bind_group(0, &self.globals_bind, &[0]);
         pass.set_bind_group(2, &self.shadow_bind, &[]);
+        pass.set_bind_group(3, &target.particle_looks, &[]);
         // an editor's marks, before the water: hidden by what's solid in front of them (the
         // water over a deeper floor isn't, yet), then seen through the water as its floor is
         if !self.mark_draws.is_empty() {
@@ -2684,11 +2981,11 @@ impl SceneRenderer {
                 }
             }
         }
-        pass.set_vertex_buffer(0, sprite_buffer.slice(..));
-        for (pipeline, draws) in [(&self.blend_pipeline, &self.blend_draws), (&self.add_pipeline, &self.add_draws), (&self.overlay_pipeline, &self.overlay_draws)] {
+        let sprites = |pass: &mut wgpu::RenderPass<'_>, pipeline: &wgpu::RenderPipeline, draws: &[DrawCall], stats: &mut DrawStats| {
             if draws.is_empty() {
-                continue;
+                return;
             }
+            pass.set_vertex_buffer(0, sprite_buffer.slice(..));
             pass.set_pipeline(pipeline);
             for d in draws {
                 pass.set_bind_group(1, &self.textures[&d.texture].bind, &[]);
@@ -2696,8 +2993,26 @@ impl SceneRenderer {
                 stats.draws += 1;
                 stats.triangles += d.count / 3;
             }
-        }
+        };
+        sprites(&mut pass, &self.blend_pipeline, &self.blend_draws, &mut stats);
+        sprites(&mut pass, &self.add_pipeline, &self.add_draws, &mut stats);
+        // the particles over them: the blended batches (each back to front), then the added ones
+        self.draw_particles(&mut pass, &self.particle_alpha, &self.particle_alpha_draws, &mut stats);
+        self.draw_particles(&mut pass, &self.particle_add, &self.particle_add_draws, &mut stats);
+        // what's over everything last
+        sprites(&mut pass, &self.overlay_pipeline, &self.overlay_draws, &mut stats);
         drop(pass);
+        // what glows of the see-through particles, added into what shines: the bloom blooms
+        // it whatever the threshold, and the indirect light's screen term reads it next frame.
+        // A pass of its own (both attachments loaded) rather than a second target on every
+        // pipeline of the see-through pass, which then wouldn't change at all
+        if shining {
+            let mut pass = Self::emit_pass(encoder, target);
+            pass.set_bind_group(0, &self.globals_bind, &[0]);
+            pass.set_bind_group(2, &self.shadow_bind, &[]);
+            pass.set_bind_group(3, &target.particle_looks, &[]);
+            self.draw_particles(&mut pass, &self.particle_emit, &self.particle_emit_draws, &mut stats);
+        }
         // the bloom: what shines (and what's too bright) at half size, halved down the
         // chain, then doubled back up, each level added onto the finer one
         if frame.radiance.bloom > 0.0 {
@@ -2776,6 +3091,45 @@ impl SceneRenderer {
         }
     }
 
+    /// Draws particle batches (`prepare`'s, each a run of this frame's particles) with
+    /// `pipelines`: a copy of the unit quad a particle (or of its batch's mesh, with the mesh's
+    /// pipeline), its batch's texture bound.
+    fn draw_particles(&self, pass: &mut wgpu::RenderPass<'_>, pipelines: &ParticlePipelines, draws: &[ParticleDraw], stats: &mut DrawStats) {
+        let Some((buffer, _)) = &self.particle_buffer else { return };
+        // which pipeline is set: the quad's (true) or a mesh's
+        let mut quad = None;
+        for d in draws {
+            let mesh = match &d.mesh {
+                Some(key) => match self.particle_meshes.get(key) {
+                    Some(m) => Some(m),
+                    None => continue,
+                },
+                None => None,
+            };
+            if quad != Some(mesh.is_none()) {
+                pass.set_pipeline(if mesh.is_none() { &pipelines.quad } else { &pipelines.mesh });
+                quad = Some(mesh.is_none());
+            }
+            pass.set_bind_group(1, &self.textures[&d.texture].bind, &[]);
+            let at = d.first as u64 * PARTICLE_BYTES;
+            pass.set_vertex_buffer(1, buffer.slice(at..at + d.count as u64 * PARTICLE_BYTES));
+            match mesh {
+                Some(m) => {
+                    pass.set_vertex_buffer(0, m.vertices.slice(..));
+                    pass.set_index_buffer(m.indices.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..m.count, 0, 0..d.count);
+                    stats.triangles += d.count * (m.count / 3);
+                }
+                None => {
+                    pass.set_vertex_buffer(0, self.particle_quad.slice(..));
+                    pass.draw(0..PARTICLE_QUAD.len() as u32, 0..d.count);
+                    stats.triangles += d.count * 2;
+                }
+            }
+            stats.draws += 1;
+        }
+    }
+
     /// The pass for what's solid: colour (cleared to `sky`), looks and what shines (cleared
     /// to nothing), the depth kept for the see-through pass.
     fn solid_pass<'e>(&self, encoder: &'e mut wgpu::CommandEncoder, target: &Target, sky: wgpu::Color) -> wgpu::RenderPass<'e> {
@@ -2796,15 +3150,24 @@ impl SceneRenderer {
     }
 
     /// The pass for what's see-through, over the solid one's colour and depth.
-    fn clear_pass<'e>(encoder: &'e mut wgpu::CommandEncoder, target: &Target) -> wgpu::RenderPass<'e> {
+    fn clear_pass<'e>(encoder: &'e mut wgpu::CommandEncoder, target: &Target, keep_depth: bool) -> wgpu::RenderPass<'e> {
+        Self::over_pass(encoder, "see-through", &target.color_view, &target.depth_view, keep_depth)
+    }
+
+    /// The pass for what glows of the see-through particles: what shines (the solid pass's),
+    /// added onto, the depth as the see-through pass left it, read only.
+    fn emit_pass<'e>(encoder: &'e mut wgpu::CommandEncoder, target: &Target) -> wgpu::RenderPass<'e> {
+        Self::over_pass(encoder, "particles shining", &target.emit_view, &target.depth_view, false)
+    }
+
+    /// A pass drawing over `view` (kept as it is), against the depth (kept after it only when
+    /// `keep_depth`: a pass after it reads it).
+    fn over_pass<'e>(encoder: &'e mut wgpu::CommandEncoder, label: &str, view: &wgpu::TextureView, depth: &wgpu::TextureView, keep_depth: bool) -> wgpu::RenderPass<'e> {
+        let store = if keep_depth { wgpu::StoreOp::Store } else { wgpu::StoreOp::Discard };
         encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("see-through"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &target.color_view, resolve_target: None, depth_slice: None, ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store } })],
-            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: &target.depth_view,
-                depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Discard }),
-                stencil_ops: None,
-            }),
+            label: Some(label),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment { view, resolve_target: None, depth_slice: None, ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store } })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: depth, depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store }), stencil_ops: None }),
             ..Default::default()
         })
     }
@@ -2907,7 +3270,12 @@ impl SceneRenderer {
             ],
         });
         let gi_bind = self.gi.as_ref().map(|gi| gi.target_bind(device, &emit_view, &look_view));
-        Target { size, color_view, look_view, emit_view, depth_view: depth.create_view(&Default::default()), post_bind, bloom_first_bind, bloom_views, bloom_binds, gi_bind }
+        let particle_looks = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("particle looks"),
+            layout: &self.particle_looks_layout,
+            entries: &[wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&look_view) }],
+        });
+        Target { size, color_view, look_view, emit_view, depth_view: depth.create_view(&Default::default()), post_bind, bloom_first_bind, bloom_views, bloom_binds, gi_bind, particle_looks }
     }
 }
 
@@ -2942,6 +3310,18 @@ fn push_draw(draws: &mut Vec<DrawCall>, texture: &str, first: u32, count: u32) {
         }
     }
     draws.push(DrawCall { texture: texture.to_string(), first, count });
+}
+
+/// As `push_draw`, for particles: onto the last run when this one follows it with the same
+/// texture and mesh.
+fn push_particles(draws: &mut Vec<ParticleDraw>, texture: &str, mesh: Option<&str>, first: u32, count: u32) {
+    if let Some(last) = draws.last_mut() {
+        if last.texture == texture && last.mesh.as_deref() == mesh && last.first + last.count == first {
+            last.count += count;
+            return;
+        }
+    }
+    draws.push(ParticleDraw { texture: texture.to_string(), mesh: mesh.map(str::to_string), first, count });
 }
 
 #[cfg(test)]
@@ -3014,6 +3394,7 @@ mod tests {
             fog_far: 100.0,
             light_view_proj: Mat4::orthographic_rh(-10.0, 10.0, -10.0, 10.0, -20.0, 20.0) * Mat4::look_at_rh(Vec3::new(3.0, 10.0, 2.0), Vec3::ZERO, Vec3::Y),
             lights: vec![],
+            tint: Vec3::ONE,
         };
         Frame {
             view_proj: Mat4::perspective_rh(1.0, 1.0, 0.1, 100.0) * Mat4::look_at_rh(Vec3::new(0.0, 5.0, 5.0), Vec3::ZERO, Vec3::Y),
@@ -3023,6 +3404,7 @@ mod tests {
             billboards: vec![],
             shapes: vec![],
             glows: vec![],
+            particles: vec![],
             animated,
             streaks: vec![],
             time: 0.0,
@@ -4460,6 +4842,685 @@ mod tests {
         }
     }
 
+    /// `frame_of`'s at night: nothing lit (the floor black, the sky too), no shadows, clouds,
+    /// fog, bloom or indirect light: what shows is what shines of itself.
+    fn night() -> Frame {
+        let mut frame = frame_of(vec![]);
+        frame.shadows = false;
+        frame.light.sun = Vec3::ZERO;
+        frame.light.ambient = Vec3::ZERO;
+        frame.light.hemi_sky = Vec3::ZERO;
+        frame.light.hemi_ground = Vec3::ZERO;
+        frame.light.sky = Vec3::ZERO;
+        frame.light.fog_near = 500.0;
+        frame.light.fog_far = 1000.0;
+        frame.toon.cloud_shadow = 0.0;
+        frame.radiance = Radiance { bloom: 0.0, gi: 0.0, ..Radiance::default() };
+        frame
+    }
+
+    /// A batch of particles on the built-in white texture, facing the eye, glow 0: one at each
+    /// of `at`, `size` cells wide, in `color`.
+    fn particle_batch(blend: ParticleBlend, at: &[Vec3], size: f32, color: [f32; 4]) -> ParticleBatch {
+        ParticleBatch {
+            texture: WHITE.to_string(),
+            blend,
+            lit: false,
+            glow: 0.0,
+            soft: 0.0,
+            facing: ParticleFacing::Camera,
+            pixelated: false,
+            pixel_style: PixelStyle::Auto,
+            mesh: None,
+            instances: at.iter().map(|p| ParticleInstance { pos: p.to_array(), size: [size; 2], color, ..Default::default() }).collect(),
+        }
+    }
+
+    /// The colour (the screen's values) where a point of the world is drawn in a picture `size`
+    /// pixels a side.
+    fn color_at(rgba: &[u8], view_proj: Mat4, size: u32, p: Vec3) -> [i32; 3] {
+        let c = view_proj.project_point3(p);
+        let (x, y) = (((c.x * 0.5 + 0.5) * size as f32) as usize, ((0.5 - c.y * 0.5) * size as f32) as usize);
+        let i = (y * size as usize + x) * 4;
+        [rgba[i] as i32, rgba[i + 1] as i32, rgba[i + 2] as i32]
+    }
+
+    /// Particles over the grey floor at night (black: nothing lights it), the camera looking
+    /// down at it, on the three test devices (WebGPU, WebGL 2's limits, OpenGL). Added ones show
+    /// their colour where they stand and nothing round them, brighter at glow 2 than at glow 0;
+    /// blended ones are laid back to front whatever their order in their batch; a cut-out one
+    /// hides what stands behind it (an added one further down the same line of sight); and with
+    /// no particles, or batches that draw nothing (none in them, a texture that isn't there), the
+    /// picture is the one from before any were drawn.
+    #[test]
+    fn particles_shine_where_they_stand_and_cut_outs_hide_what_is_behind() {
+        let _turn = turn();
+        let devices: Vec<_> = [gpu(), webgl_limits(), gl()].into_iter().flatten().collect();
+        if devices.is_empty() {
+            eprintln!("no GPU here: the particles not checked");
+        }
+        for (device, queue) in devices {
+            let mut r = SceneRenderer::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
+            floor(&mut r, &device);
+            let mut frame = night();
+            let (view_proj, size) = (frame.view_proj, 128u32);
+            let at = |rgba: &[u8], p: Vec3| color_at(rgba, view_proj, size, p);
+            let bare = pixels_of(&mut r, &device, &queue, &frame, size);
+            // three added ones, green, a little over the floor
+            let spots = [Vec3::new(-1.5, 0.3, 0.0), Vec3::new(0.0, 0.3, 1.5), Vec3::new(1.5, 0.3, -1.0)];
+            let green = |glow: f32, g: f32| ParticleBatch { glow, ..particle_batch(ParticleBlend::Additive, &spots, 0.6, [0.0, g, 0.0, 1.0]) };
+            frame.particles = vec![green(0.0, 0.6)];
+            let added = pixels_of(&mut r, &device, &queue, &frame, size);
+            for p in spots {
+                let (c, was) = (at(&added, p), at(&bare, p));
+                assert!(c[1] > 150 && c[0] < 20 && c[2] < 20, "an added particle shows its green where it stands: {c:?}");
+                assert!(was.iter().all(|&v| v < 20), "where the floor was black: {was:?}");
+            }
+            let off = at(&added, Vec3::new(-1.5, 0.0, 2.5));
+            assert!(off.iter().all(|&v| v < 20), "and nothing round them: {off:?}");
+            // a dim green: brighter at glow 2 than at glow 0
+            frame.particles = vec![green(0.0, 0.2)];
+            let plain = pixels_of(&mut r, &device, &queue, &frame, size);
+            frame.particles = vec![green(2.0, 0.2)];
+            let glowing = pixels_of(&mut r, &device, &queue, &frame, size);
+            for p in spots {
+                let (a, b) = (at(&plain, p)[1], at(&glowing, p)[1]);
+                assert!(a > 60 && b > a + 30, "glow 2 brighter than glow 0: {b} against {a}");
+            }
+            // two blended ones down one line of sight from the eye, the nearer red, the further
+            // blue, the nearer listed first: laid back to front, the red one over the blue
+            let (near, far) = (Vec3::new(0.0, 2.0, 2.0), Vec3::new(0.0, 1.0, 1.0));
+            let mut blended = particle_batch(ParticleBlend::Alpha, &[near, far], 0.8, [0.6, 0.0, 0.0, 0.6]);
+            blended.instances[1].color = [0.0, 0.0, 0.6, 0.6];
+            frame.particles = vec![blended];
+            let c = at(&pixels_of(&mut r, &device, &queue, &frame, size), far);
+            assert!(c[0] > c[2] + 40 && c[2] > 40 && c[1] < 20, "the nearer red over the further blue: {c:?}");
+            // an added one down that line alone, then with a cut-out one nearer the eye
+            frame.particles = vec![particle_batch(ParticleBlend::Additive, &[far], 0.5, [0.0, 0.6, 0.0, 1.0])];
+            let alone = at(&pixels_of(&mut r, &device, &queue, &frame, size), far);
+            frame.particles.push(particle_batch(ParticleBlend::Cutout, &[near], 0.8, [0.6, 0.0, 0.0, 1.0]));
+            let hidden = at(&pixels_of(&mut r, &device, &queue, &frame, size), far);
+            assert!(alone[1] > 150, "the added one shows alone: {alone:?}");
+            assert!(hidden[0] > 150 && hidden[1] < 20, "the cut-out one in front hides it: {hidden:?}");
+            // nothing drawn: the picture as it was
+            frame.particles = vec![];
+            assert!(pixels_of(&mut r, &device, &queue, &frame, size) == bare, "no particles: the picture from before any were drawn");
+            frame.particles = vec![particle_batch(ParticleBlend::Additive, &[], 1.0, [1.0; 4]), ParticleBatch { texture: "nowhere".into(), ..particle_batch(ParticleBlend::Alpha, &spots, 0.6, [1.0; 4]) }];
+            assert!(pixels_of(&mut r, &device, &queue, &frame, size) == bare, "batches that draw nothing: the same");
+        }
+    }
+
+    /// Glowing particles shine into what the bloom and the indirect light read, as a glowing
+    /// terrain does. A 24 x 24 grey world map at night (nothing lights it), the camera straight
+    /// above its middle, an added orange batch of glow 2 standing a cell over its middle. With
+    /// the bloom on and a threshold nothing reaches, the ground round it is brighter than with
+    /// the same batch at glow 0 (what blooms is its shine, not its colour). On WebGPU with the
+    /// indirect light on, the ground two cells beside it is lit by it (brighter than far off, and
+    /// as dark as far off with the indirect light off in the Options); on WebGL 2's limits and
+    /// OpenGL the frame draws all the same and nothing beside it is lit. 64 glow 4 particles on
+    /// one spot (and their shine clamped) leave the frame below white away from them.
+    #[test]
+    fn glowing_particles_bloom_and_light_the_ground_beside_them() {
+        let _turn = turn();
+        let devices: Vec<_> = [gpu(), webgl_limits(), gl()].into_iter().flatten().collect();
+        if devices.is_empty() {
+            eprintln!("no GPU here: the particles' shine not checked");
+        }
+        for (device, queue) in devices {
+            let mut r = SceneRenderer::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
+            let n = 24i32;
+            // the grey cells, the ring round the map too, all on level 0, and the palette's one
+            // column (crate::world's 19 rows: see the lava test)
+            let cells: Vec<u8> = (0..(n + 2) * (n + 2)).flat_map(|_| [0, 0, 255, 255]).collect();
+            let mut palette = vec![0u8; 19 * 4];
+            for (row, v) in [[128, 128, 128, 255], [136, 136, 136, 255], [1, 128, 0, 0], [90, 90, 90, 255]].into_iter().enumerate() {
+                palette[row * 4..row * 4 + 4].copy_from_slice(&v);
+            }
+            r.set_world_ground(&device, &queue, "grey", &WorldGround { cells: &cells, size: [(n + 2) as u32; 2], palette: &palette, palette_width: 1, level_height: 1.0 });
+            r.set_world_place("grey", Place::default());
+            let (mut v, mut i) = (vec![], vec![]);
+            for z in 0..n {
+                for x in 0..n {
+                    let base = v.len() as u32;
+                    for (dx, dz) in [(0, 0), (1, 0), (1, 1), (0, 1)] {
+                        v.push(MapVertex { pos: [(x + dx) as f32, 0.0, (z + dz) as f32], normal: [0.0, 1.0, 0.0], uv: [x as f32 + 0.5, z as f32 + 0.5], color: [1.0, 1.0, 1.0, 0.0], toon: 0.0, wind: [0; 4] });
+                    }
+                    i.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+                }
+            }
+            r.set_chunk(&device, "grey", "tops", (0, 0), &[(WHITE.to_string(), v, i)]);
+            let mid = n as f32 / 2.0;
+            let eye = Vec3::new(mid, 36.0, mid + 0.001);
+            let view_proj = Mat4::perspective_rh(0.7, 1.0, 0.1, 100.0) * Mat4::look_at_rh(eye, Vec3::new(mid, 0.0, mid), Vec3::Y);
+            let mut frame = night();
+            frame.view_proj = view_proj;
+            frame.camera_pos = eye;
+            let size = 192u32;
+            // the brightness round a point of the ground, linear, out of 255
+            let bright = |rgba: &[u8], x: f32, z: f32| {
+                let c = view_proj * Vec4::new(x, 0.0, z, 1.0);
+                let (px, py) = (((c.x / c.w) * 0.5 + 0.5) * size as f32, (0.5 - (c.y / c.w) * 0.5) * size as f32);
+                let linear = |v: u8| (v as f32 / 255.0).powf(2.2) * 255.0;
+                let mut sum = 0.0;
+                for dy in -2..=2i32 {
+                    for dx in -2..=2i32 {
+                        let i = ((py as i32 + dy) as usize * size as usize + (px as i32 + dx) as usize) * 4;
+                        sum += linear(rgba[i]) * 0.2126 + linear(rgba[i + 1]) * 0.7152 + linear(rgba[i + 2]) * 0.0722;
+                    }
+                }
+                sum / 25.0
+            };
+            let spark = |glow: f32| ParticleBatch { glow, ..particle_batch(ParticleBlend::Additive, &[Vec3::new(mid, 1.0, mid)], 1.5, [1.0, 0.5, 0.1, 1.0]) };
+            // the bloom: what shines of it only (the threshold out of reach)
+            frame.radiance = Radiance { bloom: 0.35, threshold: 1000.0, gi: 0.0, ..Radiance::default() };
+            frame.particles = vec![spark(0.0)];
+            let plain = pixels_of(&mut r, &device, &queue, &frame, size);
+            frame.particles = vec![spark(2.0)];
+            let bloomed = pixels_of(&mut r, &device, &queue, &frame, size);
+            let (round, round_plain) = (bright(&bloomed, mid + 1.6, mid), bright(&plain, mid + 1.6, mid));
+            eprintln!("round the spark: {round:.1} at glow 2, {round_plain:.1} at glow 0");
+            assert!(round > round_plain + 2.0, "a glowing particle blooms round it: {round:.1} against {round_plain:.1} at glow 0");
+            // the indirect light (twice: the field reads what the picture last showed shining)
+            frame.radiance = Radiance { bloom: 0.0, gi: 1.0, gi_range: 32.0, ..Radiance::default() };
+            pixels_of(&mut r, &device, &queue, &frame, size);
+            let lit = pixels_of(&mut r, &device, &queue, &frame, size);
+            let (beside, far) = (bright(&lit, mid + 2.0, mid + 0.5), bright(&lit, mid + 11.0, mid + 11.0));
+            let compute = r.indirect_on_gpu();
+            eprintln!("compute {compute}: beside the spark {beside:.1}, far off {far:.1}");
+            if compute {
+                assert!(beside > 3.0 && beside > far * 4.0, "the ground beside a glowing particle is lit by it: {beside:.1} against {far:.1} far off");
+            } else {
+                assert!(beside < 1.0, "no indirect light without compute shaders: {beside:.1}");
+            }
+            // ... none at all with the indirect light off in the Options
+            r.set_quality(&device, Quality { indirect: false, ..Quality::default() });
+            pixels_of(&mut r, &device, &queue, &frame, size);
+            let off = pixels_of(&mut r, &device, &queue, &frame, size);
+            let (beside_off, far_off) = (bright(&off, mid + 2.0, mid + 0.5), bright(&off, mid + 11.0, mid + 11.0));
+            assert!(beside_off < 1.0 && (beside_off - far_off).abs() < 1.0, "nothing lit with the indirect light off: {beside_off:.1}, {far_off:.1} far off");
+            r.set_quality(&device, Quality::default());
+            // 64 glow 4 ones on one spot, the bloom on: bright there, the frame away from them
+            // below white
+            frame.radiance = Radiance { gi: 0.0, ..Radiance::default() };
+            frame.particles = vec![ParticleBatch { glow: 4.0, ..particle_batch(ParticleBlend::Additive, &[Vec3::new(mid, 1.0, mid); 64], 1.0, [1.0, 1.0, 1.0, 1.0]) }];
+            let heap = pixels_of(&mut r, &device, &queue, &frame, size);
+            let (on, away) = (bright(&heap, mid, mid), bright(&heap, mid + 6.0, mid + 6.0));
+            eprintln!("64 glow 4 particles: {on:.1} on them, {away:.1} away");
+            assert!(on > 200.0 && away < 128.0, "the heap shines, the frame away from it well below white: {on:.1}, {away:.1}");
+        }
+    }
+
+    /// The particles' glow is the terrains' scale: at night a particle of glow 2, cut out or
+    /// added over the black ground, is as bright as a terrain of glow 2 in the same colour, on the
+    /// three test devices. A 16 x 16 map: a glowing terrain of a look of its own in its four
+    /// westmost columns (its glow a quarter of itself in the palette, as `world::mesh` writes
+    /// it), grey elsewhere; two particles lying flat on the grey east of it; the camera straight
+    /// above.
+    #[test]
+    fn a_particle_of_glow_2_is_as_bright_as_a_terrain_of_glow_2() {
+        let _turn = turn();
+        let devices: Vec<_> = [gpu(), webgl_limits(), gl()].into_iter().flatten().collect();
+        if devices.is_empty() {
+            eprintln!("no GPU here: the particles' glow not checked");
+        }
+        // the terrain's colour (sRGB, the palette's), and the same in linear light as the
+        // ground's shader takes it (`to_linear`)
+        let srgb = [150u8, 90, 40];
+        let linear = srgb.map(|v| (v as f32 / 255.0).powf(2.2));
+        let (w, h) = (16i32, 16i32);
+        let mut cells = vec![];
+        for z in -1..=h {
+            for x in -1..=w {
+                cells.extend_from_slice(&[u8::from((0..4).contains(&x) && (0..h).contains(&z)), 0, 255, 255]);
+            }
+        }
+        // the palette (as `a_glow_lights_the_cell_beside_it_and_not_the_one_behind_a_wall`'s):
+        // the grey, and the glowing terrain, its two colours the same, no grain, its glow 2 (a
+        // quarter of 4: 128), steady, no layers
+        let mut palette = vec![0u8; 19 * 2 * 4];
+        let mut put = |t: usize, row: usize, v: [u8; 4]| palette[(row * 2 + t) * 4..(row * 2 + t) * 4 + 4].copy_from_slice(&v);
+        put(0, 0, [128, 128, 128, 255]);
+        put(0, 1, [136, 136, 136, 255]);
+        put(0, 2, [1, 128, 0, 0]);
+        put(0, 3, [90, 90, 90, 255]);
+        put(1, 0, [srgb[0], srgb[1], srgb[2], 255]);
+        put(1, 1, [srgb[0], srgb[1], srgb[2], 255]);
+        put(1, 2, [9, 129, 0, 0]);
+        put(1, 3, [42, 34, 32, 255]);
+        put(1, 4, [153, 102, 128, 0]);
+        put(1, 5, [0, 128, 0, 0]);
+        put(1, 6, [0, 0, 0, 0]);
+        // the cell tops: a quad a cell, each vertex carrying its cell's middle in uv
+        let (mut tops, mut tops_i) = (vec![], vec![]);
+        for z in 0..h {
+            for x in 0..w {
+                let base = tops.len() as u32;
+                for (dx, dz) in [(0, 0), (1, 0), (1, 1), (0, 1)] {
+                    tops.push(MapVertex { pos: [(x + dx) as f32, 0.0, (z + dz) as f32], normal: [0.0, 1.0, 0.0], uv: [x as f32 + 0.5, z as f32 + 0.5], color: [1.0, 1.0, 1.0, 0.0], toon: 0.0, wind: [0; 4] });
+                }
+                tops_i.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+            }
+        }
+        let eye = Vec3::new(8.0, 30.0, 8.001);
+        let mut frame = night();
+        frame.view_proj = Mat4::perspective_rh(0.62, 1.0, 0.1, 100.0) * Mat4::look_at_rh(eye, Vec3::new(8.0, 0.0, 8.0), Vec3::Y);
+        frame.camera_pos = eye;
+        let flat = |blend: ParticleBlend, z: f32| ParticleBatch { glow: 2.0, facing: ParticleFacing::Ground, ..particle_batch(blend, &[Vec3::new(11.0, 0.2, z)], 3.0, [linear[0], linear[1], linear[2], 1.0]) };
+        frame.particles = vec![flat(ParticleBlend::Cutout, 4.0), flat(ParticleBlend::Additive, 12.0)];
+        let size = 192u32;
+        for (device, queue) in devices {
+            let mut r = SceneRenderer::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
+            r.set_world_ground(&device, &queue, "glow", &WorldGround { cells: &cells, size: [(w + 2) as u32, (h + 2) as u32], palette: &palette, palette_width: 2, level_height: 1.0 });
+            r.set_world_place("glow", Place::default());
+            r.set_chunk(&device, "glow", "tops", (0, 0), &[(WHITE.to_string(), tops.clone(), tops_i.clone())]);
+            let px = pixels_of(&mut r, &device, &queue, &frame, size);
+            // the mean colour round where a point of the world is drawn
+            let mean = |p: Vec3| {
+                let c = frame.view_proj.project_point3(p);
+                let (cx, cy) = (((c.x * 0.5 + 0.5) * size as f32) as usize, ((0.5 - c.y * 0.5) * size as f32) as usize);
+                let mut sum = [0f32; 3];
+                for y in cy - 2..=cy + 2 {
+                    for x in cx - 2..=cx + 2 {
+                        for (k, s) in sum.iter_mut().enumerate() {
+                            *s += f32::from(px[(y * size as usize + x) * 4 + k]) / 25.0;
+                        }
+                    }
+                }
+                sum
+            };
+            let terrain = mean(Vec3::new(2.0, 0.0, 8.0));
+            let (cut, added) = (mean(Vec3::new(11.0, 0.2, 4.0)), mean(Vec3::new(11.0, 0.2, 12.0)));
+            eprintln!("the terrain of glow 2 {terrain:?}; particles of glow 2: cut out {cut:?}, added {added:?}");
+            assert!(terrain[0] > 150.0, "the terrain glows: {terrain:?}");
+            for (name, c) in [("cut out", cut), ("added", added)] {
+                assert!((0..3).all(|k| (c[k] - terrain[k]).abs() <= 2.0), "a particle of glow 2 {name} {c:?} as bright as the terrain of glow 2 {terrain:?}");
+            }
+        }
+    }
+
+    /// How the particles' quads are made, looked at from straight above at night, on the three
+    /// test devices: flat on the ground a square; upright, right under the eye, edge-on (next to
+    /// nothing); facing the eye and turned an eighth anticlockwise, its length from bottom right
+    /// to top left; along its velocity (south), long down the picture; of no size, none. The
+    /// texture's part in its uv rect, its top left the rect's first corner (all of it, then a
+    /// flipbook's frame). And one far too small for a pixel still one pixel of the scene, one of
+    /// the pixelation's big ones too.
+    #[test]
+    fn particles_face_turn_and_show_their_frame() {
+        let _turn = turn();
+        let devices: Vec<_> = [gpu(), webgl_limits(), gl()].into_iter().flatten().collect();
+        if devices.is_empty() {
+            eprintln!("no GPU here: the particles' quads not checked");
+        }
+        let one = |facing: ParticleFacing, at: Vec3, size: [f32; 2], rotation: f32, velocity: [f32; 3], color: [f32; 4]| ParticleBatch {
+            facing,
+            instances: vec![ParticleInstance { pos: at.to_array(), size, rotation, velocity, color, ..Default::default() }],
+            ..particle_batch(ParticleBlend::Additive, &[], 1.0, color)
+        };
+        let mut frame = night();
+        let eye = Vec3::new(0.0, 12.0, 0.001);
+        frame.view_proj = Mat4::perspective_rh(0.8, 1.0, 0.1, 100.0) * Mat4::look_at_rh(eye, Vec3::ZERO, Vec3::Y);
+        frame.camera_pos = eye;
+        let view_proj = frame.view_proj;
+        // which channels a pixel has (over 128) and hasn't (under 64)
+        let is = |p: &[u8], want: [bool; 3]| (0..3).all(|k| if want[k] { p[k] > 128 } else { p[k] < 64 });
+        // a colour's pixels in a picture `side` pixels a side: how many, and their spread (x, y,
+        // and how they go together: 1 all along a line down to the right)
+        let spread = |rgba: &[u8], side: u32, want: [bool; 3]| {
+            let at: Vec<(f32, f32)> = rgba.chunks(4).enumerate().filter(|(_, p)| is(p, want)).map(|(k, _)| ((k % side as usize) as f32, (k / side as usize) as f32)).collect();
+            let n = at.len().max(1) as f32;
+            let (mx, my) = (at.iter().map(|a| a.0).sum::<f32>() / n, at.iter().map(|a| a.1).sum::<f32>() / n);
+            let (sx, sy) = ((at.iter().map(|a| (a.0 - mx).powi(2)).sum::<f32>() / n).sqrt(), (at.iter().map(|a| (a.1 - my).powi(2)).sum::<f32>() / n).sqrt());
+            let together = at.iter().map(|a| (a.0 - mx) * (a.1 - my)).sum::<f32>() / n / (sx * sy).max(1e-6);
+            (at.len(), sx, sy, together)
+        };
+        let (red, green, blue, yellow, cyan) = ([true, false, false], [false, true, false], [false, false, true], [true, true, false], [false, true, true]);
+        for (device, queue) in devices {
+            let mut r = SceneRenderer::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
+            // a texture of four colours, pixel-sharp: red and green over blue and white
+            r.add_texture(&device, &queue, "quarters", &[255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255], 2, 2, false);
+            let size = 128u32;
+            frame.retro = Retro::default();
+            frame.particles = vec![
+                one(ParticleFacing::Ground, Vec3::new(-3.0, 0.1, -3.0), [2.0, 2.0], 0.0, [0.0; 3], [1.0, 0.0, 0.0, 1.0]),
+                one(ParticleFacing::Upright, Vec3::new(0.0, 0.1, 0.0), [2.0, 2.0], 0.0, [0.0; 3], [0.0, 1.0, 0.0, 1.0]),
+                one(ParticleFacing::Camera, Vec3::new(-3.0, 0.1, 3.0), [0.4, 2.4], std::f32::consts::FRAC_PI_4, [0.0; 3], [0.0, 0.0, 1.0, 1.0]),
+                one(ParticleFacing::Velocity, Vec3::new(3.0, 0.1, 3.0), [0.4, 2.4], 0.0, [0.0, 0.0, 2.0], [1.0, 1.0, 0.0, 1.0]),
+                one(ParticleFacing::Camera, Vec3::new(3.0, 0.1, -3.0), [0.0, 0.0], 0.0, [0.0; 3], [0.0, 1.0, 1.0, 1.0]),
+            ];
+            let px = pixels_of(&mut r, &device, &queue, &frame, size);
+            let (flat, upright, turned, along, none) = (spread(&px, size, red), spread(&px, size, green), spread(&px, size, blue), spread(&px, size, yellow), spread(&px, size, cyan));
+            eprintln!("flat {flat:?}, upright {upright:?}, turned {turned:?}, along its velocity {along:?}, of no size {none:?}");
+            assert!(flat.0 > 300 && (flat.1 / flat.2 - 1.0).abs() < 0.2, "flat on the ground, a square seen from above: {flat:?}");
+            assert!(upright.0 < flat.0 / 10, "upright, edge-on from above: {upright:?} against {flat:?}");
+            assert!(turned.0 > 20 && turned.3 > 0.6, "turned an eighth anticlockwise, from bottom right to top left: {turned:?}");
+            assert!(along.0 > 20 && along.2 > along.1 * 3.0, "along its velocity, south: long down the picture: {along:?}");
+            assert_eq!(none.0, 0, "of no size, nothing");
+            // the texture's parts: all of it (its top left where the quad's is), then its top
+            // right quarter alone (a flipbook's frame: green all over)
+            let quad = |uv: [f32; 4]| ParticleBatch { texture: "quarters".into(), instances: vec![ParticleInstance { pos: [0.0, 0.1, 0.0], size: [4.0, 4.0], uv, ..Default::default() }], ..particle_batch(ParticleBlend::Additive, &[], 1.0, [1.0; 4]) };
+            let corners = |rgba: &[u8]| [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)].map(|(x, z)| color_at(rgba, view_proj, size, Vec3::new(x, 0.1, z)).map(|v| v > 128));
+            frame.particles = vec![quad([0.0, 0.0, 1.0, 1.0])];
+            let whole = corners(&pixels_of(&mut r, &device, &queue, &frame, size));
+            assert_eq!(whole, [red, green, blue, [true; 3]], "the whole texture, its top left at the quad's (north-west)");
+            frame.particles = vec![quad([0.5, 0.0, 1.0, 0.5])];
+            let part = corners(&pixels_of(&mut r, &device, &queue, &frame, size));
+            assert_eq!(part, [green; 4], "its top right quarter alone");
+            // far too small for a pixel (a five-hundredth of a cell): still one of the scene's,
+            // three of the screen's a side in the pixelation's (512 pixels a side, at its fewest)
+            frame.particles = vec![one(ParticleFacing::Camera, Vec3::new(2.0, 0.1, 2.0), [0.002, 0.002], 0.0, [0.0; 3], [1.0, 1.0, 0.0, 1.0])];
+            for (pixelation, side) in [(None, 128u32), (Some(0.0), 512)] {
+                frame.retro = Retro { pixelation, ..Retro::default() };
+                let k = pixelation.map_or(1, |d| pixel_size([side, side], d, 1.0)) as usize;
+                let (n, ..) = spread(&pixels_of(&mut r, &device, &queue, &frame, side), side, yellow);
+                assert!(n >= k * k && n <= 4 * k * k, "a speck {pixelation:?}: {n} pixels, at least one of the scene's ({k} of the screen's a side)");
+            }
+        }
+    }
+
+    /// What a batch tells each of its particles (no GPU needed): which way they face, their
+    /// glow (at most 4), added on, lit (never when added on), dithered under the pixelation (an
+    /// added one only when asked, a cut-out one never: its colour's alpha dithers it whatever),
+    /// how soft their edges are (none for a cut-out one: it's solid). And runs of particles one
+    /// after the other with the same texture and mesh drawn at once.
+    #[test]
+    fn a_batch_tells_its_particles_how_they_are_drawn() {
+        let b = |blend: ParticleBlend, lit: bool, pixel_style: PixelStyle, soft: f32| ParticleBatch { lit, pixel_style, soft, facing: ParticleFacing::Ground, glow: 6.0, ..particle_batch(blend, &[], 1.0, [1.0; 4]) };
+        assert_eq!(gpu_batch(&b(ParticleBlend::Alpha, true, PixelStyle::Auto, 0.3)), [3.0, 4.0, (PARTICLE_LIT | PARTICLE_DITHERED) as f32, 0.3]);
+        assert_eq!(gpu_batch(&b(ParticleBlend::Alpha, false, PixelStyle::Smooth, f32::NAN))[2..], [0.0, 0.0]);
+        assert_eq!(gpu_batch(&b(ParticleBlend::Additive, true, PixelStyle::Auto, 0.5)), [3.0, 4.0, PARTICLE_ADDED as f32, 0.5]);
+        assert_eq!(gpu_batch(&b(ParticleBlend::Additive, false, PixelStyle::Dither, 0.0))[2], (PARTICLE_ADDED | PARTICLE_DITHERED) as f32);
+        assert_eq!(gpu_batch(&b(ParticleBlend::Cutout, true, PixelStyle::Dither, 2.0)), [3.0, 4.0, PARTICLE_LIT as f32, 0.0]);
+        let mut draws = vec![];
+        push_particles(&mut draws, "a", None, 0, 4);
+        push_particles(&mut draws, "a", None, 4, 2);
+        push_particles(&mut draws, "a", Some("ball"), 6, 3);
+        push_particles(&mut draws, "a", Some("ball"), 9, 1);
+        push_particles(&mut draws, "b", Some("ball"), 10, 1);
+        push_particles(&mut draws, "b", Some("ball"), 12, 1);
+        let runs: Vec<_> = draws.iter().map(|d| (d.texture.as_str(), d.mesh.as_deref(), d.first, d.count)).collect();
+        assert_eq!(runs, [("a", None, 0, 6), ("a", Some("ball"), 6, 4), ("b", Some("ball"), 10, 1), ("b", Some("ball"), 12, 1)]);
+    }
+
+    /// Lit particles take the time of day and the lamps, as the billboards do; on the three test
+    /// devices, nothing behind them (the sky black), the camera looking down at them. A grey one
+    /// lit, blended or cut out, is darker and bluer at night (a little moonlight, the night's
+    /// pictures' tint) than at noon (the tint white), and brighter at night under a lamp; the
+    /// same unlit, or added on (marked lit or not: what's added never is), is as bright at
+    /// night as at noon and takes no lamp. A white one lit is as bright as a billboard the game
+    /// tints (its colour the tint), at noon and at night.
+    #[test]
+    fn lit_particles_take_the_time_of_day_and_the_lamps_and_added_ones_do_not() {
+        let _turn = turn();
+        let devices: Vec<_> = [gpu(), webgl_limits(), gl()].into_iter().flatten().collect();
+        if devices.is_empty() {
+            eprintln!("no GPU here: the lit particles not checked");
+        }
+        // (no clouds' shadows: they darken what's solid by day)
+        let mut noon = frame_of(vec![]);
+        noon.shadows = false;
+        noon.light.sky = Vec3::ZERO;
+        noon.toon.cloud_shadow = 0.0;
+        noon.radiance = Radiance { bloom: 0.0, gi: 0.0, ..Radiance::default() };
+        let mut night = noon.clone();
+        night.light.sun = Vec3::splat(0.05);
+        night.light.ambient = Vec3::splat(0.02);
+        night.light.hemi_sky = Vec3::ZERO;
+        night.light.hemi_ground = Vec3::ZERO;
+        // (the stage's tint at midnight, 0x8c9ccc, in linear light)
+        night.light.tint = Vec3::new(0.267, 0.339, 0.612);
+        let mut lamp = night.clone();
+        lamp.light.lights = vec![SpotLight { pos: Vec3::new(0.0, 2.0, 0.0), dir: Vec3::NEG_Y, color: Vec3::splat(2.0), range: 5.0, inner: 3.0, outer: 3.1 }];
+        // lit blended, unlit blended, lit cut out, unlit cut out, added marked lit, added; a
+        // white one lit, cut out, and a billboard
+        let spots = [(-2.0, -1.0), (-0.7, -1.0), (0.7, -1.0), (2.0, -1.0), (-0.7, 1.0), (0.7, 1.0), (-2.0, 1.0), (2.0, 1.0)].map(|(x, z)| Vec3::new(x, 0.5, z));
+        let one = |k: usize, blend: ParticleBlend, lit: bool| ParticleBatch { lit, ..particle_batch(blend, &[spots[k]], 0.8, [0.6, 0.6, 0.6, 1.0]) };
+        let batches = vec![
+            one(0, ParticleBlend::Alpha, true),
+            one(1, ParticleBlend::Alpha, false),
+            one(2, ParticleBlend::Cutout, true),
+            one(3, ParticleBlend::Cutout, false),
+            one(4, ParticleBlend::Additive, true),
+            one(5, ParticleBlend::Additive, false),
+            ParticleBatch { lit: true, ..particle_batch(ParticleBlend::Cutout, &[spots[6]], 0.8, [1.0; 4]) },
+        ];
+        let size = 128u32;
+        let sum = |c: [i32; 3]| c[0] + c[1] + c[2];
+        for (device, queue) in devices {
+            let mut r = SceneRenderer::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
+            let mut shot = |frame: &Frame| {
+                let mut frame = frame.clone();
+                frame.particles = batches.clone();
+                let t = frame.light.tint;
+                frame.billboards = vec![Billboard { texture: WHITE.into(), pos: spots[7] - Vec3::Y * 0.4, size: Vec2::splat(0.8), offset: Vec2::ZERO, uv: [0.0, 0.0, 1.0, 1.0], color: [t.x, t.y, t.z, 1.0], casts_shadow: false, toon: false }];
+                let px = pixels_of(&mut r, &device, &queue, &frame, size);
+                spots.map(|p| color_at(&px, frame.view_proj, size, p))
+            };
+            let (day, dark, lamplit) = (shot(&noon), shot(&night), shot(&lamp));
+            eprintln!("at noon {day:?}; at night {dark:?}; under a lamp {lamplit:?}");
+            for (when, c) in [("at noon", day), ("at night", dark)] {
+                assert!(c[6][0] > 60 && (0..3).all(|k| (c[6][k] - c[7][k]).abs() <= 1), "{when}, a white particle lit as bright as a billboard of the tint: {:?} against {:?}", c[6], c[7]);
+            }
+            for (k, name) in [(0, "blended"), (2, "cut out")] {
+                let (d, n, l) = (day[k], dark[k], lamplit[k]);
+                assert!(sum(n) + 120 < sum(d) && n[2] > n[0] + 20, "lit {name}: darker and bluer at night, {n:?}, than at noon, {d:?}");
+                assert!(sum(l) > sum(n) + 60, "lit {name}: brighter under a lamp at night, {l:?}, than without, {n:?}");
+            }
+            for (k, name) in [(1, "blended"), (3, "cut out"), (4, "added, marked lit"), (5, "added")] {
+                let (d, n, l) = (day[k], dark[k], lamplit[k]);
+                assert!(sum(d) > 450 && (0..3).all(|c| (d[c] - n[c]).abs() <= 2 && (d[c] - l[c]).abs() <= 2), "{name}, unlit: as bright at noon, at night and under a lamp: {d:?}, {n:?}, {l:?}");
+            }
+        }
+    }
+
+    /// Soft particles fade where they meet what's solid: an added green one and a blended one
+    /// standing half sunk into the floor (upright, a cell under it and a cell over it), seen from
+    /// above and in front at night, on the three test devices. With soft edges a cell deep, just
+    /// over the floor (where the floor behind it is a quarter of a cell further) each is much
+    /// fainter than with none, and most of a cell up the same; its sunk half is hidden either way.
+    #[test]
+    fn a_soft_particle_fades_where_it_meets_the_floor() {
+        let _turn = turn();
+        let devices: Vec<_> = [gpu(), webgl_limits(), gl()].into_iter().flatten().collect();
+        if devices.is_empty() {
+            eprintln!("no GPU here: the soft particles not checked");
+        }
+        let mut frame = night();
+        let (view_proj, size) = (frame.view_proj, 128u32);
+        let green = |px: &[u8], p: Vec3| color_at(px, view_proj, size, p)[1];
+        let (low, high, under) = (Vec3::new(0.0, 0.15, 0.0), Vec3::new(0.0, 0.8, 0.0), Vec3::new(0.0, -0.5, 0.0));
+        for (device, queue) in devices {
+            let mut r = SceneRenderer::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
+            floor(&mut r, &device);
+            for blend in [ParticleBlend::Additive, ParticleBlend::Alpha] {
+                let sunk = |soft: f32| ParticleBatch { soft, facing: ParticleFacing::Upright, ..particle_batch(blend, &[Vec3::ZERO], 2.0, [0.0, 0.6, 0.0, 1.0]) };
+                frame.particles = vec![sunk(0.0)];
+                let hard = pixels_of(&mut r, &device, &queue, &frame, size);
+                frame.particles = vec![sunk(1.0)];
+                let soft = pixels_of(&mut r, &device, &queue, &frame, size);
+                eprintln!("{blend:?}: just over the floor {} soft, {} hard; up it {} soft, {} hard", green(&soft, low), green(&hard, low), green(&soft, high), green(&hard, high));
+                assert!(green(&hard, low) > 150 && green(&soft, low) + 40 < green(&hard, low), "{blend:?}: fainter just over the floor with soft edges: {} against {}", green(&soft, low), green(&hard, low));
+                assert!(green(&hard, high) > 150 && green(&soft, high) + 3 >= green(&hard, high), "{blend:?}: up it, the same: {} against {}", green(&soft, high), green(&hard, high));
+                assert!(green(&hard, under) < 20 && green(&soft, under) < 20, "{blend:?}: its sunk half hidden");
+            }
+        }
+    }
+
+    /// A ball a cell across round the origin (as `world::fx::sphere` makes one): rings from its
+    /// top, its normals out, its uv round it and down.
+    fn ball_mesh() -> (Vec<MapVertex>, Vec<u32>) {
+        let (rings, segments) = (8u32, 16u32);
+        let mut vertices = vec![];
+        for i in 0..=rings {
+            let v = i as f32 / rings as f32 * std::f32::consts::PI;
+            for k in 0..=segments {
+                let a = k as f32 / segments as f32 * std::f32::consts::TAU;
+                let n = Vec3::new(v.sin() * a.sin(), v.cos(), v.sin() * a.cos());
+                vertices.push(MapVertex { pos: (n * 0.5).to_array(), normal: n.to_array(), uv: [k as f32 / segments as f32, i as f32 / rings as f32], color: [1.0; 4], toon: 0.0, wind: [0; 4] });
+            }
+        }
+        let row = segments + 1;
+        let indices = (0..rings).flat_map(|i| (0..segments).flat_map(move |k| [i * row + k, (i + 1) * row + k, (i + 1) * row + k + 1, i * row + k, (i + 1) * row + k + 1, i * row + k + 1])).collect();
+        (vertices, indices)
+    }
+
+    /// A square a cell a side facing +z (as `world::fx::quad` makes one), its top left at uv 0, 0.
+    fn square_mesh() -> (Vec<MapVertex>, Vec<u32>) {
+        let corner = |x: f32, y: f32, uv: [f32; 2]| MapVertex { pos: [x, y, 0.0], normal: [0.0, 0.0, 1.0], uv, color: [1.0; 4], toon: 0.0, wind: [0; 4] };
+        (vec![corner(-0.5, 0.5, [0.0, 0.0]), corner(-0.5, -0.5, [0.0, 1.0]), corner(0.5, -0.5, [1.0, 1.0]), corner(0.5, 0.5, [1.0, 0.0])], vec![0, 1, 2, 0, 2, 3])
+    }
+
+    /// Particles drawn as copies of the meshes kept for them (`set_particle_mesh`), seen from
+    /// straight above at night, on the three test devices: a ball where it stands, as wide as the
+    /// particle, nothing past its edge; a square facing the eye as big as a quad of the same
+    /// width, with the texture's part over it as the quad has it (all of it, then a flipbook's
+    /// frame); on the ground a square standing as it's modelled (edge-on from above); a cut-out
+    /// ball hiding an added quad under it; a lit ball lit by a lamp on its east side there and
+    /// not on its west; and batches naming a mesh not kept (or kept no longer) draw nothing.
+    #[test]
+    fn particles_draw_as_the_meshes_kept_for_them() {
+        let _turn = turn();
+        let devices: Vec<_> = [gpu(), webgl_limits(), gl()].into_iter().flatten().collect();
+        if devices.is_empty() {
+            eprintln!("no GPU here: the particles' meshes not checked");
+        }
+        let mut frame = night();
+        let eye = Vec3::new(0.0, 12.0, 0.001);
+        frame.view_proj = Mat4::perspective_rh(0.8, 1.0, 0.1, 100.0) * Mat4::look_at_rh(eye, Vec3::ZERO, Vec3::Y);
+        frame.camera_pos = eye;
+        let (view_proj, size) = (frame.view_proj, 128u32);
+        let at = |px: &[u8], p: Vec3| color_at(px, view_proj, size, p);
+        // how many of a picture's pixels have a colour's channels (over 128) and not the others
+        let count = |px: &[u8], want: [bool; 3]| px.chunks(4).filter(|p| (0..3).all(|k| if want[k] { p[k] > 128 } else { p[k] < 64 })).count();
+        let (red, green, blue) = ([true, false, false], [false, true, false], [false, false, true]);
+        let meshed = |mesh: &str, blend: ParticleBlend, p: Vec3, width: f32, color: [f32; 4]| ParticleBatch { mesh: Some(mesh.into()), ..particle_batch(blend, &[p], width, color) };
+        let (ball, ball_indices) = ball_mesh();
+        let (square, square_indices) = square_mesh();
+        for (device, queue) in devices {
+            let mut r = SceneRenderer::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
+            r.set_particle_mesh(&device, "ball", &ball, &ball_indices);
+            r.set_particle_mesh(&device, "square", &square, &square_indices);
+            assert!(r.has_particle_mesh("ball") && r.has_particle_mesh("square") && !r.has_particle_mesh("cube"));
+            frame.particles = vec![];
+            frame.light.lights = vec![];
+            let bare = pixels_of(&mut r, &device, &queue, &frame, size);
+            // a ball 1.5 across: green over its middle and 0.55 from it, nothing 0.95 from it
+            let middle = Vec3::new(-2.0, 0.5, -2.0);
+            frame.particles = vec![meshed("ball", ParticleBlend::Additive, middle, 1.5, [0.0, 0.8, 0.0, 1.0])];
+            let px = pixels_of(&mut r, &device, &queue, &frame, size);
+            for d in [Vec3::ZERO, Vec3::X * 0.55, Vec3::Z * -0.55] {
+                assert!(is_colour(at(&px, middle + d), green), "the ball where it stands ({d}): {:?}", at(&px, middle + d));
+            }
+            for d in [Vec3::X * 0.95, Vec3::Z * 0.95, Vec3::new(-0.7, 0.0, 0.7)] {
+                assert!(at(&px, middle + d).iter().all(|&v| v < 20), "nothing past its edge ({d}): {:?}", at(&px, middle + d));
+            }
+            // a square facing the eye (red) and a quad as wide (blue): as many pixels each
+            frame.particles = vec![meshed("square", ParticleBlend::Additive, Vec3::new(2.0, 0.1, -2.0), 2.0, [1.0, 0.0, 0.0, 1.0]), particle_batch(ParticleBlend::Additive, &[Vec3::new(2.0, 0.1, 2.0)], 2.0, [0.0, 0.0, 1.0, 1.0])];
+            let px = pixels_of(&mut r, &device, &queue, &frame, size);
+            let (squared, quad) = (count(&px, red), count(&px, blue));
+            assert!(quad > 400 && (squared as f32 / quad as f32 - 1.0).abs() < 0.1, "a square facing the eye as big as a quad: {squared} pixels against {quad}");
+            // ... on the ground: standing as it's modelled, edge-on from above
+            frame.particles = vec![ParticleBatch { facing: ParticleFacing::Ground, ..meshed("square", ParticleBlend::Additive, Vec3::new(0.0, 0.1, 0.0), 2.0, [1.0, 0.0, 0.0, 1.0]) }];
+            let standing = count(&pixels_of(&mut r, &device, &queue, &frame, size), red);
+            assert!(standing < quad / 10, "a square on the ground stands as it's modelled, edge-on from above: {standing} pixels");
+            // the texture's part over its uv: all of it (its top left at the square's), then
+            // its top right quarter alone (a flipbook's frame: green all over)
+            r.add_texture(&device, &queue, "quarters", &[255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255], 2, 2, false);
+            let framed = |uv: [f32; 4]| ParticleBatch { texture: "quarters".into(), instances: vec![ParticleInstance { pos: [0.0, 0.1, 0.0], size: [4.0, 4.0], uv, ..Default::default() }], ..meshed("square", ParticleBlend::Additive, Vec3::ZERO, 1.0, [1.0; 4]) };
+            let corners = |px: &[u8]| [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)].map(|(x, z)| at(px, Vec3::new(x, 0.1, z)).map(|v| v > 128));
+            frame.particles = vec![framed([0.0, 0.0, 1.0, 1.0])];
+            assert_eq!(corners(&pixels_of(&mut r, &device, &queue, &frame, size)), [red, green, blue, [true; 3]], "the whole texture, its top left at the square's (north-west)");
+            frame.particles = vec![framed([0.5, 0.0, 1.0, 0.5])];
+            assert_eq!(corners(&pixels_of(&mut r, &device, &queue, &frame, size)), [green; 4], "its top right quarter alone");
+            // a cut-out ball (red) over an added quad flat on the floor (green): the ball hides it
+            let flat = ParticleBatch { facing: ParticleFacing::Ground, ..particle_batch(ParticleBlend::Additive, &[Vec3::new(2.0, 0.1, 2.0)], 1.0, [0.0, 1.0, 0.0, 1.0]) };
+            frame.particles = vec![flat.clone()];
+            assert!(is_colour(at(&pixels_of(&mut r, &device, &queue, &frame, size), Vec3::new(2.0, 0.1, 2.0)), green), "the added quad alone");
+            frame.particles = vec![flat, meshed("ball", ParticleBlend::Cutout, Vec3::new(2.0, 1.0, 2.0), 1.2, [1.0, 0.0, 0.0, 1.0])];
+            assert!(is_colour(at(&pixels_of(&mut r, &device, &queue, &frame, size), Vec3::new(2.0, 0.1, 2.0)), red), "the cut-out ball over it hides it");
+            // a white ball, lit and not, a lamp east of it (the pictures' tint dim): lit, its
+            // east side much brighter than its west; unlit, both the same
+            frame.light.tint = Vec3::splat(0.1);
+            frame.light.lights = vec![SpotLight { pos: Vec3::new(2.5, 0.8, 0.0), dir: Vec3::NEG_Y, color: Vec3::splat(4.0), range: 5.0, inner: 3.0, outer: 3.1 }];
+            let (east, west) = (Vec3::new(0.45, 1.0, 0.0), Vec3::new(-0.45, 1.0, 0.0));
+            for lit in [true, false] {
+                frame.particles = vec![ParticleBatch { lit, ..meshed("ball", ParticleBlend::Alpha, Vec3::new(0.0, 0.5, 0.0), 1.5, [1.0; 4]) }];
+                let px = pixels_of(&mut r, &device, &queue, &frame, size);
+                let (e, w) = (at(&px, east), at(&px, west));
+                eprintln!("a ball lit {lit}: east {e:?}, west {w:?}");
+                if lit {
+                    assert!(e[0] > w[0] + 60, "lit: the lamp's side brighter: {e:?} against {w:?}");
+                } else {
+                    assert!(e[0] > 200 && (e[0] - w[0]).abs() <= 2, "unlit: both sides as drawn: {e:?}, {w:?}");
+                }
+            }
+            frame.light.tint = Vec3::ONE;
+            frame.light.lights = vec![];
+            // a mesh not kept, or kept no longer: nothing drawn
+            frame.particles = vec![meshed("cube", ParticleBlend::Additive, middle, 1.5, [1.0; 4])];
+            assert!(pixels_of(&mut r, &device, &queue, &frame, size) == bare, "a mesh not kept: nothing drawn");
+            r.set_particle_mesh(&device, "ball", &ball, &[]);
+            r.set_particle_mesh(&device, "square", &square, &[0, 1, 9]);
+            assert!(!r.has_particle_mesh("ball") && !r.has_particle_mesh("square"), "no triangles, or an index past the vertices: the mesh goes");
+            frame.particles = vec![meshed("ball", ParticleBlend::Additive, middle, 1.5, [1.0; 4])];
+            assert!(pixels_of(&mut r, &device, &queue, &frame, size) == bare, "a mesh kept no longer: nothing drawn");
+        }
+    }
+
+    /// Whether a colour (the screen's values) has a colour's channels (over 128) and not the
+    /// others (under 64).
+    fn is_colour(c: [i32; 3], want: [bool; 3]) -> bool {
+        (0..3).all(|k| if want[k] { c[k] > 128 } else { c[k] < 64 })
+    }
+
+    /// Under the pixelation, a dithered batch's particles are whole or not at all in its big
+    /// pixels: a red one half covering the black floor at night, on the three test devices, its
+    /// middle every pixel full red or black, about as many of each, where a smooth one is half
+    /// red all over. Blended batches are dithered unless they ask to be smooth, added ones only
+    /// when they ask; with the pixelation off nothing is.
+    #[test]
+    fn dithered_particles_are_whole_or_none_in_the_big_pixels() {
+        let _turn = turn();
+        let devices: Vec<_> = [gpu(), webgl_limits(), gl()].into_iter().flatten().collect();
+        if devices.is_empty() {
+            eprintln!("no GPU here: the dithered particles not checked");
+        }
+        let mut frame = night();
+        let size = 256u32;
+        let middle = Vec3::new(0.0, 0.5, 0.0);
+        // the reds round the particle's middle: 32 of the screen's pixels a side
+        let reds = |px: &[u8], view_proj: Mat4| {
+            let c = view_proj.project_point3(middle);
+            let (cx, cy) = (((c.x * 0.5 + 0.5) * size as f32) as usize, ((0.5 - c.y * 0.5) * size as f32) as usize);
+            (cy - 16..cy + 16).flat_map(|y| (cx - 16..cx + 16).map(move |x| (y, x))).map(|(y, x)| px[(y * size as usize + x) * 4]).collect::<Vec<u8>>()
+        };
+        let cases = [
+            (Some(0.0), ParticleBlend::Alpha, PixelStyle::Auto, true),
+            (Some(0.0), ParticleBlend::Alpha, PixelStyle::Dither, true),
+            (Some(0.0), ParticleBlend::Alpha, PixelStyle::Smooth, false),
+            (Some(0.0), ParticleBlend::Additive, PixelStyle::Auto, false),
+            (Some(0.0), ParticleBlend::Additive, PixelStyle::Dither, true),
+            (None, ParticleBlend::Alpha, PixelStyle::Auto, false),
+            (None, ParticleBlend::Alpha, PixelStyle::Dither, false),
+        ];
+        for (device, queue) in devices {
+            let mut r = SceneRenderer::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm);
+            floor(&mut r, &device);
+            for (pixelation, blend, pixel_style, dithered) in cases {
+                frame.retro = Retro { pixelation, ..Retro::default() };
+                frame.particles = vec![ParticleBatch { pixel_style, ..particle_batch(blend, &[middle], 3.0, [1.0, 0.0, 0.0, 0.5]) }];
+                let got = reds(&pixels_of(&mut r, &device, &queue, &frame, size), frame.view_proj);
+                let (whole, none, half) = (got.iter().filter(|&&v| v > 225).count(), got.iter().filter(|&&v| v < 40).count(), got.iter().filter(|&&v| (120..=225).contains(&v)).count());
+                eprintln!("{pixelation:?} {blend:?} {pixel_style:?}: {whole} whole, {none} none, {half} half of {}", got.len());
+                if dithered {
+                    assert!(whole + none == got.len() && whole * 10 > got.len() * 3 && none * 10 > got.len() * 3, "{pixelation:?} {blend:?} {pixel_style:?}: whole or none, about as many of each: {whole} whole, {none} none of {}", got.len());
+                } else {
+                    assert!(half * 10 > got.len() * 9, "{pixelation:?} {blend:?} {pixel_style:?}: half red all over: {half} of {}", got.len());
+                }
+            }
+        }
+    }
+
     #[test]
     fn the_shader_holds_for_webgpu_and_webgl() {
         let module = naga::front::wgsl::parse_str(SHADER).unwrap_or_else(|e| panic!("{}", e.emit_to_string(SHADER)));
@@ -4472,6 +5533,25 @@ mod tests {
         let mut webgpu_only: Vec<&str> = module.entry_points.iter().enumerate().filter(|&(i, _)| stored(i)).map(|(_, e)| e.name.as_str()).collect();
         webgpu_only.sort_unstable();
         assert_eq!(webgpu_only, ["vs_blade_listed", "vs_blade_listed_shadow", "vs_skinned", "vs_skinned_shadow"]);
+        // the particles' (instanced, as the blades on WebGL 2 are; copies of the quad or of a
+        // mesh): none reads storage, so WebGL 2 draws them as WebGPU does
+        for name in ["vs_particle", "vs_particle_mesh", "fs_particle", "fs_particle_cutout", "fs_particle_emit"] {
+            assert!(module.entry_points.iter().any(|e| e.name == name), "{name}");
+            assert!(!webgpu_only.contains(&name), "{name} reads no storage");
+        }
+        // ... lit in the fragment shaders they share, when their batch says (no pipeline of its
+        // own), soft by the looks in a group of their own, the cut-out ones' never read (the
+        // solid pass writes them)
+        let reads = |name: &str, global: &str| {
+            let (k, _) = module.entry_points.iter().enumerate().find(|(_, e)| e.name == name).unwrap();
+            let (h, _) = module.global_variables.iter().find(|(_, v)| v.name.as_deref() == Some(global)).unwrap();
+            !info.get_entry_point(k)[h].is_empty()
+        };
+        for (name, light, looks) in [("fs_particle", true, true), ("fs_particle_cutout", true, false), ("fs_particle_emit", false, true)] {
+            assert_eq!((reads(name, "gi_a"), reads(name, "particle_looks")), (light, looks), "{name}: the indirect light's probes, the looks");
+        }
+        let (_, looks) = module.global_variables.iter().find(|(_, v)| v.name.as_deref() == Some("particle_looks")).unwrap();
+        assert_eq!(looks.binding, Some(naga::ResourceBinding { group: 3, binding: 3 }));
         let (_, uniform) = module.global_variables.iter().find(|(_, v)| v.name.as_deref() == Some("bones_uniform")).unwrap();
         assert_eq!(u64::from(module.types[uniform.ty].inner.size(module.to_ctx())), BONES_WINDOW as u64 * MAT4_BYTES);
         // (and nothing of the indirect light's compute shaders, which WebGL 2 never runs: a

@@ -23,6 +23,7 @@ mod hud;
 mod input;
 mod keep;
 mod layout;
+mod lights;
 mod mapedit;
 mod menu;
 mod pads;
@@ -34,6 +35,7 @@ mod shot;
 mod stage;
 mod team;
 mod title;
+mod vfx_draw;
 
 /// What ends the program (a panic: a GPU error, a bug) also goes, timed, to build/crash.log
 /// in the project: the release build has no console to say it in.

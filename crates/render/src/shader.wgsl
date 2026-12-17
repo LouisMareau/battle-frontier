@@ -24,6 +24,7 @@ struct Globals {
     shadow: vec4<f32>,       // x: normal offset (world), y: depth margin (light depth), z: a texel (uv)
     focus: vec4<f32>,        // the editor's focus box: x0, z0, x1, z1 (when editor.y is on)
     light_count: vec4<f32>,  // x: how many lamps
+    tint: vec4<f32>,         // rgb: the pictures' tint, what lights a lit particle besides the lamps
     // the toon look: a: bands, softness, shadow tint's strength, rim; b: shadow tint (rgb),
     // rim width; c: glint, glint size, ink width (pixels of the scene), ink opacity;
     // d: ink colour (rgb), depth step that draws a line (share of the distance);
@@ -44,7 +45,8 @@ struct Globals {
     // the old handhelds' screens: a: x their pixel's size in the screen's pixels (0: the
     // screen's own), y the LCD's colours (0: as they are, 1: the GBA's, 2: the GBC's), z how
     // dark the gaps between the pixels, w a channel's steps (31: 15-bit colour; 0: all);
-    // b: xy the screen's size in pixels
+    // b: xy the screen's size in pixels, zw the scene's as it's drawn (the pixelation's few big
+    // pixels, or the quality's resolution)
     retro_a: vec4<f32>,
     retro_b: vec4<f32>,
     // the wind: xy the way it blows on the ground (x, z), z how strong (0 to 1), w how gusty;
@@ -3078,6 +3080,288 @@ fn fs_sprite_blend(i: SpriteOut) -> @location(0) vec4<f32> {
     return vec4<f32>(c.rgb, c.a);
 }
 
+// ---------------------------------------------------------------- particles
+
+// A particle (`scene::ParticleInstance`), drawn as a copy of a unit quad (`corner`: -0.5 to 0.5
+// each way): turned to face as its batch says, as big as `size` (width and height, cells),
+// turned in its own plane by `rotation` (radians, anticlockwise as it faces you), showing the
+// part of its texture in `uv` (u0, v0, u1, v1: a flipbook's frame), tinted by `color` (linear,
+// past 1 for what shines; its alpha how much of what's behind it covers). How its batch draws
+// it, in `batch`: x which way it faces (0 the eye, 1 upright, 2 along its velocity, 3 flat on
+// the ground), y its glow (the content's 0 to 4), z what else (`particle_flag`'s bits), w how
+// soft its edges are (cells; 0: hard)
+struct ParticleIn {
+    @location(0) corner: vec2<f32>,
+    @location(1) pos: vec3<f32>,
+    @location(2) size: vec2<f32>,
+    @location(3) rotation: f32,
+    @location(4) velocity: vec3<f32>,
+    @location(5) color: vec4<f32>,
+    @location(6) uv: vec4<f32>,
+    @location(7) batch: vec4<f32>,
+};
+
+// ... or as a copy of a mesh kept for particles: a vertex of the mesh (a map's: where, which way
+// it faces, its uv, 0 to 1, and its colour), and the particle
+struct ParticleMeshIn {
+    @location(0) vertex: vec3<f32>,
+    @location(8) vertex_normal: vec3<f32>,
+    @location(9) vertex_uv: vec2<f32>,
+    @location(10) vertex_color: vec4<f32>,
+    @location(1) pos: vec3<f32>,
+    @location(2) size: vec2<f32>,
+    @location(3) rotation: f32,
+    @location(4) velocity: vec3<f32>,
+    @location(5) color: vec4<f32>,
+    @location(6) uv: vec4<f32>,
+    @location(7) batch: vec4<f32>,
+};
+
+// (`normal`: which way it faces for the lamps: a quad's as a billboard's, the eye's way and up;
+// a mesh's its own, turned with it)
+struct ParticleOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) color: vec4<f32>,
+    @location(2) world: vec3<f32>,
+    @location(3) batch: vec4<f32>,
+    @location(4) normal: vec3<f32>,
+};
+
+// one of the bits of a particle's batch (`batch.z`, `scene::PARTICLE_*`): 1 added on, 2 lit, 4
+// dithered while the pixelation is on
+fn particle_flag(batch: vec4<f32>, bit: u32) -> bool {
+    return (u32(round(batch.z)) & bit) != 0u;
+}
+
+// the way a particle's quad lies before it's turned in its own plane: along `right` and `up`
+// (facing their cross), as its batch's facing says (`facing_code`, `batch.x`)
+struct ParticleAxes {
+    right: vec3<f32>,
+    up: vec3<f32>,
+};
+
+fn particle_axes(pos: vec3<f32>, velocity: vec3<f32>, facing_code: f32) -> ParticleAxes {
+    // the eye's right and up in the world (as `prepare` turns the glows to it)
+    var a: ParticleAxes;
+    a.right = normalize((g.inv_view_proj * vec4<f32>(1.0, 0.0, 0.0, 0.0)).xyz);
+    a.up = normalize((g.inv_view_proj * vec4<f32>(0.0, 1.0, 0.0, 0.0)).xyz);
+    let to_eye = g.camera.xyz - pos;
+    let facing = i32(round(facing_code));
+    if (facing == 1) {
+        // upright: turned about the vertical alone, as the billboards are
+        let level = vec3<f32>(to_eye.x, 0.0, to_eye.z);
+        let toward = select(vec3<f32>(0.0, 0.0, 1.0), normalize(level), dot(level, level) > 1e-8);
+        a.right = normalize(cross(vec3<f32>(0.0, 1.0, 0.0), toward));
+        a.up = vec3<f32>(0.0, 1.0, 0.0);
+    } else if (facing == 2) {
+        // along its velocity, its top the way it goes, as wide as it's seen across it (facing
+        // the eye while it's still, or coming straight at it)
+        let across = cross(velocity, to_eye);
+        if (dot(velocity, velocity) > 1e-8 && dot(across, across) > 1e-8) {
+            a.up = normalize(velocity);
+            a.right = normalize(cross(a.up, to_eye));
+        }
+    } else if (facing == 3) {
+        // flat on the ground, its top to the north
+        a.right = vec3<f32>(1.0, 0.0, 0.0);
+        a.up = vec3<f32>(0.0, 0.0, -1.0);
+    }
+    return a;
+}
+
+// half of one of the scene's pixels as it's drawn (`retro_b.zw`: the pixelation's few big ones
+// too) where a particle is, in the world: a particle is never under one across, so a spark far
+// off doesn't flicker away as it moves (none behind the eye)
+fn particle_least(pos: vec3<f32>) -> f32 {
+    let c = g.view_proj * vec4<f32>(pos, 1.0);
+    if (c.w <= 0.0001) {
+        return 0.0;
+    }
+    let eye_right = normalize((g.inv_view_proj * vec4<f32>(1.0, 0.0, 0.0, 0.0)).xyz);
+    let pixels = length((g.view_proj * vec4<f32>(eye_right, 0.0)).xy * g.retro_b.zw * 0.5) / c.w;
+    return 0.5 / max(pixels, 0.000001);
+}
+
+// which way a billboard faces for the lamps (as `fs_sprite_cutout` lights one): the eye's way
+// and up
+fn billboard_normal(world: vec3<f32>) -> vec3<f32> {
+    let n = vec3<f32>(0.0, 1.0, 0.0) + normalize(g.camera.xyz - world);
+    return select(vec3<f32>(0.0, 1.0, 0.0), normalize(n), dot(n, n) > 1e-6);
+}
+
+@vertex
+fn vs_particle(v: ParticleIn) -> ParticleOut {
+    let axes = particle_axes(v.pos, v.velocity, v.batch.x);
+    // (a particle of no size stays none)
+    let extent = select(max(v.size * 0.5, vec2<f32>(particle_least(v.pos))), vec2<f32>(0.0), v.size <= vec2<f32>(0.0));
+    let q = v.corner * extent * 2.0;
+    let sn = sin(v.rotation);
+    let cs = cos(v.rotation);
+    let turned = vec2<f32>(q.x * cs - q.y * sn, q.x * sn + q.y * cs);
+    let world = v.pos + axes.right * turned.x + axes.up * turned.y;
+    var o: ParticleOut;
+    o.clip = g.view_proj * vec4<f32>(world, 1.0);
+    o.uv = vec2<f32>(mix(v.uv.x, v.uv.z, v.corner.x + 0.5), mix(v.uv.w, v.uv.y, v.corner.y + 0.5));
+    o.color = v.color;
+    o.world = world;
+    o.batch = v.batch;
+    o.normal = billboard_normal(world);
+    return o;
+}
+
+// a particle as a copy of a mesh: turned as its quad would be (the mesh's x along the quad's
+// right, y its up, z toward the eye, then turned in that plane by `rotation`), but on the
+// ground standing as it's modelled (its y up, its z south: a ring flat, a dome on its rim),
+// turned about the vertical (anticlockwise from above, as a quad flat on the ground turns); as
+// big every way as the particle is wide (never under one of the scene's pixels), its uv over
+// the particle's part of the texture, its colour times the particle's
+@vertex
+fn vs_particle_mesh(v: ParticleMeshIn) -> ParticleOut {
+    let axes = particle_axes(v.pos, v.velocity, v.batch.x);
+    let sn = sin(v.rotation);
+    let cs = cos(v.rotation);
+    let right = axes.right * cs + axes.up * sn;
+    let up = axes.up * cs - axes.right * sn;
+    let toward = cross(axes.right, axes.up);
+    let ground = i32(round(v.batch.x)) == 3;
+    let mesh_y = select(up, toward, ground);
+    let mesh_z = select(toward, -up, ground);
+    let scale = select(max(v.size.x, 2.0 * particle_least(v.pos)), 0.0, v.size.x <= 0.0);
+    let world = v.pos + (right * v.vertex.x + mesh_y * v.vertex.y + mesh_z * v.vertex.z) * scale;
+    var o: ParticleOut;
+    o.clip = g.view_proj * vec4<f32>(world, 1.0);
+    o.uv = mix(v.uv.xy, v.uv.zw, v.vertex_uv);
+    o.color = v.color * v.vertex_color;
+    o.world = world;
+    o.batch = v.batch;
+    o.normal = right * v.vertex_normal.x + mesh_y * v.vertex_normal.y + mesh_z * v.vertex_normal.z;
+    return o;
+}
+
+// how bright a particle is drawn by its glow (the content's 0 to 4, a terrain's scale): its
+// colour times the glow as it is, as a terrain's is (the palette holds a quarter of a terrain's
+// glow and `own_look` draws its colour times that times 4.0), so a particle of glow 2 is as
+// bright in the scene's colour as a terrain of glow 2 at night, in the same colour; under 1 an
+// ordinary colour, drawn as it is
+fn particle_shine(glow: f32) -> f32 {
+    return max(glow, 1.0);
+}
+
+// what lights a lit particle, as a billboard is lit (`fs_sprite_cutout`): the pictures' tint
+// (the time of day's, `scene::Lighting::tint`, so a white one is as bright as a billboard), the
+// lamps as it faces them and the indirect light
+fn particle_light(world: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    var light = g.tint.rgb + indirect(world, n);
+    for (var k = 0; k < i32(g.light_count.x); k = k + 1) {
+        light = light + lamp(k, world, n);
+    }
+    return light;
+}
+
+// a particle's colour (its texture's times its own) as drawn: times its glow; lit (bit 2, never
+// an added one), by `particle_light`, what glows of it shining on whatever the light (as a
+// glowing terrain's does), dimmed outside an editor's focus
+fn particle_lit(i: ParticleOut, c: vec3<f32>) -> vec3<f32> {
+    if (particle_flag(i.batch, 2u)) {
+        let n = select(vec3<f32>(0.0, 1.0, 0.0), normalize(i.normal), dot(i.normal, i.normal) > 1e-8);
+        return focus_dim(c * (particle_light(i.world, n) + i.batch.y), i.world);
+    }
+    return c * particle_shine(i.batch.y);
+}
+
+// the looks the solid pass wrote (`look`), for the particles drawn over what's solid (their
+// soft edges): a group of its own, those passes writing no looks
+@group(3) @binding(3) var particle_looks: texture_2d<u32>;
+
+// how much of a particle drawn over what's solid shows at its pixel, by its soft edges
+// (`batch.w`, cells; none: all of it): fading out over that far in front of what's solid behind
+// it, as far off as the looks say (read as `look_at` reads them); all of it where nothing is
+fn particle_soft(i: ParticleOut) -> f32 {
+    let soft = i.batch.w;
+    if (soft <= 0.0) {
+        return 1.0;
+    }
+    let size = vec2<i32>(textureDimensions(particle_looks));
+    let v = textureLoad(particle_looks, clamp(vec2<i32>(i.clip.xy), vec2<i32>(0, 0), size - vec2<i32>(1, 1)), 0);
+    let k = 1.0 - f32(v.y) / 65535.0;
+    return clamp((k * k * LOOK_FAR - distance(i.world, g.camera.xyz)) / soft, 0.0, 1.0);
+}
+
+// whether a particle's coverage is drawn whole or not at all, by the 4 x 4 dither (as a cut-out
+// one's see-through), so its edges stay crisp in the pixelation's big pixels: a dithered
+// batch's (bit 4), while the pixelation is on
+fn particle_dithered(i: ParticleOut) -> bool {
+    return particle_flag(i.batch, 4u) && g.retro_a.x > 0.5;
+}
+
+// the blended and the added particles, in the see-through pass: the texture times the colour
+// times the glow (lit as `particle_lit` says), its alpha how much of what's behind it covers
+// (less by its soft edges; whole or none where it's dithered); in the fog what's added fades
+// out by as much as the fog leaves of it and what's blended takes the fog's colour, so a spark
+// far off doesn't stay white
+@fragment
+fn fs_particle(i: ParticleOut) -> @location(0) vec4<f32> {
+    let c = textureSample(tex, samp, i.uv) * i.color;
+    var a = c.a * particle_soft(i);
+    if (particle_dithered(i)) {
+        if (a < dither(i.clip.xy)) {
+            discard;
+        }
+        a = 1.0;
+    }
+    if (particle_flag(i.batch, 1u)) {
+        return vec4<f32>(c.rgb * particle_shine(i.batch.y) * (1.0 - fog_share(i.world)), a);
+    }
+    return vec4<f32>(fog(particle_lit(i, c.rgb), i.world), a);
+}
+
+// the cut-out particles, in the solid pass after the billboards: cut out where the texture's
+// alpha is under 0.4, the colour's alpha dithering them see-through (as `fs_sprite_cutout`),
+// lit as `particle_lit` says and fogged; their look a billboard's (never toon), what glows of
+// them shining (as `particle_glow`; its alpha 0, a blade's: the indirect light's screen term
+// counts it)
+@fragment
+fn fs_particle_cutout(i: ParticleOut) -> Solid {
+    let t = textureSample(tex, samp, i.uv);
+    if (t.a < 0.4 || i.color.a < dither(i.clip.xy)) {
+        discard;
+    }
+    let c = t.rgb * i.color.rgb;
+    var o: Solid;
+    o.color = vec4<f32>(fog(particle_lit(i, c), i.world), 1.0);
+    o.look = look(i.world, normalize(g.camera.xyz - i.world), 0.0);
+    o.emit = vec4<f32>(particle_glow(c, i.batch.y), 0.0);
+    return o;
+}
+
+// what a particle adds to what shines: its colour times its glow (nothing at glow 0, as a
+// terrain's), at most 4 a channel, so it blooms as a terrain of that glow does whatever the
+// threshold
+fn particle_glow(rgb: vec3<f32>, glow: f32) -> vec3<f32> {
+    return min(rgb * glow, vec3<f32>(4.0));
+}
+
+// the glowing blended and added particles again, into what shines, added on (their own pass
+// after the see-through one): their glow times their coverage, and the coverage as alpha, which
+// the blend takes the ground's 1 down by (`1 - a`): the indirect light's screen term counts a
+// pixel's shine times `1 - a`, so where a spark covers the ground it counts the spark's glow,
+// the ground's own glow under it too (counted twice there: accepted, only under glowing
+// particles), and nowhere the texture leaves see-through (a round glow's corners); its coverage
+// the colour's (by its soft edges, dithered as it is)
+@fragment
+fn fs_particle_emit(i: ParticleOut) -> @location(0) vec4<f32> {
+    let c = textureSample(tex, samp, i.uv) * i.color;
+    var cover = clamp(c.a * particle_soft(i), 0.0, 1.0);
+    if (particle_dithered(i)) {
+        if (cover < dither(i.clip.xy)) {
+            discard;
+        }
+        cover = 1.0;
+    }
+    return vec4<f32>(particle_glow(c.rgb, i.batch.y) * cover, cover);
+}
+
 // ---------------------------------------------------------------- the blit
 
 struct BlitOut {
@@ -3368,11 +3652,12 @@ fn fs_frost_y(i: BlitOut) -> @location(0) vec4<f32> {
 // doublings (Kawase's dual filter: each step a few smooth taps), the doublings added up on
 // the way back; the blit adds the result (`picture`).
 
-// the chain's first: what shines, and what's too bright, at half size (the colour and what
-// shines bound with a smooth sampler)
+// the chain's first: what shines (at most 4 a channel: particles heaped on one spot add up
+// past it, a glowing terrain never does), and what's too bright, at half size (the colour
+// and what shines bound with a smooth sampler)
 @fragment
 fn fs_bloom_first(i: BlitOut) -> @location(0) vec4<f32> {
-    let e = textureSampleLevel(emit_tex, samp, i.uv, 0.0).rgb;
+    let e = min(textureSampleLevel(emit_tex, samp, i.uv, 0.0).rgb, vec3<f32>(4.0));
     let c = textureSampleLevel(tex, samp, i.uv, 0.0).rgb;
     let over = max(c - vec3<f32>(g.tone.w), vec3<f32>(0.0));
     return vec4<f32>(e + over, 1.0);

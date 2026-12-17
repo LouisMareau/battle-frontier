@@ -68,6 +68,8 @@ pub struct KeptOptions {
     pub pixel_density: f32,
     /// an old handheld's LCD colours: off, gba or gbc
     pub lcd: String,
+    /// the effects' particles: few, normal or many
+    pub particles: String,
     pub volume: u8,
     pub effects: u8,
     pub ambience: u8,
@@ -119,6 +121,7 @@ impl Options {
             pixelation: self.graphics.pixelation,
             pixel_density: (self.graphics.density * 100.0).round() / 100.0,
             lcd: Graphics::HANDHELDS[self.graphics.lcd.min(2)].to_lowercase(),
+            particles: Graphics::PARTICLES[self.graphics.particles.min(2)].0.to_lowercase(),
             volume: self.volume,
             effects: self.effects,
             ambience: self.ambience,
@@ -141,6 +144,7 @@ impl Options {
             self.graphics.density = k.pixel_density.clamp(0.0, 1.0);
         }
         self.graphics.lcd = Graphics::handheld(&k.lcd).unwrap_or(self.graphics.lcd);
+        self.graphics.particles = Graphics::particles(&k.particles).unwrap_or(self.graphics.particles);
         self.volume = k.volume.min(100);
         self.effects = k.effects.min(100);
         self.ambience = k.ambience.min(100);
@@ -184,17 +188,27 @@ pub struct Graphics {
     pub lcd: usize,
     /// the indirect light of what glows (the radiance cascades each frame; WebGPU only)
     pub indirect: bool,
+    /// the effects' particles: 0 few, 1 normal, 2 many (`PARTICLES`)
+    pub particles: usize,
 }
 
 impl Default for Graphics {
     fn default() -> Self {
-        Graphics { scale: 100, shadows: 2, pixelation: false, density: 0.35, lcd: 0, indirect: true }
+        Graphics { scale: 100, shadows: 2, pixelation: false, density: 0.35, lcd: 0, indirect: true, particles: 1 }
     }
 }
 
 impl Graphics {
     pub const SHADOWS: [(&'static str, u32); 4] = [("Off", 0), ("Low", 1024), ("Medium", 2048), ("High", 4096)];
     pub const HANDHELDS: [&'static str; 3] = ["Off", "GBA", "GBC"];
+    /// the Particles' levels: how many of the particles asked for are spawned, and how many
+    /// lights of theirs are drawn at most
+    pub const PARTICLES: [(&'static str, f32, u8); 3] = [("Few", 0.25, 1), ("Normal", 0.5, 4), ("Many", 1.0, 8)];
+
+    /// A Particles level by its name ("many"), as `PARTICLES` numbers them.
+    pub fn particles(name: &str) -> Option<usize> {
+        Self::PARTICLES.iter().position(|p| p.0.eq_ignore_ascii_case(name))
+    }
 
     /// A handheld by its name ("gba"), as `HANDHELDS` numbers them.
     pub fn handheld(name: &str) -> Option<usize> {
@@ -212,7 +226,8 @@ impl Graphics {
     }
 
     fn quality(self) -> Quality {
-        Quality { scale: self.scale as f32 / 100.0, shadow_size: Self::SHADOWS[self.shadows.min(3)].1, indirect: self.indirect }
+        let (_, particles, particle_lights) = Self::PARTICLES[self.particles.min(2)];
+        Quality { scale: self.scale as f32 / 100.0, shadow_size: Self::SHADOWS[self.shadows.min(3)].1, indirect: self.indirect, particles, particle_lights }
     }
 }
 
@@ -1060,6 +1075,8 @@ impl GameApp {
                 }
                 // the indirect light: on or off
                 "indirect" => self.options.graphics.indirect = !arg.eq_ignore_ascii_case("off"),
+                // the effects' particles: few, normal or many
+                "particles" => self.options.graphics.particles = Graphics::particles(arg).unwrap_or(self.options.graphics.particles),
                 // the old handhelds' looks: off, gba or gbc
                 "pixelation" => match arg {
                     "off" => self.options.graphics.pixelation = false,
@@ -1072,6 +1089,26 @@ impl GameApp {
                     }
                 },
                 "lcd" => self.options.graphics.lcd = Graphics::handheld(arg).unwrap_or(self.options.graphics.lcd),
+                // a particle system spawned by id (`vfx:<id>[@x,z][&Name=value...]`) or every one
+                // cleared (`vfx:off`): in a battle on its stage, at that point of the ground or
+                // where the camera looks
+                "vfx" => {
+                    use crate::vfx_draw::Command;
+                    match (crate::vfx_draw::command(arg), &mut self.screen) {
+                        (Some(Command::Off), Screen::Battle(d, _)) => d.stage.clear_vfx(),
+                        (Some(Command::Spawn { id, at, params }), Screen::Battle(d, _)) => {
+                            let p = at.map_or(d.stage.looked_at(), |(x, z)| glam::Vec3::new(x, 0.0, z));
+                            d.stage.spawn_vfx(&id, crate::stage::VfxAt::At(p), &params);
+                        }
+                        // in the editor and the overworld: on the map's ground there
+                        (Some(Command::Off), Screen::Maps(ed) | Screen::Overworld(ed)) => ed.clear_vfx(),
+                        (Some(Command::Spawn { id, at, params }), Screen::Maps(ed) | Screen::Overworld(ed)) => {
+                            let p = ed.vfx_point(at);
+                            ed.spawn_vfx(&id, p, &params);
+                        }
+                        _ => {}
+                    }
+                }
                 "levels" => {
                     if let Ok(lv) = arg.parse::<u8>() {
                         for s in self.party.iter_mut() {
@@ -1447,8 +1484,10 @@ impl GameApp {
         }
     }
 
-    fn draw_scene(ui: &mut egui::Ui, director: &mut Director, now: f64) -> Rect {
+    fn draw_scene(ui: &mut egui::Ui, director: &mut Director, now: f64, q: Quality) -> Rect {
         let rect = ui.ctx().content_rect();
+        director.stage.particle_lights = q.particle_lights as usize;
+        director.stage.particles = q.particles;
         let frame = director.stage.frame(now, rect);
         ui.painter().add(eframe::egui_wgpu::Callback::new_paint_callback(rect, SceneCallback { frame }));
         rect
@@ -1480,13 +1519,23 @@ impl eframe::App for GameApp {
                 if r.quality() != q {
                     r.set_quality(&rs.device, q);
                 }
+                // the shapes particles' mesh renderers name, kept once
+                if !r.has_particle_mesh(crate::vfx_draw::MESHES[0]) {
+                    for (key, vertices, indices) in crate::vfx_draw::meshes() {
+                        r.set_particle_mesh(&rs.device, key, &vertices, &indices);
+                    }
+                }
                 r.waves = self.options.waves;
                 self.draws = r.stats();
             }
             // (a swimmer bobs only with the waves drawn moving)
             let waves = self.options.waves;
+            let particle_lights = self.options.graphics.quality().particle_lights as usize;
+            let particles = self.options.graphics.quality().particles;
             if let Some(ed) = self.editor_mut() {
                 ed.waves = waves;
+                ed.particle_lights = particle_lights;
+                ed.particles = particles;
             }
             // the HUD's frosted glass: the renderer's blurred copy of the picture, as a texture
             // egui can draw (registered again when it's made again)
@@ -1708,10 +1757,14 @@ impl eframe::App for GameApp {
                     .filter_map(|(uid, v)| v.sound.as_ref().map(|s| crate::audio::Want { key: format!("battler:{uid:?}"), file: s.file.clone(), pos: None, volume: s.volume as f32 * 0.5, range: 0.0 }))
                     .collect();
                 self.audio.update(&self.files, glam::Vec3::ZERO, &wants, now);
-                Self::draw_scene(ui, director, now);
+                Self::draw_scene(ui, director, now, self.options.graphics.quality());
                 director.hud.draw(&ctx, &director.battle, &director.stage, now);
                 let encounter = *encounter;
                 platform::set_hook("round", &director.battle.round.to_string());
+                // the particle systems playing, and their particles alive
+                let systems = director.stage.systems();
+                platform::set_hook("vfx", &systems.map_or(0, |s| s.len()).to_string());
+                platform::set_hook("vfxalive", &systems.map_or(0, |s| s.alive()).to_string());
                 platform::set_hook("menu", if director.menu_open() { "open" } else { "" });
                 if director.finished() {
                     let Screen::Battle(director, _) = std::mem::replace(&mut self.screen, Screen::Menu) else { unreachable!() };
@@ -1763,7 +1816,7 @@ impl eframe::App for GameApp {
                 let Screen::Results(director, results) = &mut self.screen else { unreachable!() };
                 director.stage.retro = retro;
                 director.stage.update(now, dt);
-                Self::draw_scene(ui, director, now);
+                Self::draw_scene(ui, director, now, self.options.graphics.quality());
                 let mut choice = None;
                 let back_to = match &self.parked {
                     Some(ed) if ed.playing() => "Back to the map",
@@ -1915,5 +1968,45 @@ impl eframe::App for GameApp {
             ctx.set_cursor_icon(egui::CursorIcon::None);
         }
         ctx.request_repaint();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The Options' Particles, as the renderer and the runtime take them: few, normal (as it
+    /// comes) and many.
+    #[test]
+    fn the_particles_levels_map_to_the_quality() {
+        let at = |particles: usize| Graphics { particles, ..Graphics::default() }.quality();
+        assert_eq!((at(0).particles, at(0).particle_lights), (0.25, 1));
+        assert_eq!((at(1).particles, at(1).particle_lights), (0.5, 4));
+        assert_eq!((at(2).particles, at(2).particle_lights), (1.0, 8));
+        assert_eq!(Graphics::default().quality(), Quality::default(), "as the renderer's own default");
+        assert_eq!(Graphics::particles("MANY"), Some(2));
+        assert_eq!(Graphics::particles("lots"), None);
+    }
+
+    /// The Particles level is kept with the options between runs; options kept before it was
+    /// (no `particles` in them) read as normal, and a word it doesn't know keeps the level.
+    #[test]
+    fn the_particles_level_is_kept_and_reads_as_normal_when_absent() {
+        let mut o = Options::default();
+        o.graphics.particles = 0;
+        let text = serde_json::to_string(&o.saved()).unwrap();
+        assert!(text.contains("\"particles\":\"few\""), "{text}");
+        let mut back = Options::default();
+        back.apply(&serde_json::from_str::<KeptOptions>(&text).unwrap());
+        assert_eq!(back.graphics.particles, 0);
+        let mut old: serde_json::Value = serde_json::from_str(&text).unwrap();
+        old.as_object_mut().unwrap().remove("particles");
+        let mut back = Options::default();
+        back.apply(&serde_json::from_value::<KeptOptions>(old).unwrap());
+        assert_eq!(back.graphics.particles, 1);
+        let mut odd = o.saved();
+        odd.particles = "lots".into();
+        back.apply(&odd);
+        assert_eq!(back.graphics.particles, 1);
     }
 }

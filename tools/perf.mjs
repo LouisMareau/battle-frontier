@@ -15,6 +15,8 @@
 // webgl=1 times the page without WebGPU (WebGL 2; ANGLE=vulkan in the environment runs it on
 // ANGLE's Vulkan, where its D3D11 hangs the page). map=floor_test times a made-up map of water
 // (watermaps.mjs: the sea and a lake over floors 0 to -8, the Abyss), added to the served bundle.
+// vfx=N plays N particles at the map's middle in the editor's scenes (systems of 1000 additive
+// glowing sparks, a made-up record added to the served bundle; the Particles option on Many).
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Browser } from './cdp.mjs';
@@ -29,6 +31,7 @@ const tile = Number(opt.tile ?? 1);
 const map = tile > 1 ? 'perf_stress' : source;
 const webgl = opt.webgl === '1';
 const seconds = Number(opt.seconds ?? 4);
+const vfx = Number(opt.vfx ?? 0);
 const [width, height] = (opt.size ?? '1400x900').split('x').map(Number);
 const uncapped = ['--disable-gpu-vsync', '--disable-frame-rate-limit'];
 const gpu = ['--ignore-gpu-blocklist', '--enable-gpu-rasterization', `--use-angle=${process.env.ANGLE ?? 'd3d11'}`, '--enable-unsafe-webgpu'];
@@ -50,9 +53,13 @@ function tiled(m, n) {
   }
   return out;
 }
+// a system of 1000 sparks alive (two emitters of 500, each 500 a second living a second)
+const sparks = (id) => ({ id, max_particles: 500, update: [{ module: 'spawn_rate', per_second: 500 }], particle_spawn: [{ module: 'initial_position', shape: 'sphere', radius: 3, offset: [0, 2, 0] }, { module: 'initial_lifetime', seconds: 1.0 }, { module: 'initial_size', size: 0.2 }, { module: 'initial_color', color: '#ffa040' }], renderers: [{ type: 'sprite', texture: '#glow', blend: 'additive', glow: 2 }] });
+const perfVfx = { id: 'perf_vfx', name: 'Perf sparks', loop: true, duration: 1.0, bounds: { centre: [0, 2, 0], extent: [4, 4, 4] }, scalability: { max_distance: 500 }, emitters: [sparks('a'), sparks('b')] };
 const rewrite = (path, body) => {
-  if ((tile <= 1 && !waterMaps[source]) || path !== 'content/bundle.json') return body;
+  if ((tile <= 1 && !waterMaps[source] && !vfx) || path !== 'content/bundle.json') return body;
   const bundle = JSON.parse(body.toString('utf8'));
+  if (vfx) bundle.files['vfx/perf_vfx.json'] = perfVfx;
   if (waterMaps[source]) bundle.files[`maps/${source}.json`] = waterMaps[source];
   if (tile <= 1) return Buffer.from(JSON.stringify(bundle));
   const m = bundle.files[`maps/${source}.json`];
@@ -125,6 +132,12 @@ try {
   const [w, h] = (await data('mapsize') || '40x30').split('x').map(Number);
   if (opt.creatures === '0') await press('uiCreatures'); // off: a huge map's roaming creatures cost the processor, not the GPU
   const [cx, cz] = [w / 2, h / 2];
+  if (vfx) {
+    await cmd('particles:many');
+    for (let k = 0; k < Math.ceil(vfx / 1000); k++) await cmd(`vfx:perf_vfx@${cx},${cz}`);
+    await sleep(1500);
+    console.log('particles alive:', await data('vfxalive'), 'in', await data('vfx'), 'systems');
+  }
   await cmd(`view:${cx},${cz},14,30,40`);
   await measure('maps: close');
   await cmd(`view:${cx},${cz},35,30,40`);

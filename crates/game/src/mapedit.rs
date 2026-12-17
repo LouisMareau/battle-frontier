@@ -45,6 +45,7 @@ mod templates;
 mod timeline;
 mod trample;
 mod underwater;
+mod vfx;
 mod walk;
 mod welcome;
 mod worlds;
@@ -372,6 +373,17 @@ pub struct MapEditor {
     /// the sea's waves as the renderer draws them (the app's `waves` hook, set each frame): a
     /// swimmer bobs only where they move the surface (4)
     pub waves: u8,
+    /// the effects' lights this frame (their `light` renderers'), and how many of them are
+    /// drawn at most (the Options' Particles, set each frame), on top of the lamps
+    pub vfx_lights: Vec<render::scene::SpotLight>,
+    pub particle_lights: usize,
+    /// the Options' particles scale (0.25, 0.5, 1), set each frame; the particle systems
+    /// playing on the map (made from the content when the first is spawned: `vfx.rs`), how
+    /// many were spawned (each one's seed), and the pictures of theirs that couldn't be read
+    pub particles: f32,
+    systems: Option<world::vfx_sim::Effects>,
+    vfx_spawned: u64,
+    vfx_failed: std::collections::BTreeSet<String>,
     /// the moving things' mesh must be sent again
     extra_changed: bool,
     files: crate::platform::Files,
@@ -978,6 +990,12 @@ impl MapEditor {
             swimmable: None,
             sea_field: None,
             waves: 4,
+            vfx_lights: vec![],
+            particle_lights: render::scene::Quality::default().particle_lights as usize,
+            particles: render::scene::Quality::default().particles,
+            systems: None,
+            vfx_spawned: 0,
+            vfx_failed: Default::default(),
             extra_changed: false,
             files,
             zone_sel: None,
@@ -1877,9 +1895,11 @@ impl MapEditor {
     /// the story, the GPU, a map on its way.
     fn begin_frame(&mut self, ctx: &egui::Context, rs: Option<&eframe::egui_wgpu::RenderState>, now: f64) {
         stream::frame_begins();
+        let dt = ((now - self.now) / 1000.0).clamp(0.0, 0.05);
         self.now = now;
         self.walk(ctx, now);
         self.tick(now);
+        self.tick_vfx(dt);
         self.tick_actors(now);
         self.step_story(ctx, now);
         self.timeline_tick(ctx, now);
@@ -1905,6 +1925,9 @@ impl MapEditor {
         crate::platform::set_hook("sounds", &audio.playing().to_string());
         crate::platform::set_hook("audio", audio.state());
         crate::platform::set_hook("animated", &self.animated_n.to_string());
+        // the particle systems playing on the map, and their particles alive
+        crate::platform::set_hook("vfx", &self.systems().map_or(0, |s| s.len()).to_string());
+        crate::platform::set_hook("vfxalive", &self.systems().map_or(0, |s| s.alive()).to_string());
         crate::platform::set_hook("map", &self.map.id);
         crate::platform::set_hook("loading", if self.loading.is_some() { "1" } else { "0" });
         crate::platform::set_hook("status", &self.status);
@@ -3504,6 +3527,11 @@ impl MapEditor {
     fn frame(&mut self, now: f64, rect: egui::Rect) -> Frame {
         let aspect = rect.width() / rect.height().max(1.0);
         self.view_proj = self.cam.view_proj(aspect);
+        // the particle systems the camera sees, and their lights (kept to their budget beside
+        // the lamps below)
+        let drawn = self.vfx_drawn();
+        self.vfx_lights = drawn.lights;
+        let particles = drawn.batches;
         let radius = (self.cam.distance * 0.9).max(16.0);
         let (mut light, tint) = lighting_at(self.hours, None, self.cam.target, radius);
         let mut billboards = vec![];
@@ -3532,18 +3560,22 @@ impl MapEditor {
         if self.creatures_on {
             all.extend(self.creature_lights());
         }
-        let mut lamps: Vec<(f32, world::lights::PlacedLight)> = all
+        let lamps: Vec<(f32, world::lights::PlacedLight)> = all
             .into_iter()
             .filter(|l| !l.light.night || on > 0.0)
             .map(|l| (l.pos.distance(self.cam.target), l))
             .collect();
-        lamps.sort_by(|a, b| a.0.total_cmp(&b.0));
-        for (_, l) in lamps.into_iter().take(MAX_LIGHTS) {
+        // the effects' lights on top, at most their budget (no glow of theirs: they draw their
+        // own sprites), the farthest lamps going when they're too many together
+        let theirs = self.vfx_lights.iter().map(|l| (l.pos.distance(target), *l)).collect();
+        let (lamps, theirs) = crate::lights::merge(lamps, theirs, self.particle_lights);
+        for l in lamps {
             let k = l.light.intensity as f32 * if l.light.night { on } else { 1.0 };
             let c = world::color(&l.light.color);
             light.lights.push(crate::stage::spot_light(&l.light, l.pos, l.dir, k));
             glows.push(Glow { pos: l.pos, size: 0.3 + 0.15 * k, color: [c[0], c[1], c[2], (0.6 * k).min(1.0)] });
         }
+        light.lights.extend(theirs);
         crate::platform::set_hook("lights", &light.lights.len().to_string());
         let rect_at = |x: f32, y: f32, z: f32, w: f32, d: f32, color: [f32; 4]| Shape { kind: ShapeKind::Rect { width: w, depth: d }, center: Vec3::new(x, y, z), color, additive: false };
         if !self.play {
@@ -3658,6 +3690,7 @@ impl MapEditor {
             billboards,
             shapes,
             glows,
+            particles,
             animated,
             streaks: vec![],
             time: (now / 1000.0) as f32,
