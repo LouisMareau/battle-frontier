@@ -273,7 +273,7 @@ impl MapEditor {
                     let (p, b) = if back { (&c.sprites.back, c.sprites.back_box) } else { (&c.sprites.front, c.sprites.front_box) };
                     let Some(p) = p.as_ref().map(|p| e.space.asset(p)) else { continue };
                     let h = ((c.body.height_m as f32) * 1.1).clamp(0.45, 2.4);
-                    (p, Some(b), h, c.toon)
+                    (p, Some(b), h, true)
                 }
                 Some(("sprite", file)) => {
                     let space = content.maps.entry(&self.map.id).map(|e| e.space).unwrap_or(self.space);

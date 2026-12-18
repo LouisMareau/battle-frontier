@@ -724,7 +724,7 @@ impl Requests {
 
 /// The requests in their folder, the window, the pictures' thumbnails.
 mod desk {
-    use std::collections::{BTreeSet, HashMap};
+    use std::collections::HashMap;
     use std::path::{Path, PathBuf};
     use std::sync::{mpsc, Arc, Mutex};
     use std::time::SystemTime;
@@ -4659,26 +4659,6 @@ mod desk {
         /// How many wait to be modelled.
         pub fn waiting(&self) -> usize {
             self.desk.list.iter().filter(|r| r.status == Status::Waiting).count()
-        }
-
-        /// The props the requests made (each one's prop and its variants', every tile of a set
-        /// of floor tiles): always drawn with the game's toon look, the asset browser's toon
-        /// tag locked on for them (requests.md, "The toon look"). The requests are read first
-        /// when the window hasn't been opened yet.
-        pub fn made_props(&mut self, content: &Content) -> BTreeSet<String> {
-            let d = &mut self.desk;
-            if !d.loaded {
-                d.reload();
-            }
-            let mut out = BTreeSet::new();
-            for r in d.list.iter().filter(|r| !r.prop.is_empty()) {
-                out.insert(r.prop.clone());
-                out.extend(r.variant_props.iter().cloned());
-                if let Some(set) = world::floors::set_of(content, &r.prop) {
-                    out.extend(content.props.iter().filter(|p| p.floor.as_ref().is_some_and(|f| f.set == set)).map(|p| p.id.clone()));
-                }
-            }
-            out
         }
 
         /// A line being drawn in the Bones window or the Outlines window: Escape and Backspace

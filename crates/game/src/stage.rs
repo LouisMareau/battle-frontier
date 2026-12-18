@@ -38,8 +38,6 @@ pub struct Vis {
     pub light: Option<content::Light>,
     /// a sound it makes as it stands there
     pub sound: Option<content::Sound>,
-    /// drawn with the toon look
-    pub toon: bool,
     pub texture: String,
     pub bbox: [i32; 4],
     pub lift: f32,
@@ -560,7 +558,6 @@ impl Stage {
             side,
             light: sp.light.clone(),
             sound: sp.sound.clone(),
-            toon: sp.toon,
             texture: format!("{}/{species}", if back { "back" } else { "front" }),
             bbox: if back { back_box } else { front_box },
             lift, float: lift > 0.0, phase, home: Vec3::ZERO, pos: Vec3::ZERO, placed: false, spawn: Some(now),
@@ -913,7 +910,7 @@ impl Stage {
             let offset = Vec2::new((-((x0 + x1) as f32 / 2.0 - 32.0) * PX) * scale + shake, lift - (64 - y1) as f32 * PX * scale);
             billboards.push(Billboard {
                 texture: v.texture.clone(), pos: v.pos, size, offset, uv: [0.0, 0.0, 1.0, 1.0],
-                color: [tint.x * flash, tint.y * flash, tint.z * flash, 1.0], casts_shadow: true, toon: v.toon,
+                color: [tint.x * flash, tint.y * flash, tint.z * flash, 1.0], casts_shadow: true, toon: true,
             });
             let r = (((x1 - x0) as f32) * PX * 0.45).max(0.35) * scale;
             shapes.push(Shape { kind: ShapeKind::Disc { radius: r, squash: 0.6 }, center: v.pos + Vec3::Y * 0.03, color: [0.0, 0.0, 0.0, 0.3 * fade], additive: false });
@@ -1185,7 +1182,7 @@ mod vfx_tests {
 
     fn vis_at(pos: Vec3) -> Vis {
         Vis {
-            side: Side::Player, light: None, sound: None, toon: false, texture: String::new(), bbox: [0, 0, 64, 64], lift: 0.0, float: false, phase: 0.0, home: pos, pos, placed: true,
+            side: Side::Player, light: None, sound: None, texture: String::new(), bbox: [0, 0, 64, 64], lift: 0.0, float: false, phase: 0.0, home: pos, pos, placed: true,
             spawn: None, leaving: None, pocketed: None, flash_until: 0.0, flash_power: 0.0, shake_from: 0.0, pulse: None, aura: None, motion: None,
         }
     }

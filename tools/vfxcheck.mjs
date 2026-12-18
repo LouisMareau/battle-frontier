@@ -186,12 +186,14 @@ const GAME = { grass: [WELL_AT[0], 0.05, WELL_AT[1] + 1.5], ring: [WELL_AT[0], 0
 //   `world`, the same spots in the overworld, the camera on the walker beside the well (the
 //   spots elsewhere on the screen, the motes' plume seen from further east: smaller gains):
 //   on WebGPU grass +19 and +44, ring +44 and +81, roof +2 and +20; on WebGL 2 grass +13 and
-//   +29, ring +34 and +57, roof +1 and +14;
+//   +29, ring +34 and +57, roof +1 and +14; the grass again once every prop and building was
+//   drawn toon (the cottage's roof edge, lit in steps now, at that spot in this view): +12.5
+//   and +28.6 on WebGPU, +8.5 and +19.4 on WebGL 2;
 //   `top`, the patch over the roof from straight above: 0 before on both, +49 (WebGPU) and
 //   +55 (WebGL 2) after
 const GAIN = webgl
-  ? { game: { grass: 40, ring: 45, roof: 30 }, world: { grass: 21, ring: 45, roof: 7 }, top: 24 }
-  : { game: { grass: 60, ring: 62, roof: 30 }, world: { grass: 31, ring: 62, roof: 11 }, top: 24 };
+  ? { game: { grass: 40, ring: 45, roof: 30 }, world: { grass: 14, ring: 45, roof: 7 }, top: 24 }
+  : { game: { grass: 60, ring: 62, roof: 30 }, world: { grass: 20, ring: 62, roof: 11 }, top: 24 };
 // the well from straight above (10 cells up, 85 degrees down): the roof hides whatever is under
 // it, so only the motes risen through it (over its top, 2.2 up) can brighten the frame over it
 const TOP_VIEW = `view:${WELL_AT[0]},${WELL_AT[1]},10,0,85`;

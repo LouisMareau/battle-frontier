@@ -147,7 +147,7 @@ impl Pane {
             Pane::World => "Maps stitched into a world: place this map next to others",
             Pane::Timeline => "An ability's timeline: its clips, played and edited (an ability's Timeline opens it on that one)",
             Pane::Requests => "Pictures of creatures and props for Claude to model in Blender: drop PNG, JPG or WebP files on the window while it's open",
-            Pane::Post => "The toon look: how what's toon is lit, and its ink lines; the clouds, the wind",
+            Pane::Post => "The toon look: how props, buildings and creatures are lit, and their ink lines; the clouds, the wind",
             Pane::Abilities => "Every ability: make one, change what it does, how it grows and what it becomes, and its timeline",
             Pane::Builds => "Build the game into a folder: the desktop program or the site, without the terminal",
             Pane::Json => "The map's files as Save writes them: its record, each chunk square, its world",

@@ -328,8 +328,8 @@ pub struct MapEditor {
     along_hook: Option<String>,
     /// the maps around it in its world, drawn where they lie
     around: around::Around,
-    /// the rigged models' moving parts on the GPU: whether they were sent toon
-    skinned_sent: std::collections::HashMap<String, bool>,
+    /// the rigged models whose moving parts are on the GPU
+    skinned_sent: std::collections::HashSet<String>,
     /// a chunked map whose chunk files are on their way
     loading: Option<Loading>,
     /// the World view

@@ -598,9 +598,7 @@ It takes about 26 seconds with the site built, 9 of them the harness. Each part 
   spot: colour, intensity, range, cone, where it sits and points from the prop's origin,
   at night only or always; lamp posts and wall lamps have one), and a stand-in model made of
   simple shapes (`parts`) until a real model (glTF, `model`) comes. Trees and flora can't be
-  scaled; the rest can be scaled down. A prop (a character is one) or a creature can be
-  `toon`: drawn with the toon look, which `settings/world.json`'s `toon` describes (the
-  editor's Post-processing window). A prop of category `railing` is a piece of a railing
+  scaled; the rest can be scaled down. Every prop (a character is one, and so are a building's walls, roofs and floor tiles) and every creature is drawn with the toon look, which `settings/world.json`'s `toon` describes (the editor's Post-processing window): no record says whether it is, and the `toon` an old record carries is read as if it weren't there and never written back (the records that come with the game no longer carry it). A prop of category `railing` is a piece of a railing
   style (`railing`: its `style`, a `span` along one cell edge, modelled from x -0.5 to 0.5,
   or a `post` on a point where spans meet or end; a span's two `ends` say what each needs of
   the point there, a post `takes` some of those words and stands `at` some kinds of point:
@@ -633,7 +631,7 @@ It takes about 26 seconds with the site built, 9 of them the harness. Each part 
   ground at its top, and laid from one end of the ramp to the other. One goes on a ramp; the
   ramp's ground under it goes straight from foot to top (a hair under that line), and it's
   walked on, never in the way. The samples: `stone_stairs` (stretched, its low walls kept)
-  and `mud_slide` (a `wedge`: a box whose top slopes down from its back to its front). A prop of category `container` holds one item on a map (**Containers and gatherable items**, above): its `emptied` names the prop drawn in its place once the item was taken; the item ball (`item_ball`, taken: `item_ball_taken`) is the one that comes with the game.
+  and `mud_slide` (a `wedge`: a box whose top slopes down from its back to its front). A prop of category `container` holds one item on a map (**Containers and gatherable items**, above): its `emptied` names the prop drawn in its place once the item was taken; the item ball (`item_ball`, taken: `item_ball_taken`) is the one that comes with the game. <!-- checked: 9b92f15+work | crates/content/src/model.rs, crates/world/src/mesh.rs, crates/world/src/buildings.rs -->
 - **Tree areas** are cells the player can't cross. The engine fills them with trees from
   the area's settings (which trees, spacing, size range, density, trees all along the edge,
   seed): the same trees every time, and painting a few cells changes only the trees near

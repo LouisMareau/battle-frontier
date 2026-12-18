@@ -93,10 +93,9 @@ impl MapEditor {
             }
         }
         // the parts of rigged models that move with their rig: the renderer keeps them, the
-        // frames say the pose; sent again when the prop is made toon or not
+        // frames say the pose; toon, as every prop is
         for (id, m) in self.models.iter().filter(|(_, m)| !m.skinned.is_empty()) {
-            let toon = content.props.get(id).map(|p| p.toon).unwrap_or(false);
-            if self.skinned_sent.get(id) == Some(&toon) {
+            if self.skinned_sent.contains(id) {
                 continue;
             }
             let parts: Vec<(String, Vec<SkinnedVertex>, Vec<u32>)> = m
@@ -111,14 +110,14 @@ impl MapEditor {
                         .map(|(i, v)| {
                             let j = s.joints.get(i).copied().unwrap_or([0; 4]);
                             let weights = s.weights.get(i).copied().unwrap_or([1.0, 0.0, 0.0, 0.0]);
-                            SkinnedVertex { pos: v.pos, normal: v.normal, uv: v.uv, color: v.color, joints: j.map(|x| x as u32), weights, toon: toon as u32 as f32, wind: v.wind }
+                            SkinnedVertex { pos: v.pos, normal: v.normal, uv: v.uv, color: v.color, joints: j.map(|x| x as u32), weights, toon: 1.0, wind: v.wind }
                         })
                         .collect();
                     (s.texture.clone().unwrap_or_else(|| WHITE.to_string()), vertices, s.mesh.indices.clone())
                 })
                 .collect();
             r.set_skinned(&rs.device, id, &parts);
-            self.skinned_sent.insert(id.clone(), toon);
+            self.skinned_sent.insert(id.clone());
         }
         crate::platform::set_hook("models", &self.models.len().to_string());
     }

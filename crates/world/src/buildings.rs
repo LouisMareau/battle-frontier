@@ -238,14 +238,13 @@ fn pattern(m: &mut Mesh, line: Line, kind: &str, main: [f32; 4], trim: [f32; 4],
     }
 }
 
-/// A wall prop's look: its colours, its pattern, toon or not.
+/// A wall prop's look: its colours, its pattern.
 struct Look {
     main: [f32; 4],
     trim: [f32; 4],
     kind: String,
     /// the wall's own colour (its inside face and edges): the main one for plaster
     body: [f32; 4],
-    toon: bool,
 }
 
 fn look_of(content: &Content, id: &str) -> Look {
@@ -254,7 +253,7 @@ fn look_of(content: &Content, id: &str) -> Look {
     let trim = color(wall.map(|w| w.color(1)).unwrap_or("#b89f7e"));
     let kind = wall.map(|w| w.pattern.clone()).unwrap_or_else(|| "plaster".into());
     let body = if matches!(kind.as_str(), "plaster" | "") { main } else { trim };
-    Look { main, trim, kind, body, toon: wall.map(|w| w.toon).unwrap_or(false) }
+    Look { main, trim, kind, body }
 }
 
 /// How high a railing round a hole in a floor is.
@@ -310,7 +309,6 @@ fn build(b: &Building, content: &Content, level_height: f32, floors: std::ops::R
     let (ox, oz) = (b.at[0] as f32, b.at[1] as f32);
     let looks = wall_looks(b, content);
     let (main, trim) = (looks[0].1.main, looks[0].1.trim);
-    let wall_toon = looks[0].1.toon;
     let shown = floors.end;
     let model = |id: &str| content.props.get(id).map(|p| prop_scene(p, models));
     let stairs = |id: &str| content.props.get(id).filter(|p| p.category == "stairs").map(|p| p.footprint);
@@ -381,7 +379,7 @@ fn build(b: &Building, content: &Content, level_height: f32, floors: std::ops::R
                 let (x0, z0) = (ox + x as f32, oz + z as f32);
                 let from = m.vertices.len();
                 m.quad([Vec3::new(x0, foot, z0), Vec3::new(x0, foot, z0 + 1.0), Vec3::new(x0 + 1.0, foot, z0 + 1.0), Vec3::new(x0 + 1.0, foot, z0)], tile.under);
-                toon_from(&mut m, from, tile.toon);
+                toon_from(&mut m, from);
                 put(&mut m, &mut textured, &tile.scene, tile_placement(Vec3::new(x0 + 0.5, foot, z0 + 0.5), turn, flip));
             }
         }
@@ -407,7 +405,7 @@ fn build(b: &Building, content: &Content, level_height: f32, floors: std::ops::R
         let from = m.vertices.len();
         rim(&mut m, &holes, y0, trim);
         plain_railing(&mut m, &plain, y0, trim);
-        toon_from(&mut m, from, wall_toon);
+        toon_from(&mut m, from);
         // the walls, with their doors and windows and what hangs on them; on the floor the
         // cut asks, those on its sides cut down to a stub
         let down = low.filter(|&(at, _)| at == f).map_or(Sides::NONE, |(_, sides)| sides);
@@ -445,7 +443,7 @@ fn build(b: &Building, content: &Content, level_height: f32, floors: std::ops::R
         if b.roof_is_flat() {
             rim(&mut m, &holes, top + 0.14, trim);
         }
-        toon_from(&mut m, from, content.props.get(&b.roof).map(|p| p.toon).unwrap_or(false));
+        toon_from(&mut m, from);
     }
     textured.plain = m;
     textured
@@ -459,16 +457,14 @@ fn put(m: &mut Mesh, textured: &mut Scene, s: &Scene, t: Mat4) {
 }
 
 /// A flooring's model, and the plain base it lies on, a cell wide at its foot: in its colour
-/// seen from above, darker (in the seams between its planks or slabs), toon if it is.
+/// seen from above, darker (in the seams between its planks or slabs).
 struct Flooring {
     scene: Scene,
     under: [f32; 4],
-    toon: bool,
 }
 
 /// A flooring whose colours are all in its textures lies on a dark brown.
 fn flooring(scene: Scene) -> Flooring {
-    let toon = scene.plain.vertices.iter().chain(scene.textured.values().flat_map(|t| t.vertices.iter())).any(|v| v.toon > 0.5);
     let tops: Vec<Vec3> = scene.plain.vertices.iter().filter(|v| v.normal[1] > 0.5).map(|v| Vec3::new(v.color[0], v.color[1], v.color[2])).collect();
     let under = if tops.is_empty() {
         color("#3d3229")
@@ -476,16 +472,14 @@ fn flooring(scene: Scene) -> Flooring {
         let c = tops.iter().sum::<Vec3>() / tops.len() as f32 * 0.5;
         [c.x, c.y, c.z, 1.0]
     };
-    Flooring { scene, under, toon }
+    Flooring { scene, under }
 }
 
-/// What's been made in `m` from `from` on, toon if `toon` (what's made from the wall and roof
-/// props is toon if they are).
-fn toon_from(m: &mut Mesh, from: usize, toon: bool) {
-    if toon {
-        for v in &mut m.vertices[from..] {
-            v.toon = 1.0;
-        }
+/// What's been made in `m` from `from` on, made toon (what's made from the wall, roof and
+/// floor props is, as every prop is).
+fn toon_from(m: &mut Mesh, from: usize) {
+    for v in &mut m.vertices[from..] {
+        v.toon = 1.0;
     }
 }
 
@@ -631,10 +625,8 @@ fn floor_walls(m: &mut Mesh, textured: &mut Scene, b: &Building, content: &Conte
                 let from = m.vertices.len();
                 line.piece(m, origin + w[0], origin + w[1], y0 + v0, y0 + v1, outer.body, inner.body);
                 pattern(m, line, &outer.kind, outer.main, outer.trim, origin + w[0], origin + w[1], v0, v1, y0, lh, false);
-                toon_from(m, from, outer.toon);
-                let from = m.vertices.len();
                 pattern(m, line, &inner.kind, inner.main, inner.trim, origin + w[0], origin + w[1], v0, v1, y0, lh, true);
-                toon_from(m, from, inner.toon);
+                toon_from(m, from);
             }
         };
         for &(h0, h1, bottom, top) in &holes {

@@ -1,10 +1,10 @@
 //! The Post-processing window: the toon look (the world settings record's `toon`), how
-//! what's toon is lit and its ink lines, the colour steps and the clouds' shadows; the
+//! props, buildings and creatures are lit and their ink lines, the colour steps and the clouds' shadows; the
 //! picture's light (its `light`: exposure, tone map, bloom, the indirect light of what
 //! glows); and the world's wind (its `wind`). Changes show on the map at once and wait to be
 //! saved into the record (into its file on the desktop, as a download in the browser);
-//! Ctrl+S saves them with the map. What's toon is ticked per asset: a prop in the asset
-//! browser or a placed prop's panel, a creature in the asset browser's Creatures.
+//! Ctrl+S saves them with the map. The look is the game's for every prop, building and
+//! creature: nothing is ticked toon per asset.
 
 use std::sync::Arc;
 
@@ -22,6 +22,10 @@ pub(super) struct Post {
     /// the light as changed here, not saved yet
     light: Option<Radiance>,
 }
+
+/// Under the toon look's title, what it's for: every prop, building and creature (nothing is
+/// ticked toon per asset).
+const EVERY_TOON: &str = "For every prop, building and creature: the game draws them all with this look.";
 
 /// A way on the map, in words: north (up the map, -z), north-east...
 fn compass(degrees: f64) -> &'static str {
@@ -98,9 +102,6 @@ impl MapEditor {
         let wind_before = w.clone();
         let light_before = l.clone();
         let (mut save, mut revert, mut defaults) = (false, false, false);
-        let props = self.content.props.iter().filter(|p| p.toon).count();
-        let creatures = self.content.creatures.iter().filter(|c| c.toon).count();
-        let plural = |n: usize| if n == 1 { "" } else { "s" };
         let mut st = self.dock.get(super::dock::Pane::Post);
         // floating, in two columns (the toon look and its lines; the clouds, the light and the
         // wind), so it fits the screen; docked, one; what doesn't fit scrolls, the buttons
@@ -115,7 +116,7 @@ impl MapEditor {
             let mut part = |ui: &mut egui::Ui, k: usize| {
             if k == 0 {
             section(ui, "Toon look");
-            hint(ui, &format!("For what's ticked toon: {props} prop{}, {creatures} creature{}. Tick them in the asset browser (creatures under Creatures) or a placed prop's panel.", plural(props), plural(creatures)));
+            hint(ui, EVERY_TOON);
             ui.add_space(4.0);
             egui::Grid::new("post-light").num_columns(2).spacing([10.0, 4.0]).show(ui, |ui| {
                 ui.label("Light steps");
@@ -145,7 +146,7 @@ impl MapEditor {
                 ui.end_row();
             });
             section(ui, "Ink lines");
-            let ink = ui.checkbox(&mut t.ink, "Outline what's toon");
+            let ink = ui.checkbox(&mut t.ink, "Outline props, buildings and creatures");
             mark("uiPostInk", &ink);
             ui.add_enabled_ui(t.ink, |ui| {
                 egui::Grid::new("post-ink").num_columns(2).spacing([10.0, 4.0]).show(ui, |ui| {
@@ -339,5 +340,46 @@ impl MapEditor {
             }
             Err(e) => self.status = format!("The toon look and the wind aren't saved: {e}"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The texts a frame drew.
+    fn texts(shapes: &[egui::epaint::ClippedShape]) -> Vec<String> {
+        fn add(s: &egui::Shape, out: &mut Vec<String>) {
+            match s {
+                egui::Shape::Text(t) => out.push(t.galley.text().to_string()),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| add(s, out)),
+                _ => {}
+            }
+        }
+        let mut out = vec![];
+        shapes.iter().for_each(|s| add(&s.shape, &mut out));
+        out
+    }
+
+    /// The toon look is the game's for every prop, building and creature: the window says so
+    /// under its title, and no longer counts what's ticked toon or says where to tick it.
+    #[test]
+    fn the_toon_look_is_for_everything() {
+        let mut ed = MapEditor::new(Arc::new(content::Content::default()), None, crate::platform::Files::new("."));
+        ed.post.open = true;
+        let mut st = ed.dock.get(super::super::dock::Pane::Post);
+        (st.open, st.docked) = (true, true);
+        ed.dock.set(super::super::dock::Pane::Post, st);
+        let ctx = egui::Context::default();
+        crate::title::install_fonts(&ctx);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0));
+        let mut drawn = vec![];
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| ed.post_window(ui));
+            out.textures_delta.clear();
+            drawn = texts(&out.shapes);
+        }
+        assert!(drawn.iter().any(|t| t == "TOON LOOK") && drawn.iter().any(|t| t == EVERY_TOON), "{drawn:?}");
+        assert!(!drawn.iter().any(|t| t.contains("ticked") || t.contains("Tick")), "{drawn:?}");
     }
 }

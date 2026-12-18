@@ -213,8 +213,9 @@ pub struct Creature {
     /// is the one-shot it gives when a battle starts.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sound: Option<Sound>,
-    /// drawn with the toon look (the world settings' `toon`): ink lines round its picture
-    #[serde(skip_serializing_if = "is_default")]
+    /// ignored: every creature is drawn with the toon look (the world settings' `toon`). An
+    /// old record's `toon` is read as if it weren't there and never written; always false.
+    #[serde(skip)]
     pub toon: bool,
 }
 
@@ -1750,8 +1751,9 @@ pub struct Prop {
     /// ones its category gives it (see `Prop::folders`)
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub folders: Vec<String>,
-    /// drawn with the toon look (the world settings' `toon`): light in steps, ink lines
-    #[serde(skip_serializing_if = "is_default")]
+    /// ignored: every prop is drawn with the toon look (the world settings' `toon`). An old
+    /// record's `toon` is read as if it weren't there and never written; always false.
+    #[serde(skip)]
     pub toon: bool,
     /// a piece of railing (category "railing"): its style, and where it goes
     #[serde(skip_serializing_if = "Option::is_none")]

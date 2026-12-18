@@ -21,10 +21,12 @@ const PINNED: &[(&str, u64)] = &[
     // railings (unbaked in the file) put together by the shared solver (0x9649647e140f89c6
     // by the railings' own)
     ("route_1", 0xe773021dc927d39e),
-    ("test_meadow", 0x3af14fb67f2373c8),
+    // re-pinned when every wall, roof and floor tile went toon (0x3af14fb67f2373c8 before)
+    ("test_meadow", 0xb7e53d55327eebbc),
     // its flagstones and railings laid by the shared solver (0xd1f32ae01c12e07f by the floors'
-    // and railings' own, 0x4dad83b2f84c7269 with the floors' alone ported)
-    ("railed_house", 0xccc488d3010325bc),
+    // and railings' own, 0x4dad83b2f84c7269 with the floors' alone ported); re-pinned when every
+    // wall, roof and floor tile went toon (0xccc488d3010325bc before)
+    ("railed_house", 0x1a238577f4dd160e),
 ];
 
 /// The solve counts are the crate's, so the tests that read them run one at a time.

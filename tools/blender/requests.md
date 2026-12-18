@@ -85,7 +85,7 @@ are.)
   `details`, the user's word on how to build it. The style is the mesh's detail only, never
   its look: every model comes out in the house style (`house_style.md`), whatever the style,
   the pictures or the notes.
-- every model is drawn with the game's toon look, its prop added toon (below, "The toon
+- every model is drawn with the game's toon look, as every prop and creature is (below, "The toon
   look"): no field, flag or setting of a request switches it off (a record's `toon` from
   before is dropped as it's read, and `new --no-toon` is refused);
   `many` (**Expect large
@@ -1125,15 +1125,7 @@ The pictures give the subject, the shape, the parts, the proportions and where e
 
 ## The toon look
 
-Every request's model is drawn with the game's toon look: the light in steps and ink lines
-round it and along its sharp folds (the Post-processing window sets how). Clear shapes and
-flat colour regions read best in it; fine surface detail the light's steps would band is left
-out, a texture's soft gradients too. Its prop is added toon (`kit.finish` sets the record's
-`toon`), and it stays toon: the game draws it, with the same light steps and ink lines as
-everything toon, so the asset browser's toon tag is lit and locked for every model a request
-made (its prop, its variants, every tile of its set of floor tiles, the creature its model
-stands for, and a placed one's panel). The editor knows them by the requests in
-`private/requests/`: a request deleted, its model's tag switches again.
+Every request's model is drawn with the game's toon look, as every prop, building and creature is: the light in steps and ink lines round it and along its sharp folds (the Post-processing window sets how, for all of them at once). Clear shapes and flat colour regions read best in it; fine surface detail the light's steps would band is left out, a texture's soft gradients too. Nothing marks a model as toon any more: the asset browser has no toon tag, on a prop's row, in a placed prop's inspector or under Creatures, and the game draws a request's prop, its variants, every tile of its set of floor tiles and the creature its model stands for as it draws everything else, whether the request is kept or deleted. The kit's finishes still hand the add-on `"toon": true` for the record (`kit.finish`, `finish_variant` and `finish_floor_set`, as `make_character.py` does for the hero) and `write_prop` still writes it: the game reads that key as if it weren't there and never writes it back, and the records committed in `content/` no longer carry it. <!-- checked: 9b92f15+work | tools/blender/request_kit.py, tools/blender/battle_frontier.py, tools/blender/make_character.py, crates/content/src/model.rs, crates/game/src/mapedit/assets.rs -->
 
 ## What the ratings teach
 

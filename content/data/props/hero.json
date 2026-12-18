@@ -6,6 +6,5 @@
   "height": 1.52,
   "blocks": true,
   "parts": [],
-  "model": "models/hero.glb",
-  "toon": true
+  "model": "models/hero.glb"
 }

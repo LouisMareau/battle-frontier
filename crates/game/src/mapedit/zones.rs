@@ -667,7 +667,7 @@ impl MapEditor {
                         uv: [b[0] as f32 / w, b[1] as f32 / ht, b[2] as f32 / w, b[3] as f32 / ht],
                         color: [tint[0] * dark, tint[1] * dark, tint[2] * dark, tint[3] * r.shown],
                         casts_shadow: false,
-                        toon: c.toon,
+                        toon: true,
                     });
                 }
                 Some(None) => {}

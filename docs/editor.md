@@ -257,21 +257,7 @@ any time of day (the game itself follows the real clock), and the lamps light up
 
 ## Post-processing
 
-**Post-processing** sets the toon look, for what's ticked toon (a prop's "toon" in the asset
-browser or its panel, a creature's under the browser's Creatures; what a model request made is
-always toon, its tag lit and locked): the sun's and the lamps'
-light in steps (how many, how soft their edges), the shade turning a colour, a rim of light
-round the edge and a glint; ink lines round it where it stands in front of what's behind it
-(drawn outside it: colour, width, opacity, how far behind counts) and along folds sharper
-than an angle; colour steps for the whole picture, toon or not (the world's light in
-bands, the colours kept; the interface untouched); and the clouds' shadows drifting over
-the world (how dark, how big, how fast, how much of the sky; cast along the sun's way from
-the clouds' own height, so they run on unbroken up a cliff, faint by moonlight; slowly
-changing shape as they go, layers of noise each drifting its own way); and the wind (the way it blows, a compass showing it, its strength and its
-gusts: at 0 the wind is even, the grass and props still sway together in waves rolling
-downwind; at 1 fronts of stronger wind roll by too, leaning them harder and making the
-water's waves and ripples bigger as they pass). Changes show at once; Save (or Ctrl+S)
-writes them into the world settings record, Revert drops them, Defaults starts over.
+**Post-processing** sets the toon look, the one the game draws every prop, building and creature with (the window says so under its title: "For every prop, building and creature: the game draws them all with this look."; nothing is ticked toon per asset any more, and the `toon` an old record carries is read as if it weren't there and never written back): the sun's and the lamps' light in steps (how many, how soft their edges), the shade turning a colour, a rim of light round the edge and a glint; ink lines ("Outline props, buildings and creatures") round it where it stands in front of what's behind it (drawn outside it: colour, width, opacity, how far behind counts) and along folds sharper than an angle; colour steps for the whole picture, toon or not (the world's light in bands, the colours kept; the interface untouched); and the clouds' shadows drifting over the world (how dark, how big, how fast, how much of the sky; cast along the sun's way from the clouds' own height, so they run on unbroken up a cliff, faint by moonlight; slowly changing shape as they go, layers of noise each drifting its own way); and the wind (the way it blows, a compass showing it, its strength and its gusts: at 0 the wind is even, the grass and props still sway together in waves rolling downwind; at 1 fronts of stronger wind roll by too, leaning them harder and making the water's waves and ripples bigger as they pass). Changes show at once; Save (or Ctrl+S) writes them into the world settings record, Revert drops them, Defaults starts over. Its toggle's tip at the top bar's right end says what the panel is for: "The toon look: how props, buildings and creatures are lit, and their ink lines; the clouds, the wind". <!-- checked: 9b92f15+work | crates/game/src/mapedit/post.rs, crates/game/src/mapedit/dock.rs, crates/content/src/model.rs -->
 
 ## Abilities, the Timeline, the FX editor and the World view
 
@@ -339,7 +325,7 @@ checks; the `kept:<path>` page command puts a kept file's text in `data-keptfile
 **Assets** (in the top bar, or drop a file on the window) is the asset browser: every prop
 of both spaces as a detailed list (all of them, or the game's own or the temporary ones
 alone: all · game · temporary by the filter), with its GAME or TEMPORARY tag, what it does
-(blocks, unstackable, on walls, light, toon (locked on for a model a request made); a character's or a creature's **free movement**:
+(blocks, unstackable, on walls, light; a character's or a creature's **free movement**:
 the player's stand-in moves freely, not cell by cell, when it's set on it), its category
 (picked from a dropdown of the types and their sub-types, as the Model requests' kinds and
 varieties go: Characters, a character or a creature; Environment, flora, grass, a flower, a
@@ -347,7 +333,7 @@ tree, a rock; Buildings, their pieces; Props; with a search field pinned at its 
 as it opens: type to narrow the list), size, model or stand-in and folders, shown by folder
 (`Buildings/Inside`, `Buildings/Outside`, `Nature`, `Town`...: a prop's `folders`, or its
 category's). **Creatures** lists the creature records (each with its model, when a prop of the
-`creature` category stands for it on the map, else its pictures; whether it's drawn toon: locked on when a request's model stands for it),
+`creature` category stands for it on the map, else its pictures; the folder's tip: "Every creature: its model (under Models: a prop of the creature category, one made by a request of the creature variety or dropped here), what it drops"),
 its **Models** the creature props: drop a `.glb` on Creatures, or make a prop's category
 creature, and a creature record is made for it (named as the prop, its stats to fill in), to
 save with the rest. A creature's **Drops** open a window of what it leaves when it's beaten: each a droppable item (the picker lists only items whose source is drop), its chance in percent, how many come (the least and the most) and the prospecting it takes; Add a drop, × takes one out. **Items** (in the browser's top line, beside the spaces) lists every item with its category (the Bag's pocket), its cost, where it comes from (dropped, gathered or neither, never both) and the creatures that drop it. Under both, the content check's own words on drops and items show in red as you edit (a gathered item in a drop table, a rate past 100...), and the records changed save with the rest. Drag a row onto a folder to put the prop there too (a chip's × takes it out);
@@ -357,7 +343,7 @@ it sits and points) or gives it one; drop `.glb` files on a folder and each beco
 height measured from the model: written at once on the desktop (`content/`, or `temporary/`
 with the box ticked), kept until saved in the browser (its record and model with it). On the
 desktop, `data/props` and `assets/models` of both spaces are watched: a record or model
-changed there (the Blender add-on's Add to project, a re-export) shows within a second.
+changed there (the Blender add-on's Add to project, a re-export) shows within a second. There is no toon tag to tick anywhere in the browser (not on a prop's row, not in a placed prop's inspector, not under Creatures): the game draws every prop and creature with the toon look, set for all of them in **Post-processing** (above), and a record that still says `toon` is read as if it didn't. <!-- checked: 9b92f15+work | crates/game/src/mapedit/assets.rs, crates/content/src/model.rs -->
 
 ## Publish
 

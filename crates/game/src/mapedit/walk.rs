@@ -1176,7 +1176,7 @@ mod tests {
     fn rigged(mut ed: MapEditor) -> MapEditor {
         use world::anim::{Animation, Channel, Node, Path, Rig};
         let mut c = (*ed.content).clone();
-        c.props.put(content::Prop { id: CHARACTER.into(), name: "Hero".into(), category: "character".into(), footprint: [1, 1], toon: true, ..Default::default() }, content::Space::Content);
+        c.props.put(content::Prop { id: CHARACTER.into(), name: "Hero".into(), category: "character".into(), footprint: [1, 1], ..Default::default() }, content::Space::Content);
         ed.content = Arc::new(c);
         let node = |parent, up: f32| Node { parent, translation: Vec3::Y * up, rotation: glam::Quat::IDENTITY, scale: Vec3::ONE };
         let rig = Rig { nodes: vec![node(None, 0.0), node(Some(0), 1.0)], joints: vec![(0, glam::Mat4::IDENTITY), (1, glam::Mat4::from_translation(-Vec3::Y))], order: vec![0, 1] };
@@ -1784,7 +1784,7 @@ mod tests {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let game = content::disk::load(&root);
         let prop = game.props.get(CHARACTER).expect("the hero's record").clone();
-        assert_eq!((prop.category.as_str(), prop.footprint, prop.toon), ("character", [1, 1], true));
+        assert_eq!((prop.category.as_str(), prop.footprint), ("character", [1, 1]));
         let model = prop.model.as_deref().expect("its model");
         let bytes = std::fs::read(root.join("content/assets").join(model)).unwrap();
         let m = world::gltf_in::load_model(&bytes, model).unwrap();

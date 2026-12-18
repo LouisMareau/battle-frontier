@@ -393,15 +393,13 @@ impl From<Mesh> for Scene {
 pub type Models = HashMap<String, crate::gltf_in::Model>;
 
 /// What a prop looks like: its real model when it has one loaded, else its stand-in;
-/// toon if it is.
+/// toon, as every prop is.
 pub fn prop_scene(prop: &Prop, models: &Models) -> Scene {
     let mut s: Scene = match models.get(&prop.id) {
         Some(m) => m.scene.clone(),
         None => prop_model(prop).into(),
     };
-    if prop.toon {
-        s.make_toon();
-    }
+    s.make_toon();
     s
 }
 
@@ -3399,5 +3397,31 @@ mod water_tests {
         }
         // far squares: flat, still
         assert!(far_water(&map, LH, whole(&map), &s).vertices.iter().all(|v| v.wind == [0; 4]));
+    }
+}
+
+#[cfg(test)]
+mod toon_tests {
+    use content::{Creature, Prop};
+
+    use super::*;
+
+    /// Every prop is drawn toon, whatever its record says: one without `toon`, one from
+    /// before that says it isn't and one that says it is all come out toon, read alike, and
+    /// none of them writes `toon` back. Creatures read it the same way.
+    #[test]
+    fn every_prop_and_creature_is_toon_and_the_old_tag_is_ignored() {
+        let read = |toon: &str| serde_json::from_str::<Prop>(&format!(r##"{{ "id": "crate", "name": "Crate", "category": "decoration", "footprint": [1, 1], "parts": [{{ "shape": "box", "size": [0.7, 0.7, 0.7], "at": [0.0, 0.0, 0.0], "color": "#8a5a34" }}]{toon} }}"##)).unwrap();
+        let (unsaid, off, on) = (read(""), read(r#", "toon": false"#), read(r#", "toon": true"#));
+        assert!(unsaid == off && off == on, "an old record's toon: read as if it weren't there");
+        for p in [&unsaid, &off, &on] {
+            assert!(!content::to_text(p).contains("toon"), "not written back");
+            let s = prop_scene(p, &Models::new());
+            let vertices: Vec<&Vertex> = s.plain.vertices.iter().chain(s.textured.values().flat_map(|m| m.vertices.iter())).collect();
+            assert!(!vertices.is_empty() && vertices.iter().all(|v| v.toon == 1.0), "drawn toon");
+        }
+        let creature = |toon: &str| serde_json::from_str::<Creature>(&format!(r#"{{ "id": "toad", "name": "Toad"{toon} }}"#)).unwrap();
+        let (unsaid, off) = (creature(""), creature(r#", "toon": false"#));
+        assert!(unsaid == off && !content::to_text(&off).contains("toon"), "a creature's old toon: ignored, not written");
     }
 }
