@@ -1,6 +1,7 @@
 """The canyon: a long winding corridor along the bottom of a rocky gorge, 64 cells wide and
-256 long, its walls stepping up in terraces, pockets of grass tucked into the walls with
-encounter zones in them, and a stream across the middle crossed by a stone ford. Writes
+256 long, its walls rising to the world's top as stairs of a level or two a cell and, in
+stretches, as sheer cliffs, pockets of grass tucked into the walls with encounter zones in
+them, and a stream across the middle crossed by a stone ford. Writes
 content/data/maps/canyon.json in the rows form; the same map every run (a fixed seed):
     python tools/make_canyon.py
 The editor saves over it; to start from the recipe again, run it again."""
@@ -13,7 +14,6 @@ ROOT = Path(__file__).resolve().parents[1]
 W, H = 64, 256
 FLOOR = 1          # the corridor's level; the stream's bed a level under it
 TOP = 20           # the world's max_level: the gorge's rim
-WALLS = [(3.5, 6), (6.5, 10), (10.0, 14), (14.0, 17), (99.0, TOP)]   # (as far as this many cells from the open ground, that level)
 rng = random.Random(20261221)
 
 
@@ -22,6 +22,12 @@ def h(ix, iy, seed):
     n = (ix * 374761393 + iy * 668265263 + seed * 1274126177) & 0xFFFFFFFF
     n = ((n ^ (n >> 13)) * 1274126177) & 0xFFFFFFFF
     return ((n ^ (n >> 16)) & 0xFFFF) / 65535.0
+
+
+def smooth(t):
+    """0 under 0, 1 past 1, an S-curve between."""
+    t = max(0.0, min(1.0, t))
+    return t * t * (3 - 2 * t)
 
 
 def noise(x, y, scale, seed):
@@ -140,14 +146,15 @@ for z in range(H):
     for x in range(W):
         if level[z][x] is not None:
             continue
-        d = dist[z][x] / 3.0 + 2.6 * (noise(x, z, 7, 2) - 0.5)
-        for reach, lvl in WALLS:
-            if d < reach:
-                # the terraces undulate a level either way over a dozen cells, so no two
-                # stretches of wall are alike; never down to the corridor's level, never
-                # over the world's top
-                level[z][x] = min(TOP, max(FLOOR + 2, lvl + round(1.6 * (noise(x, z, 13, 7) - 0.5))))
-                break
+        # the wall rises from the open ground at a rate that changes along the gorge: a
+        # stair of a level or two a cell over most of its length (the way route_1's rocks
+        # are made), and cliff stretches where it climbs six or seven levels a cell, the
+        # rim at the world's top either way; the steps wander a level by a slower noise
+        d = dist[z][x] / 3.0 + 1.2 * (noise(x, z, 5, 2) - 0.5)
+        cliff = smooth((noise(x, z, 34, 8) - 0.52) / 0.22)      # 0 a stair, 1 a cliff
+        rate = 0.9 + 0.5 * noise(x, z, 11, 9) + 6.0 * cliff
+        rise = 1.0 + rate * max(0.0, d - 0.3) + 1.2 * (noise(x, z, 13, 7) - 0.5)
+        level[z][x] = min(TOP, max(FLOOR + 1, FLOOR + round(rise)))
         # scree at the foot of the first wall: low heaps of rock here and there
         if dist[z][x] <= 3 and noise(x, z, 3, 3) > 0.74:
             level[z][x] = FLOOR + rng.choice([1, 1, 2])
@@ -265,7 +272,7 @@ for z in range(H):
 # the terraces: a boulder or a bush now and then, seen from the floor
 for z in range(H):
     for x in range(W):
-        if open_[z][x] or level[z][x] is None or level[z][x] not in (WALLS[0][1], WALLS[1][1]) or water[z][x]:
+        if open_[z][x] or level[z][x] is None or not FLOOR + 2 <= level[z][x] <= FLOOR + 9 or water[z][x]:
             continue
         r = rng.random()
         if r < 0.004:
