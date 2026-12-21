@@ -12,7 +12,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 W, H = 64, 256
 FLOOR = 1          # the corridor's level; the stream's bed a level under it
-WALLS = [(3.5, 5), (6.5, 8), (10.0, 11), (99.0, 13)]   # (as far as this many cells from the open ground, that level)
+TOP = 20           # the world's max_level: the gorge's rim
+WALLS = [(3.5, 6), (6.5, 10), (10.0, 14), (14.0, 17), (99.0, TOP)]   # (as far as this many cells from the open ground, that level)
 rng = random.Random(20261221)
 
 
@@ -143,8 +144,9 @@ for z in range(H):
         for reach, lvl in WALLS:
             if d < reach:
                 # the terraces undulate a level either way over a dozen cells, so no two
-                # stretches of wall are alike; never down to the corridor's level
-                level[z][x] = max(FLOOR + 2, lvl + round(1.6 * (noise(x, z, 13, 7) - 0.5)))
+                # stretches of wall are alike; never down to the corridor's level, never
+                # over the world's top
+                level[z][x] = min(TOP, max(FLOOR + 2, lvl + round(1.6 * (noise(x, z, 13, 7) - 0.5))))
                 break
         # scree at the foot of the first wall: low heaps of rock here and there
         if dist[z][x] <= 3 and noise(x, z, 3, 3) > 0.74:
