@@ -1,0 +1,20 @@
+{
+  "id": "round_stone_lantern",
+  "name": "Round stone lantern",
+  "category": "decoration",
+  "footprint": [1, 1],
+  "height": 1.2,
+  "blocks": true,
+  "parts": [],
+  "model": "models/round_stone_lantern.glb",
+  "light": {
+    "kind": "point",
+    "color": "#ffc46b",
+    "intensity": 0.9,
+    "range": 5.0,
+    "cone": 180.0,
+    "at": [-0.0, 0.69, -0.0],
+    "aim": [0.0, -1.0, 0.0],
+    "night": true
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "id": "tall_leafy_tree_1",
+  "name": "Tall Leafy Tree 1",
+  "category": "tree",
+  "footprint": [1, 1],
+  "height": 11.0,
+  "blocks": true,
+  "parts": [],
+  "model": "models/tall_leafy_tree_1.glb"
+}
