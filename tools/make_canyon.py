@@ -239,8 +239,8 @@ def put(prop, x, z, size, turn=None):
         return False
     taken.update(cells)
     r = {"prop": prop, "at": [x + size / 2, z + size / 2], "level": lvl}
-    if turn is not None:
-        r["turn"] = float(turn)
+    if turn:
+        r["turn"] = float(turn)      # (a turn of 0 is left out, as the records' writer leaves it)
     props.append(r)
     return True
 
