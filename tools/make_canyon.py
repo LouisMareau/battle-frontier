@@ -152,8 +152,11 @@ for z in range(H):
         # rim at the world's top either way; the steps wander a level by a slower noise
         d = dist[z][x] / 3.0 + 1.2 * (noise(x, z, 5, 2) - 0.5)
         cliff = smooth((noise(x, z, 34, 8) - 0.52) / 0.22)      # 0 a stair, 1 a cliff
-        rate = 0.9 + 0.5 * noise(x, z, 11, 9) + 6.0 * cliff
-        rise = 1.0 + rate * max(0.0, d - 0.3) + 1.2 * (noise(x, z, 13, 7) - 0.5)
+        # (the stair's rate also swells and slackens every few cells, and each cell gets a
+        # small jitter of its own: steps of two here and there, a landing there, never a
+        # stair cut to one rule)
+        rate = (0.9 + 0.5 * noise(x, z, 11, 9)) * (0.45 + 0.95 * noise(x, z, 6, 12)) + 6.0 * cliff
+        rise = 1.0 + rate * max(0.0, d - 0.3) + 1.2 * (noise(x, z, 13, 7) - 0.5) + 0.9 * (noise(x, z, 2.5, 14) - 0.5)
         level[z][x] = min(TOP, max(FLOOR + 1, FLOOR + round(rise)))
         # scree at the foot of the first wall: low heaps of rock here and there
         if dist[z][x] <= 3 and noise(x, z, 3, 3) > 0.74:
