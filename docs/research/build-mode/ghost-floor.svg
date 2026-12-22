@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 260" font-family="Roboto, sans-serif" stroke-linejoin="round">
+  <rect width="600" height="260" rx="10" fill="#5d7c54"/>
+  <polygon points="300,86 436,154 300,222 164,154" fill="#6f8f5f"/>
+  <g stroke="#5a784c" stroke-width="1" fill="none"><path d="M334,103L198,171M368,120L232,188M402,137L266,205M266,103L402,171M232,120L368,188M198,137L334,205"/></g>
+  <g stroke="#2b2633" stroke-width="3">
+    <polygon points="300,84 334,101 300,118 266,101" fill="#f4efe6"/>
+    <polygon points="266,101 300,118 300,154 266,137" fill="#d9d1c2"/>
+    <polygon points="334,101 300,118 300,154 334,137" fill="#bfb6a6"/>
+  </g>
+  <!-- the tile, flat on the ground, one cell and the next -->
+  <g fill="#73d9ff" fill-opacity="0.5" stroke="#73d9ff" stroke-width="2.5">
+    <polygon points="334,137 368,154 334,171 300,154"/>
+    <polygon points="300,154 334,171 300,188 266,171"/>
+  </g>
+  <path d="M334,137L334,171M351,145.5L317,162.5M317,145.5L351,162.5" stroke="#fff" stroke-opacity="0.5" stroke-width="1.5" fill="none"/>
+  <text x="300" y="248" fill="#fff" font-size="13" text-anchor="middle">Floor: the tile (its own model) flat on the cells it will cover</text>
+</svg>

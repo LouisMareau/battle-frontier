@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+  <!-- Roof: a gable with its ridge -->
+  <path d="M2.5 13L12 4.5 21.5 13"/>
+  <path d="M5.5 11v8.5h13V11"/>
+  <path d="M12 4.5V9"/>
+</svg>

@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+  <!-- Level up: a slab, an arrow up -->
+  <path d="M4 19.5h16"/>
+  <path d="M12 15.5V5M7.5 9.5L12 5l4.5 4.5"/>
+</svg>
