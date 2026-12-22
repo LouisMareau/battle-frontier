@@ -1193,6 +1193,21 @@ pub struct SceneRenderer {
 }
 
 pub const WHITE: &str = "#white";
+/// A see-through preview drawn on the white texture, as `WHITE`, in the fade pass: it casts no
+/// shadow (the editor's ghost of what a click will build).
+pub const GHOST: &str = "#ghost";
+
+/// The key a see-through preview's textured part goes under: `GHOST` and its texture's key, so
+/// it casts no shadow and is drawn with that texture.
+pub fn ghost_key(texture: &str) -> String {
+    format!("{GHOST}{texture}")
+}
+
+/// The texture a fade batch's key draws with: a preview's own (`ghost_key`), else the key.
+fn fade_texture(key: &str) -> &str {
+    key.strip_prefix(GHOST).filter(|k| !k.is_empty()).unwrap_or(key)
+}
+
 /// The scene's shaders: its own, and the meadows' blades' (what they are and how fine, then how
 /// they're made and drawn). The indirect light's compute shaders are a module of their own
 /// (`gi.rs`): a storage texture anywhere in a module keeps WebGL 2 from reading any of it.
@@ -2798,7 +2813,7 @@ impl SceneRenderer {
                     }
                 }
             }
-            let own = self.extra.iter().chain(&self.fade).map(|(key, m)| (0, Vec3::ZERO, key.as_str(), m));
+            let own = self.extra.iter().chain(&self.fade).filter(|(key, _)| !key.starts_with(GHOST)).map(|(key, m)| (0, Vec3::ZERO, key.as_str(), m));
             let mut placed = None;
             for (at, off, key, m) in objects.into_iter().chain(own) {
                 if !sun.sees(m.lo + off, m.hi + off) {
@@ -3016,7 +3031,7 @@ impl SceneRenderer {
             for (blend, pipeline) in [(false, &self.fade_depth_pipeline), (true, &self.fade_pipeline)] {
                 pass.set_pipeline(pipeline);
                 for (key, m) in &self.fade {
-                    pass.set_bind_group(1, &self.textures.get(key).unwrap_or(&self.textures[WHITE]).bind, &[]);
+                    pass.set_bind_group(1, &self.textures.get(fade_texture(key)).unwrap_or(&self.textures[WHITE]).bind, &[]);
                     m.draw(&mut pass);
                     if blend {
                         stats.draws += 1;

@@ -23,6 +23,7 @@ mod dig;
 mod dock;
 mod events;
 mod floors;
+mod ghost;
 mod growth;
 mod meadow;
 mod json;
@@ -1978,6 +1979,7 @@ impl MapEditor {
         self.tick_actors(now);
         self.step_story(ctx, now);
         self.timeline_tick(ctx, now);
+        self.ghost_tick(now);
         if let Some(rs) = rs {
             self.sync(rs, now);
         }

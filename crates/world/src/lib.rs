@@ -448,6 +448,15 @@ impl WorldMap {
         before != laid.map(|(t, r, f)| (t.to_string(), r % 4, f, by_hand))
     }
 
+    /// Could a cell be laid with flooring, or have its flooring taken up? Only a cell of the
+    /// map can. Changes nothing, so a preview can ask it; the editor's brush asks it first.
+    pub fn can_floor(&self, x: i32, z: i32, _content: &Content) -> Result<(), &'static str> {
+        if !self.inside(x, z) {
+            return Err("off the map");
+        }
+        Ok(())
+    }
+
     /// A tree area's letter that's free.
     pub fn free_mark(&self) -> String {
         ('a'..='z').chain('A'..='Z').find(|c| !self.tree_areas.iter().any(|a| a.mark.starts_with(*c))).unwrap_or('#').to_string()
@@ -959,14 +968,12 @@ impl WorldMap {
             || self.props.iter().any(|p| p.level == level && self.footprint(p, content).contains(&(x, z)))
     }
 
-    /// Fills slab `s` of a cell (the space between levels `s` and `s + 1`) with a block of the
-    /// volume layer, kept in `blocks`' order; the inverse of `remove_block`, as `dig` is of
-    /// the ground. A block fills open space only: above the top or in a void, within the
+    /// Could slab `s` of a cell (the space between levels `s` and `s + 1`) take a block of the
+    /// volume layer? A block fills open space only: above the top or in a void, within the
     /// world's levels, on a cell that could be dug (`diggable`: not water, a ramp, a building
-    /// nor the Abyss), with nothing standing in that slab and no block there yet. Gives the
-    /// block put (the one cell changed); nothing changes when it's refused.
-    pub fn add_block(&mut self, block: content::Block, min_level: Level, max_level: Level, content: &Content) -> Result<content::Block, NoBlock> {
-        let ([x, z], s) = (block.at, block.slab);
+    /// nor the Abyss), with nothing standing in that slab and no block there yet. Changes
+    /// nothing, so a preview can ask it; `add_block` asks it first.
+    pub fn can_add(&self, x: i32, z: i32, s: Level, min_level: Level, max_level: Level, content: &Content) -> Result<(), NoBlock> {
         self.diggable(x, z, content)?;
         if s < min_level || s as i32 + 1 > max_level as i32 {
             return Err(NoBlock::Beyond);
@@ -974,21 +981,43 @@ impl WorldMap {
         if self.solid(x, z, s) {
             return Err(NoBlock::Ground);
         }
-        let Err(i) = self.block_index(x, z, s) else { return Err(NoBlock::Taken) };
+        if self.block_index(x, z, s).is_ok() {
+            return Err(NoBlock::Taken);
+        }
         if self.stood_at(x, z, s, content) {
             return Err(NoBlock::InTheWay);
         }
+        Ok(())
+    }
+
+    /// Fills slab `s` of a cell with a block, kept in `blocks`' order; the inverse of
+    /// `remove_block`, as `dig` is of the ground. Refused as `can_add` says. Gives the block
+    /// put (the one cell changed); nothing changes when it's refused.
+    pub fn add_block(&mut self, block: content::Block, min_level: Level, max_level: Level, content: &Content) -> Result<content::Block, NoBlock> {
+        let ([x, z], s) = (block.at, block.slab);
+        self.can_add(x, z, s, min_level, max_level, content)?;
+        let Err(i) = self.block_index(x, z, s) else { return Err(NoBlock::Taken) };
         self.blocks.insert(i, block.clone());
         Ok(block)
     }
 
-    /// Takes the block out of slab `s` of a cell: gives it (its style too, to put it back),
-    /// or nothing changes when there's none or something stands on it.
-    pub fn remove_block(&mut self, x: i32, z: i32, s: Level, content: &Content) -> Result<content::Block, NoBlock> {
-        let i = self.block_index(x, z, s).map_err(|_| NoBlock::Empty)?;
+    /// Could the block in slab `s` of a cell be taken out: there's one, and nothing stands on
+    /// it? Changes nothing; `remove_block` asks it first.
+    pub fn can_remove(&self, x: i32, z: i32, s: Level, content: &Content) -> Result<(), NoBlock> {
+        if self.block_index(x, z, s).is_err() {
+            return Err(NoBlock::Empty);
+        }
         if self.stood_at(x, z, s + 1, content) {
             return Err(NoBlock::StoodOn);
         }
+        Ok(())
+    }
+
+    /// Takes the block out of slab `s` of a cell: gives it (its style too, to put it back),
+    /// or nothing changes when `can_remove` refuses.
+    pub fn remove_block(&mut self, x: i32, z: i32, s: Level, content: &Content) -> Result<content::Block, NoBlock> {
+        self.can_remove(x, z, s, content)?;
+        let i = self.block_index(x, z, s).map_err(|_| NoBlock::Empty)?;
         Ok(self.blocks.remove(i))
     }
 
@@ -1758,6 +1787,58 @@ mod tests {
         // refused: nothing changed
         assert_eq!((m.blocks.as_slice(), &m.level, &m.voids), (before.blocks.as_slice(), &before.level, &before.voids));
         assert_eq!(NoBlock::Cell(NoDig::Water).why(), "no blocks on water");
+    }
+
+    #[test]
+    fn can_add_and_can_remove_ask_without_changing() {
+        let c = dig_content();
+        let mut m = WorldMap::new("t", "Test", 8, 4, "grass");
+        m.level.fill(4);
+        let abyss = m.index(0, 0).unwrap();
+        m.level[abyss] = content::ABYSS;
+        let pond = m.terrain_index("pond");
+        m.terrain[1] = pond;
+        m.ramps.push(Ramp { at: [2, 0], ..Default::default() });
+        m.buildings.push(Building { id: "hut".into(), at: [3, 0], level: 4, cells: vec!["#".into()], floors: vec![content::Floor::default()], ..Default::default() });
+        m.dig(5, 2, 1, -20, &c).unwrap();
+        m.add_block(block(6, 3, 4), -20, TOP, &c).unwrap();
+        m.set_floor(4, 1, Some(("stone", 0, false)), false);
+        m.actors.push(Actor { id: "kid".into(), at: [6, 2], level: 4, ..Default::default() });
+        m.actors.push(Actor { id: "cat".into(), at: [6, 3], level: 5, ..Default::default() });
+        let before = m.clone();
+        let adds = [
+            ((0, 0, 4), Err(NoBlock::Cell(NoDig::Abyss))),
+            ((1, 0, 4), Err(NoBlock::Cell(NoDig::Water))),
+            ((2, 0, 4), Err(NoBlock::Cell(NoDig::Ramp))),
+            ((3, 0, 4), Err(NoBlock::Cell(NoDig::Building))),
+            ((8, 0, 4), Err(NoBlock::Cell(NoDig::Off))),
+            ((4, 2, TOP), Err(NoBlock::Beyond)),
+            ((4, 2, -21), Err(NoBlock::Beyond)),
+            ((4, 2, 3), Err(NoBlock::Ground)),
+            ((6, 3, 4), Err(NoBlock::Taken)),
+            ((4, 1, 4), Err(NoBlock::InTheWay)),
+            ((6, 2, 4), Err(NoBlock::InTheWay)),
+            ((4, 2, 4), Ok::<(), NoBlock>(())),
+        ];
+        for ((x, z, s), want) in adds {
+            assert_eq!(m.can_add(x, z, s, -20, TOP, &c), want, "can_add {x}, {z}, {s}");
+            // add_block refuses the same, and takes what can_add allows
+            assert_eq!(m.clone().add_block(block(x, z, s), -20, TOP, &c).map(|_| ()), want, "add_block {x}, {z}, {s}");
+        }
+        let removes = [((6, 3, 5), Err(NoBlock::Empty)), ((6, 3, 4), Err(NoBlock::StoodOn))];
+        for ((x, z, s), want) in removes {
+            assert_eq!(m.can_remove(x, z, s, &c), want, "can_remove {x}, {z}, {s}");
+            assert_eq!(m.clone().remove_block(x, z, s, &c).map(|_| ()), want, "remove_block {x}, {z}, {s}");
+        }
+        m.actors.pop();
+        assert_eq!(m.can_remove(6, 3, 4, &c), Ok(()));
+        m.actors.push(before.actors.last().unwrap().clone());
+        // asking changed nothing
+        assert_eq!((m.blocks.as_slice(), &m.level, &m.voids, &m.actors), (before.blocks.as_slice(), &before.level, &before.voids, &before.actors));
+        // every refusal has words for the player
+        for no in [NoBlock::Cell(NoDig::Abyss), NoBlock::Ground, NoBlock::Taken, NoBlock::Beyond, NoBlock::InTheWay, NoBlock::Empty, NoBlock::StoodOn] {
+            assert!(!no.why().is_empty(), "{no:?}");
+        }
     }
 
     #[test]

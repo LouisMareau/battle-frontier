@@ -21,7 +21,7 @@ pub(super) const SET: &str = "#set:";
 pub(super) const UNSOLVED: [f32; 4] = [1.0, 0.25, 0.2, 0.55];
 
 /// The Floors tab's brush that takes the flooring away.
-const NONE: &str = "#none";
+pub(super) const NONE: &str = "#none";
 
 /// A set's name as the panels say it ("old_ruins" → "Old ruins").
 pub(super) fn set_name(set: &str) -> String {
@@ -420,7 +420,7 @@ impl MapEditor {
     /// takes it, and a set's cells next to one it took from the set are laid again round it;
     /// the cells' trees go.
     fn lay_floor(&mut self, (x, z): (i32, i32)) -> bool {
-        if !self.map.inside(x, z) {
+        if self.map.can_floor(x, z, &self.content).is_err() {
             return false;
         }
         let brush = self.floorer.brush.clone();
@@ -509,7 +509,7 @@ impl MapEditor {
     /// A cell laid with `laid` (none: its flooring taken away): true when it changed. Laid,
     /// its trees go.
     fn put_floor(&mut self, (x, z): (i32, i32), laid: Option<Laid>, by_hand: bool) -> bool {
-        if !self.map.inside(x, z) {
+        if self.map.can_floor(x, z, &self.content).is_err() {
             return false;
         }
         let changed = self.map.set_floor(x, z, laid.as_ref().map(|l| (l.tile.as_str(), l.turn, l.flip)), by_hand);
@@ -547,9 +547,9 @@ impl MapEditor {
         changed
     }
 
-    /// The Floors tab's marks: the brush's cells under the pointer, on their ground; with a
-    /// symmetry, where they're put again, its centre and its lines (picking the centre: where
-    /// the click would put it).
+    /// The Floors tab's marks: the cells a set's tiles couldn't be laid on; with a symmetry, where
+    /// the brush's cells under the pointer are put again, its centre and its lines (picking the
+    /// centre: where the click would put it). The cells themselves are the ghost (`ghost_for`).
     pub(super) fn floor_shapes(&self, shapes: &mut Vec<Shape>) {
         let lh = self.level_height;
         let ground = |x: i32, z: i32| self.map.level_at(x, z).unwrap_or(0) as f32 * lh;
@@ -568,13 +568,7 @@ impl MapEditor {
                 let y = ground(c.0.div_euclid(2), c.1.div_euclid(2)) + 0.08;
                 shapes.push(Shape { kind: ShapeKind::Ring { inner: 0.1, outer: 0.22 }, center: Vec3::new(c.0 as f32 / 2.0, y, c.1 as f32 / 2.0), color: [1.0, 0.82, 0.3, 0.6], additive: false });
             }
-            return;
         }
-        let Some((x, z)) = self.ground_hit else { return };
-        let size = (self.brush * 2 + 1) as f32;
-        let y = ground(x, z) + 0.06;
-        let color = if self.floorer.brush == NONE { [1.0, 0.35, 0.3, 0.4] } else { [0.95, 0.9, 0.75, 0.4] };
-        shapes.push(Shape { kind: ShapeKind::Rect { width: size, depth: size }, center: Vec3::new(x as f32 + 0.5, y, z as f32 + 0.5), color, additive: false });
     }
 }
 

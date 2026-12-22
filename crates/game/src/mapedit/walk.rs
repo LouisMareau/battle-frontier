@@ -1073,6 +1073,10 @@ impl MapEditor {
         for (part, alpha) in self.creature_faded() {
             faded(part, alpha);
         }
+        // the build tools' ghost: see-through, casting no shadow
+        for (key, m) in self.ghost_batches() {
+            out.push((key, gpu(&m.vertices), m.indices));
+        }
         (moving, out)
     }
 

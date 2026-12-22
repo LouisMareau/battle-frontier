@@ -24,6 +24,9 @@ use super::floors::UNSOLVED;
 use super::solve::Layer;
 use super::{hint, mark, section, warn, MapEditor};
 
+/// Why Remove does nothing on the ground.
+pub(super) const NOT_A_BLOCK: &str = "that's the ground, not a block";
+
 /// The face of a block or of the ground under the pointer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Hit {
@@ -43,7 +46,7 @@ impl Hit {
     }
 
     /// Where the tool works: the slab beside the face when adding, the block hit when removing.
-    fn target(&self, remove: bool) -> Option<(i32, i32, Level)> {
+    pub fn target(&self, remove: bool) -> Option<(i32, i32, Level)> {
         if remove {
             self.block.then_some(self.at)
         } else {
@@ -70,7 +73,13 @@ pub(super) struct BlockTool {
     /// something changed in this stroke (else its undo step is taken back)
     changed: bool,
     /// the places this stroke tried: gone over again, they're passed by quietly
-    done: HashSet<(i32, i32, Level)>,
+    pub done: HashSet<(i32, i32, Level)>,
+    /// the face and mode the status line last spoke for while hovering (`ghost_says`)
+    pub hover: Option<(Hit, bool, bool)>,
+    /// what it said then, taken back when the pointer moves to a place that's fine
+    pub said: Option<String>,
+    /// the ghost as drawn, fading out once gone (`ghost_tick`)
+    pub drawn: super::ghost::Drawn,
     /// whether there were unsaved changes before the stroke
     was_dirty: bool,
     /// the volume kit of the content it was made from
@@ -189,6 +198,7 @@ impl MapEditor {
         // along a top stays on that top, not on the blocks it just put
         let was = if self.stroke { self.undo.last().unwrap_or(&self.map) } else { &self.map };
         self.blocks.hit = pick(was, self.level_height, origin, dir).filter(|h| self.map.inside(h.at.0, h.at.1));
+        self.ghost_says();
         let Some(hit) = self.blocks.hit else { return };
         if pressed && hovered {
             self.blocks.was_dirty = self.dirty;
@@ -202,7 +212,7 @@ impl MapEditor {
         }
         let Some((x, z, s)) = hit.target(self.blocks.remove || self.blocks.pin) else {
             if pressed {
-                self.status = "Blocks: that's the ground, not a block".into();
+                self.status = format!("Blocks: {NOT_A_BLOCK}");
             }
             return;
         };
@@ -419,7 +429,7 @@ impl MapEditor {
         self.blocks.done.clear();
     }
 
-    /// The face under the pointer (red where the tool can't work), and the marked nodes.
+    /// The marked nodes (what's under the pointer is the ghost, `ghost_batches`).
     pub(super) fn blocks_shapes(&self, overlays: &mut Vec<Shape>) {
         let lh = self.level_height;
         // a node sits on the corner of its four cells, between its two slabs
@@ -428,30 +438,15 @@ impl MapEditor {
             overlays.push(Shape { kind: ShapeKind::Rect { width: 0.45, depth: 0.45 }, center, color: UNSOLVED, additive: false });
         }
         self.solve_shapes(ModuleLayer::Volume, overlays);
-        let Some(hit) = self.blocks.hit else { return };
-        let ok = match hit.target(self.blocks.remove || self.blocks.pin) {
-            Some((x, z, s)) if self.blocks.remove || self.blocks.pin => self.map.block_at(x, z, s).is_some(),
-            Some((x, z, s)) => self.map.inside(x, z) && !self.map.solid(x, z, s) && self.map.block_at(x, z, s).is_none() && self.map.diggable(x, z, &self.content).is_ok(),
-            None => false,
-        };
-        let color = if ok { [0.45, 0.85, 1.0, 0.5] } else { [1.0, 0.35, 0.3, 0.45] };
-        // the face: the cell and slab's middle, moved out half a size along the face's way
-        let (x, z, s) = hit.at;
-        let half = Vec3::new(0.5, lh / 2.0, 0.5);
-        let f = Vec3::new(hit.face[0] as f32, hit.face[1] as f32, hit.face[2] as f32);
-        let center = Vec3::new(x as f32 + 0.5, (s as f32 + 0.5) * lh, z as f32 + 0.5) + f * (half + Vec3::splat(0.02));
-        let (u, v) = match hit.face {
-            [_, 0, 0] => (Vec3::Z * half.z, Vec3::Y * half.y),
-            [0, _, 0] => (Vec3::X * half.x, Vec3::Z * half.z),
-            _ => (Vec3::X * half.x, Vec3::Y * half.y),
-        };
-        let (u, v) = (u * 0.94, v * 0.94);
-        overlays.push(Shape { kind: ShapeKind::Quad { corners: [-u - v, u - v, u + v, -u + v] }, center, color, additive: false });
     }
 
     /// What the checks read: the face under the pointer ("x,z,s;fx,fy,fz"), the blocks
-    /// ("x,z,s;…"), the volume pieces laid, the marked nodes.
+    /// ("x,z,s;…"), the volume pieces laid, the marked nodes, and the ghost (`Ghost::hook`) with
+    /// its drawn alpha.
     pub(super) fn blocks_hooks(&self) {
+        let ghost = self.blocks_ghost();
+        crate::platform::set_hook("ghost", &ghost.as_ref().map(|g| g.hook()).unwrap_or_default());
+        crate::platform::set_hook("ghostalpha", &format!("{:.2}", self.blocks.drawn.alpha));
         let hit = self.blocks.hit.map(|h| format!("{},{},{};{},{},{}", h.at.0, h.at.1, h.at.2, h.face[0], h.face[1], h.face[2]));
         crate::platform::set_hook("blockhit", &hit.unwrap_or_default());
         crate::platform::set_hook("blocks", &self.map.blocks.iter().map(|b| format!("{},{},{}", b.at[0], b.at[1], b.slab)).collect::<Vec<_>>().join(";"));
@@ -460,17 +455,65 @@ impl MapEditor {
     }
 }
 
+impl MapEditor {
+    /// The node a roof piece goes on: the corner of the block under the pointer nearest where
+    /// the pointer meets its face, at the block's slab (a piece laid there is the one under the
+    /// pointer); none off a block.
+    pub(super) fn roof_target(&self) -> Option<DualNode> {
+        let hit = self.blocks.hit.filter(|h| h.block)?;
+        let (x, z, s) = hit.at;
+        // where the ray meets the face: on its plane, along the face's axis
+        let (o, d) = self.last_ray?;
+        let lh = self.level_height;
+        let lo = Vec3::new(x as f32, s as f32 * lh, z as f32);
+        let hi = lo + Vec3::new(1.0, lh, 1.0);
+        let axis = hit.face.iter().position(|&f| f != 0)?;
+        let plane = if hit.face[axis] > 0 { hi[axis] } else { lo[axis] };
+        let p = if d[axis].abs() > 1e-6 { o + d * ((plane - o[axis]) / d[axis]) } else { (lo + hi) / 2.0 };
+        let cx = if p.x - x as f32 >= 0.5 { x + 1 } else { x };
+        let cz = if p.z - z as f32 >= 0.5 { z + 1 } else { z };
+        Some(DualNode { at: [cx, cz], slab: s })
+    }
+
+    /// The volume kit as last made for this content, else made now (not kept: `block_kit`
+    /// keeps it).
+    pub(super) fn volume_kit(&self) -> Option<Arc<Kit>> {
+        match &self.blocks.kit {
+            Some((of, kit)) if of.upgrade().is_some_and(|of| Arc::ptr_eq(&of, &self.content)) => Some(kit.clone()),
+            _ => world::volume::kit(&self.content).ok().map(Arc::new),
+        }
+    }
+}
+
+/// The kit's pieces that fit a node's blocks (their occupancy is its code), in the kit's order.
+pub(super) fn roof_fits(kit: &Kit, map: &WorldMap, node: DualNode) -> Vec<(String, u8, bool)> {
+    let code = world::volume::code(map, node);
+    kit.variants().iter().filter(|v| v.layer == ModuleLayer::Volume && v.occupancy == code).map(|v| (v.module.clone(), v.turn, v.flip)).collect()
+}
+
+/// The next piece for a node: of those that fit its blocks, the one after the piece laid
+/// there, wrapping round (the first when none of them is laid); none when none fits.
+pub(super) fn roof_next(kit: &Kit, map: &WorldMap, node: DualNode) -> Option<(String, u8, bool)> {
+    let fits = roof_fits(kit, map, node);
+    let laid = map.modules.iter().find(|p| p.layer == ModuleLayer::Volume && p.at == node.at && p.slab == node.slab);
+    // the laid piece as the kit keeps it (a turn it dropped as the same as another's)
+    let laid = laid.and_then(|p| kit.index_of(&p.module, p.turn, p.flip)).and_then(|v| kit.key(v)).map(|(m, t, f)| (m.to_string(), t, f));
+    let at = laid.and_then(|l| fits.iter().position(|f| *f == l));
+    let next = at.map_or(0, |i| (i + 1) % fits.len().max(1));
+    fits.get(next).cloned()
+}
+
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use std::path::Path;
 
-    fn game_content() -> Content {
+    pub(in super::super) fn game_content() -> Content {
         content::disk::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
     }
 
     /// An editor on the game's content (its starter kit), with a flat field of 12 by 10 open.
-    fn editor(c: Content) -> MapEditor {
+    pub(in super::super) fn editor(c: Content) -> MapEditor {
         let dir = std::env::temp_dir().join("battle-frontier-blocks");
         let mut ed = MapEditor::new(Arc::new(c), None, crate::platform::Files::new(dir.to_str().unwrap()));
         ed.map = WorldMap::new("blocks_field", "Blocks field", 12, 10, "grass");
@@ -483,12 +526,12 @@ mod tests {
     }
 
     /// Straight down onto a cell, from high above.
-    fn down(x: i32, z: i32) -> (Vec3, Vec3) {
+    pub(in super::super) fn down(x: i32, z: i32) -> (Vec3, Vec3) {
         (Vec3::new(x as f32 + 0.5, 30.0, z as f32 + 0.5), Vec3::NEG_Y)
     }
 
     /// A press, a drag along the rays given, and the release, as the view gives them.
-    fn stroke(ed: &mut MapEditor, rays: &[(Vec3, Vec3)]) {
+    pub(in super::super) fn stroke(ed: &mut MapEditor, rays: &[(Vec3, Vec3)]) {
         for (k, &(o, d)) in rays.iter().enumerate() {
             ed.blocks_input(o, d, true, k == 0, true);
         }
@@ -497,11 +540,11 @@ mod tests {
         ed.last_cell = None;
     }
 
-    fn click(ed: &mut MapEditor, ray: (Vec3, Vec3)) {
+    pub(in super::super) fn click(ed: &mut MapEditor, ray: (Vec3, Vec3)) {
         stroke(ed, &[ray]);
     }
 
-    fn blocks(ed: &MapEditor) -> Vec<(i32, i32, Level)> {
+    pub(in super::super) fn blocks(ed: &MapEditor) -> Vec<(i32, i32, Level)> {
         ed.map.blocks.iter().map(|b| (b.at[0], b.at[1], b.slab)).collect()
     }
 

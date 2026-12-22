@@ -146,15 +146,15 @@ the project the desktop game was started in;
 
 **Blocks** (key 9) builds with blocks, a cell and a level at a time, and the editor lays the walls, corners, roofs and stairs round them for you. It has two modes, **Add** and **Remove**.
 
-- **Add:** point at the face of a block or of the ground. A light blue square shows the face and where the block will go; click and the block goes against it. On a top it goes up, on a side it goes out. Drag to lay a run of blocks.
+- **Add:** point at the face of a block or of the ground. A ghost shows where the block will go: a see-through block in the game's toon look, hidden by what stands in front of it; click and the block goes against it. On a top it goes up, on a side it goes out. Drag to lay a run of blocks: the ghost shows the whole run before you let go. The ghost comes at once and is gone in 0.15 s once the pointer leaves. Remove's ghost is the blocks about to go, in amber, and the Ground tool's Floors brush shows its tile the same way (the tiles about to go, with "None").
 - **Remove:** click a block to take it out. Drag to take out each block the pointer crosses, at the height it is on. Clicking the ground does nothing.
-- **Red square:** the tool can't work there. Blocks go in open space only: not on water, a ramp, a building or the Abyss, not where a prop, a character, a floor or a jump stands in the way, and not past the map's levels. The status line says which. A refused click changes nothing and makes no undo step.
+- **Red:** the ghost turns red where the tool can't work. Blocks go in open space only: not on water, a ramp, a building or the Abyss, not where a prop, a character, a floor or a jump stands in the way, and not past the map's levels. The status line says which, as you point and when you click. A refused click changes nothing and makes no undo step; in a run, the red cells are skipped and the rest is laid. **Amber** on a block to add is a hint, not a refusal: it would hang more than a cell past what holds it up ("this hangs 2 cells; a post or a deck under it?"), and the click puts it all the same.
 - **One click or one drag is one undo step.** Undo puts the blocks and their pieces back exactly. A drag works on the blocks as they were when it began, so a run along a top stays on that top.
 - **What gets laid:** after each change only the pieces in a small area round it are laid again from the kit, and everything farther away stays as it was. The new pieces show at once. The map saves them with the blocks (`docs/maps.md`, **Volume layer: blocks and their pieces**).
 - **When the pieces can't be laid:** the old ones stay, their spots are marked in red, and the panel says how many. **Re-roll** lays the marked spots again with another seed (one undo step). The red marks are never saved. The starter kit can't fail, so this only shows up with a stricter kit (`docs/modules.md`).
 - **Detail:** railings and other small pieces follow your blocks and strokes: after a change they are laid again in a small area round it, inside the same undo step. **Re-roll detail** (under the Blocks and Strokes panels) lays every detail piece again another way and moves no block, stroke or wall; it is its own undo step (`docs/maps.md`, **Detail layer**).
 
-<!-- checked: dbc756f | crates/game/src/mapedit/blocks.rs, crates/game/src/mapedit.rs, crates/world/src/volume/window.rs -->
+<!-- checked: 039ad9c+work | crates/game/src/mapedit/blocks.rs, crates/game/src/mapedit/ghost.rs, crates/game/src/mapedit.rs, crates/world/src/lib.rs, crates/world/src/volume/window.rs -->
 
 ## Strokes
 

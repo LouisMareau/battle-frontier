@@ -22,6 +22,7 @@ node tools/frames.mjs [encounter]      # frame times of one encounter, second by
 node tools/perf.mjs [tile=4] [size=3840x2160]   # how fast it draws, uncapped: menu, map views, editing (a prop, strokes of each kind, an undo), walking, a battle; webgl=1 on WebGL 2, map=floor_test on the watercheck's sea and lake over floors 0 to -8 (the water's frame-time gate: docs/research/ocean-waves-baseline.md), vfx=2000 with 2000 glowing particles at the map's middle in the editor's scenes
 node tools/mapcheck.mjs [map=ID]       # drives the map editor (paint, levels, props, trees, undo, download)
 node tools/buildcheck.mjs              # drives the Build tool (footprint, doors, floors, confirm, walk in, turn, move)
+node tools/ghostcheck.mjs [--webgl]    # the build tools' ghost (hooks `ghost`, `ghostalpha`): Walls over the ground, red with the status line's reason over water, the Abyss, a prop and past the world's top level, a refused click making no block and no undo step, a held drag's whole run, Erase, faded out within 300 ms off the view, bluer and redder pixels than without it (skipped, saying so, when the frame comes out blank), the Floors brush's ghost refused only off the map; the Roof ghost skipped until the toolbar calls it; --webgl: on WebGL 2 (ANGLE=vulkan where D3D11 sits at the menu)
 node tools/tilecheck.mjs               # cell by cell: flooring, wall styles, a hole upstairs (walked up to)
 node tools/floorcheck.mjs              # floors laid with a set of tiles: a house's floor painted all over with the flagstones, every two cells side by side agreeing (each long slab whole), laid again another way, a slab put by hand staying as put, a long half put mirrored across the house's middle with the set laid round both; the grass out of doors laid so too (the Ground tool's Floors tab), a cell taken away, halves put with quarter turns round a corner picked on the map and with both mirrors, taken away all round and undone in one step; the tiles, turns, mirrored and hand-put ones in the download
 node tools/curvecheck.mjs              # the curves layer: paths with every junction kind, a walled yard, a fence with its posts, a river dug from a hill down to the sea, sockets mating along every chain, the ground under strokes kept and given back, a path changed touching nothing outside its window, a fence re-rolled, an anchored path and its gap report, a delete and one undo, the same strokes giving the same pieces, the game drawing them without running the solver
@@ -86,7 +87,7 @@ painted on its phase alone as before them (0)) and
 writes `data-state`, `data-round`, `data-fps`, `data-maxgap`, `data-cpu`, `data-cpupeak`,
 `data-draws`, `data-tris`, `data-shadowtris`, `data-culled`, `data-vfx` and `data-vfxalive` (the particle systems playing and their particles alive: in a battle, the editor and the overworld), `data-vfxplaced` (the systems a map's and its props' `vfx` lists play), `data-vfxsel` (the Effects tool's picked entry, its index, or empty), `data-tlvfxalive` (the particles alive in the Timeline panel's own systems), `data-vfxedit` (the record open in the Visual effects window), `data-vfxgpu` (the emitters the editor's systems simulate on the GPU), `data-pending` (the timing
 read in progress), and in the map editor `data-map`, `data-mapsize`, `data-tool`, `data-level`,
-`data-props`, `data-areas`, `data-dirty`, `data-buildings`, `data-build`, `data-draft`,
+`data-props`, `data-areas`, `data-dirty`, `data-buildings`, `data-build`, `data-draft`, `data-ghost` (the build tools' ghost under the pointer: `<kind>|<cells>|<refused>|<amber>`, the kind `walls`, `erase`, `floor` or `roof`, each cell `x,z,level` with `;` between; empty with no ghost), `data-ghostalpha` (how far the ghost is drawn, `1.00` shown to `0.00` faded out),
 `data-selection`, `data-walker`, `data-clip` (the clip the walker plays), `data-zones`, `data-links`, `data-roamers`, `data-roaming`,
 `data-pool`, `data-rooms` (a building's inside and outside while it's designed), `data-status`,
 `data-assets`, `data-folder`, `data-shown`, `data-dropped`, `data-models`, `data-requests`, `data-chunked`,
@@ -98,7 +99,7 @@ and the places of the buttons the checks press (`data-ui-*`) on `<body>`;
 `view:x,z,distance,yaw,pitch` points the editor's camera and `point:x,y,z` reports where a
 world point is on the screen (`data-point`): that's what the checks drive. `act:CLIP` has the walker play one of its clips once (`pickup`, `kick`, `throw`), held still till it's over.
 
-<!-- checked: afa5613+work | crates/game/src/app.rs, crates/game/src/mapedit/vfx_place.rs -->
+<!-- checked: 039ad9c+work | crates/game/src/app.rs, crates/game/src/mapedit/vfx_place.rs, crates/game/src/mapedit/blocks.rs, crates/game/src/mapedit/ghost.rs -->
 
 ## Checks and deployment
 
