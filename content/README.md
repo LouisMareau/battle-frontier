@@ -83,10 +83,12 @@ Big maps are chunk files: `data/maps/<id>.json` says `"chunk": 64` and lists its
 `terrains`, and `data/maps/<id>/<x>_<z>.json` holds each 64 × 64 square's cells as rows of
 numbers (terrain index, level, tree area, zone); a square with no file is blank.
 
-Levels go from the world's `min_level` (-20, the ocean floor) to its `max_level` (20 in code, unless the file says otherwise), both in
+Levels: the world's `max_level` is 60 (`settings/world.json`; the check refuses one above 61). In a map's rows a level is one character, 0-9 and a-z for 0 to 35 and A-Z for 36 to 61; chunk files hold the number. `maps/tower_hill.json` is the test map for the top (a hill and a seven-floor tower house), checked in the browser by `node tools/towercheck.mjs`. See `docs/maps.md`.
+
+Levels go from the world's `min_level` (-20, the ocean floor) to its `max_level` (60 in code, unless the file says otherwise), both in
 `data/settings/world.json` (a record without `min_level` gets -20). In map rows, 0-9 then a-z
-are as ever; -1 to -20 are `!#$%&()*+,-/:;<=>?@[` in that order, and `~` is the **Abyss**. In
-chunk files a level is its number, and the Abyss is -128. Maps made with 0 to 9 load and save
+are as ever (0 to 35), A-Z are 36 to 61; -1 to -20 are `!#$%&()*+,-/:;<=>?@[` in that order, and `~` is the **Abyss**. In
+chunk files a level is its number, and the Abyss is -128. Maps made with levels 0 to 35 load and save
 unchanged.
 
 Water shows the floor beneath it: the sea is at level 0, so a cell below 0 is seen through the

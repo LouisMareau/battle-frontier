@@ -404,6 +404,10 @@ impl MapEditor {
         if cells.iter().any(|c| taken.contains(c)) {
             problems.push("another building is already there".into());
         }
+        let top = content::building::floor_slab(&d.b, d.b.floors.len().max(1) - 1);
+        if top > self.max_level {
+            problems.push(format!("its top floor would stand on level {top}, over the world's top ({})", self.max_level));
+        }
         if !problems.is_empty() {
             self.status = format!("Not confirmed: {}", problems.join("; "));
             d.problems = problems;
@@ -1515,6 +1519,30 @@ mod tests {
         // read back: the railings on their floor as they were
         assert_eq!(world::WorldMap::from_record(&record).buildings[0].floors[1].railings, b.floors[1].railings);
         // (that drawing it lays nothing is the world crate's to show: `building_meshes`)
+    }
+
+    /// A tower of 7 floors (a floor two levels): its top floor over the world's top (60) isn't
+    /// confirmed, and says so; a level lower, on 60, it's on the map.
+    #[test]
+    fn a_tower_is_confirmed_only_with_its_top_floor_within_the_worlds_top() {
+        let mut ed = editor(content_with_the_railed_house(), false);
+        assert_eq!(ed.max_level, 60);
+        ed.map = world::WorldMap::new("hill", "Hill", 12, 10, "grass");
+        ed.start_building(None);
+        let d = ed.draft.as_mut().unwrap();
+        d.cells = (0..4).flat_map(|x| (0..3).map(move |z| (2 + x, 2 + z))).collect();
+        ed.open_design();
+        let d = ed.draft.as_mut().unwrap();
+        d.b.floors[0].tile = "flagstones_slab".into();
+        d.b.floors = vec![d.b.floors[0].clone(); 7];
+        d.b.level = 49;
+        ed.confirm_building();
+        assert!(ed.draft.is_some() && ed.map.buildings.is_empty(), "not confirmed");
+        assert!(ed.status.contains("its top floor would stand on level 61, over the world's top (60)"), "{}", ed.status);
+        ed.draft.as_mut().unwrap().b.level = 48;
+        ed.confirm_building();
+        assert!(ed.draft.is_none(), "{}", ed.status);
+        assert_eq!(content::building::floor_slab(&ed.map.buildings[0], 6), 60);
     }
 
     /// A floor of a set whose tiles can't fit (one rim, and a cell needs one on every side

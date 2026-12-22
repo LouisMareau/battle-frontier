@@ -2,7 +2,7 @@
   "id": "world",
   "character_height": 1.5,
   "level_padding": 0.5,
-  "max_level": 20,
+  "max_level": 60,
   "min_level": -20,
   "toon": {
     "bands": 4,

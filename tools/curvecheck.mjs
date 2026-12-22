@@ -131,9 +131,11 @@ const drawAll = async () => {
   await cmd('stroke:anchors,4,cell:2,16|cell:10,16');
 };
 
-// a saved map's cells: terrain ids, levels, voids by cell
+// a saved map's cells: terrain ids, levels, voids by cell (rows: 0-9, a-z, then A-Z for 36 to
+// 61; below 0 NEGATIVE's characters; '~' the Abyss)
 const NEGATIVE = '!#$%&()*+,-/:;<=>?@[';
-const level = (c) => (c === '~' ? -128 : NEGATIVE.includes(c) ? -(NEGATIVE.indexOf(c) + 1) : parseInt(c, 36));
+const LEVELS = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ';
+const level = (c) => (c === '~' ? -128 : NEGATIVE.includes(c) ? -(NEGATIVE.indexOf(c) + 1) : LEVELS.indexOf(c));
 const ground = (m) => {
   const cells = {};
   for (let z = 0; z < m.height; z++) {

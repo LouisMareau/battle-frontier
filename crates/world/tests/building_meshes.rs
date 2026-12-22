@@ -27,6 +27,8 @@ const PINNED: &[(&str, u64)] = &[
     // and railings' own, 0x4dad83b2f84c7269 with the floors' alone ported); re-pinned when every
     // wall, roof and floor tile went toon (0xccc488d3010325bc before)
     ("railed_house", 0x1a238577f4dd160e),
+    // the tower house of seven floors on a hill whose top is level 46, the world's top floors
+    ("tower_hill", 0x44dfe388a952526a),
 ];
 
 /// The solve counts are the crate's, so the tests that read them run one at a time.

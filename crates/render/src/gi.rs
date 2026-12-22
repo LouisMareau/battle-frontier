@@ -13,9 +13,12 @@ pub(crate) const FIELD: u32 = 256;
 /// directions, over an interval four times as long.
 pub(crate) const PROBES: u32 = 128;
 pub(crate) const CASCADES: usize = 4;
-/// The height pass's eye: this high over the ground's zero, seeing this far down.
-const EYE: f32 = 64.0;
-const FAR: f32 = 128.0;
+/// The height pass's eye: this high over the ground's zero, seeing this far down. Over the
+/// highest level a cell can hold (127) and under the lowest the world goes (-20), even at
+/// two units a level (the game's world is one), so a tower near the world's top and a pit at
+/// its bottom are both seen.
+const EYE: f32 = 256.0;
+const FAR: f32 = 320.0;
 /// Each cascade's ray step, in field texels: under the three a wall is made at least (so no
 /// step crosses one), the coarser ones longer.
 const STEP_TEXELS: [f32; CASCADES] = [1.0, 2.0, 2.0, 2.8];
@@ -52,18 +55,18 @@ pub(crate) struct Region {
 }
 
 impl Region {
-    /// Round the camera's target (where its middle ray meets the ground's zero, within 300
-    /// cells of the camera's foot; the foot itself when it looks up), `width` cells a side,
-    /// snapped to the finest probes' grid so the probes stand still in the world as the
-    /// camera moves.
-    pub(crate) fn around(view_proj: &Mat4, camera: Vec3, width: f32) -> Region {
+    /// Round the camera's target (where its middle ray meets the plane at `ground`, the
+    /// height it looks at, within 300 cells of the camera's foot; the foot itself when it
+    /// looks up or stands under that plane), `width` cells a side, snapped to the finest
+    /// probes' grid so the probes stand still in the world as the camera moves.
+    pub(crate) fn around(view_proj: &Mat4, camera: Vec3, width: f32, ground: f32) -> Region {
         let far = view_proj.inverse() * Vec4::new(0.0, 0.0, 1.0, 1.0);
         let foot = Vec2::new(camera.x, camera.z);
         let mut centre = foot;
         if far.w.abs() > 1e-9 {
             let dir = far.truncate() / far.w - camera;
-            if dir.y < -1e-4 {
-                let hit = camera + dir * (-camera.y / dir.y).min(1.0);
+            if dir.y < -1e-4 && camera.y > ground {
+                let hit = camera + dir * ((ground - camera.y) / dir.y).min(1.0);
                 centre = Vec2::new(hit.x, hit.z);
             }
         }
@@ -312,18 +315,18 @@ mod tests {
     fn the_region_lies_round_the_cameras_target_on_the_probes_grid() {
         let eye = Vec3::new(20.0, 30.0, 50.0);
         let view_proj = Mat4::perspective_rh(1.0, 1.5, 0.1, 400.0) * Mat4::look_at_rh(eye, Vec3::new(20.0, 0.0, 20.0), Vec3::Y);
-        let r = Region::around(&view_proj, eye, 64.0);
+        let r = Region::around(&view_proj, eye, 64.0, 0.0);
         assert_eq!(r.spacing(), 0.5);
         assert_eq!(r.texel(), 0.25);
         let centre = r.origin + Vec2::splat(32.0);
         assert!((centre - Vec2::new(20.0, 20.0)).length() < 0.75, "{centre}");
         assert!((r.origin / 0.5 - (r.origin / 0.5).round()).length() < 1e-4, "on the grid: {}", r.origin);
         // a little further: the same origin until a spacing is crossed
-        let moved = Region::around(&(view_proj * Mat4::from_translation(Vec3::new(-0.2, 0.0, 0.0))), eye + Vec3::new(0.2, 0.0, 0.0), 64.0);
+        let moved = Region::around(&(view_proj * Mat4::from_translation(Vec3::new(-0.2, 0.0, 0.0))), eye + Vec3::new(0.2, 0.0, 0.0), 64.0, 0.0);
         assert!((moved.origin - r.origin).length() <= 0.5 + 1e-4);
         // looking up: the camera's own foot
         let up = Mat4::perspective_rh(1.0, 1.5, 0.1, 400.0) * Mat4::look_at_rh(eye, eye + Vec3::new(0.0, 1.0, -1.0), Vec3::Y);
-        let r2 = Region::around(&up, eye, 64.0);
+        let r2 = Region::around(&up, eye, 64.0, 0.0);
         assert!((r2.origin + Vec2::splat(32.0) - Vec2::new(20.0, 50.0)).length() < 0.75);
         let top = r.top_view_proj();
         let project = |p: Vec3| {
@@ -334,5 +337,37 @@ mod tests {
         assert!((nw - Vec3::new(-1.0, 1.0, EYE / FAR)).length() < 1e-4, "{nw}");
         let se = project(Vec3::new(r.origin.x + 64.0, 5.0, r.origin.y + 64.0));
         assert!((se - Vec3::new(1.0, -1.0, (EYE - 5.0) / FAR)).length() < 1e-4, "{se}");
+    }
+
+    /// A tower near the world's top: the region lies round the camera's target up there, not
+    /// where its ray would meet the ground's zero far behind, and the height pass sees from
+    /// the highest level a cell holds down to the world's bottom.
+    #[test]
+    fn the_region_and_its_heights_reach_the_worlds_top() {
+        // level 60 at two units a level (twice the game's height), the camera following from
+        // behind and above
+        let target = Vec3::new(40.0, 120.0, 30.0);
+        let eye = target + Vec3::new(0.0, 14.0, 18.0);
+        let view_proj = Mat4::perspective_rh(1.0, 1.5, 0.1, 400.0) * Mat4::look_at_rh(eye, target, Vec3::Y);
+        let r = Region::around(&view_proj, eye, 64.0, target.y);
+        let centre = r.origin + Vec2::splat(32.0);
+        assert!((centre - Vec2::new(40.0, 30.0)).length() < 0.75, "{centre}");
+        // on the old plane the middle ray lands 150 cells behind the tower, and the tower out
+        let low = Region::around(&view_proj, eye, 64.0, 0.0);
+        assert!((low.origin + Vec2::splat(32.0) - Vec2::new(40.0, 30.0)).length() > 32.0);
+        // the camera under the plane: its own foot
+        let under = Region::around(&view_proj, eye, 64.0, 200.0);
+        assert!((under.origin + Vec2::splat(32.0) - Vec2::new(eye.x, eye.z)).length() < 0.75);
+        let top = r.top_view_proj();
+        let depth = |y: f32| {
+            let c = top * Vec3::new(centre.x, y, centre.y).extend(1.0);
+            c.z / c.w
+        };
+        // the highest a cell can stand (127), the world's top (60) and bottom (-20), in range
+        for level in [127.0, 60.0, 0.0, -20.0] {
+            let d = depth(level * 2.0);
+            assert!((0.0..=1.0).contains(&d), "level {level}: depth {d}");
+        }
+        assert!(depth(122.0) < depth(120.0), "higher is nearer the eye");
     }
 }

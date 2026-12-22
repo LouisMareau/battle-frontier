@@ -95,7 +95,7 @@ fn bad_ground_under_strokes_is_said() {
     let cases: Vec<(&str, Edit)> = vec![
         ("it has ground under strokes, so its format is 5", Box::new(|m| m.format = WFC_FORMAT)),
         ("under: the cell 0, 3: terrain \"mud\", no such terrain", Box::new(|m| m.under[0].terrain = "mud".into())),
-        ("under: the cell 0, 3: level 21: within levels -20 to 20", Box::new(|m| m.under[0].level = 21)),
+        ("under: the cell 0, 3: level 61: within levels -20 to 60", Box::new(|m| m.under[0].level = 61)),
         ("under: the cell 0, 3: the void 1 to 1", Box::new(|m| m.under[0].voids = vec![[1, 1]])),
         ("under: the cell 0, 3: the void -2 to 0", Box::new(|m| m.under[0].voids = vec![[-2, 0]])),
         ("under: the cell 0, 3: the void -3 to -2", Box::new(|m| m.under[0].voids = vec![[-5, -3], [-3, -2]])),

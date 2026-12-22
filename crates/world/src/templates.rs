@@ -121,10 +121,10 @@ fn unique(id: &str, taken: &mut HashSet<String>) -> String {
 }
 
 /// Puts a copy of a template down with its north-west corner on cell `at`. Refused when
-/// part of it would go off the map, or a building of it onto another building's cells.
-/// What it brings stands on its levels from the lowest ground there, kept within
-/// `min_level..=max_level`.
-pub fn stamp(map: &mut WorldMap, t: &Template, at: [i32; 2], min_level: Level, max_level: u8) -> Result<Stamped, String> {
+/// part of it would go off the map, a building of it onto another building's cells, or a
+/// building's top floor over `max_level`. What it brings stands on its levels from the
+/// lowest ground there, kept within `min_level..=max_level`.
+pub fn stamp(map: &mut WorldMap, t: &Template, at: [i32; 2], min_level: Level, max_level: Level) -> Result<Stamped, String> {
     let (w, h) = (t.size[0].max(1) as i32, t.size[1].max(1) as i32);
     if at[0] < 0 || at[1] < 0 || at[0] + w > map.width as i32 || at[1] + h > map.height as i32 {
         return Err(format!("{} doesn't fit there: part of it would go off the map", t.name));
@@ -136,7 +136,13 @@ pub fn stamp(map: &mut WorldMap, t: &Template, at: [i32; 2], min_level: Level, m
         }
     }
     let base = base_level(map, [at[0], at[1], w, h]);
-    let level = |l: Level| base.saturating_add(l).clamp(min_level, max_level.min(Level::MAX as u8) as Level);
+    let level = |l: Level| base.saturating_add(l).clamp(min_level, max_level);
+    for b in &t.buildings {
+        let top = content::building::floor_slab(&Building { level: level(b.level), ..b.clone() }, b.floors.len().max(1) - 1);
+        if top > max_level {
+            return Err(format!("{}: its {}'s top floor would stand on level {top}, over the world's top ({max_level})", t.name, b.name));
+        }
+    }
     let mut out = Stamped::default();
     // the ids it brings, made unique on this map
     let mut actor_ids: HashSet<String> = map.actors.iter().map(|a| a.id.clone()).collect();
@@ -175,6 +181,9 @@ pub fn stamp(map: &mut WorldMap, t: &Template, at: [i32; 2], min_level: Level, m
 mod tests {
     use super::*;
     use content::Floor;
+
+    /// The world's top, as the game's settings put it.
+    const TOP: Level = 60;
 
     fn map() -> (WorldMap, Content) {
         let mut content = Content::default();
@@ -222,7 +231,7 @@ mod tests {
         let (mut m, content) = map();
         let t = capture(&m, "square", "Square", [2, 2, 8, 6], &Picks::inside(&m, &content, [2, 2, 8, 6]));
         // on flat ground at level 0, twenty cells east
-        let s = stamp(&mut m, &t, [20, 12], -20, 9).expect("room there");
+        let s = stamp(&mut m, &t, [20, 12], -20, TOP).expect("room there");
         assert_eq!((s.props, s.buildings.len(), s.actors, s.events), (2, 1, 1, 1));
         let lamp = &m.props[3];
         assert_eq!((lamp.at, lamp.level, lamp.offset), ([22.5, 13.5], 0, [0.2, -0.1]));
@@ -238,12 +247,12 @@ mod tests {
         assert_eq!((step.id.as_str(), step.area, step.script.clone()), ("step_2", [21, 16, 2, 1], vec!["face bo_2 player".to_string()]));
         assert!(s.renamed.contains(&("bo".into(), "bo_2".into())) && s.renamed.contains(&("hut".into(), "hut_2".into())));
         // a second copy: ids go on counting
-        stamp(&mut m, &t, [20, 3], -20, 9).unwrap();
+        stamp(&mut m, &t, [20, 3], -20, TOP).unwrap();
         assert_eq!(m.actors.last().unwrap().id, "bo_3");
         // off the map, or on a building: refused, the map unchanged
         let before = (m.props.len(), m.buildings.len());
-        assert!(stamp(&mut m, &t, [25, 15], -20, 9).unwrap_err().contains("off the map"));
-        assert!(stamp(&mut m, &t, [21, 13], -20, 9).unwrap_err().contains("another building"));
+        assert!(stamp(&mut m, &t, [25, 15], -20, TOP).unwrap_err().contains("off the map"));
+        assert!(stamp(&mut m, &t, [21, 13], -20, TOP).unwrap_err().contains("another building"));
         assert_eq!((m.props.len(), m.buildings.len()), before);
     }
 
@@ -261,7 +270,7 @@ mod tests {
         let hole = m.index(21, 12).unwrap();
         m.level[hole] = content::ABYSS;
         assert_eq!(base_level(&m, [20, 12, 8, 6]), -3);
-        let s = stamp(&mut m, &t, [20, 12], -20, 9).unwrap();
+        let s = stamp(&mut m, &t, [20, 12], -20, TOP).unwrap();
         assert_eq!((m.props[3].level, m.buildings[s.buildings[0]].level), (-3, -2), "the lamp on the ground, the hut a level up as it was");
         // kept within the world's levels, below and above
         let mut low = map().0;
@@ -271,5 +280,35 @@ mod tests {
         let back = capture(&m, "again", "Again", [20, 12, 8, 6], &Picks::inside(&m, &content, [20, 12, 8, 6]));
         assert_eq!(back.buildings[0].level, 1);
         assert!(back.props.iter().all(|p| p.level == 0));
+    }
+
+    /// A tower of 7 floors (a floor two levels) goes down on a hill near the world's top while
+    /// its top floor stays within it; higher up it's refused, nothing put down.
+    #[test]
+    fn a_stamped_towers_top_floor_stays_within_the_worlds_top() {
+        assert_eq!(TOP as u8, content::Settings::default().max_level);
+        let (mut m, content) = map();
+        m.buildings[0].floors = vec![Floor::default(); 7];
+        let t = capture(&m, "square", "Square", [2, 2, 8, 6], &Picks::inside(&m, &content, [2, 2, 8, 6]));
+        let hill = |m: &mut WorldMap, level: Level| {
+            for z in 12..18 {
+                for x in 20..28 {
+                    let i = m.index(x, z).unwrap();
+                    m.level[i] = level;
+                }
+            }
+        };
+        // ground on 47: the tower a level up, on 48, its top floor on 60, the world's top
+        hill(&mut m, 47);
+        let s = stamp(&mut m, &t, [20, 12], -20, TOP).expect("within the top");
+        let tower = &m.buildings[s.buildings[0]];
+        assert_eq!((tower.level, content::building::floor_slab(tower, 6)), (48, 60));
+        // ground a level higher: its top floor would be on 61, refused, nothing put down
+        let mut high = map().0;
+        hill(&mut high, 48);
+        let before = (high.props.len(), high.buildings.len(), high.actors.len(), high.events.len());
+        let e = stamp(&mut high, &t, [20, 12], -20, TOP).unwrap_err();
+        assert_eq!(e, "Square: its Hut's top floor would stand on level 61, over the world's top (60)");
+        assert_eq!((high.props.len(), high.buildings.len(), high.actors.len(), high.events.len()), before);
     }
 }

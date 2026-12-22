@@ -13,7 +13,7 @@ the next row when one doesn't fit. Its
 **Menu** goes back to the main menu, to the **Content** (every
 record, both spaces) and to the **Test battles** (every encounter by region, to try it, with
 the party at its level or the AI on your side; a battle goes back to them), and shows the
-welcome again ("About the editor"). The tools and the level (-20 to the world's `max_level`, PageUp/PageDown or +/-; 0 is sea level, levels below it
+welcome again ("About the editor"). The tools and the level (-20 to the world's `max_level`, 60 in the game's world, and never above 61, the highest level a row can write; PageUp/PageDown or +/- step one level and stop at either end; 0 is sea level, levels below it
 are blue) are
 at the top of the **Toolbox** (on the left), the tool's settings under them. The level is one
 field on one line, left to right: a slider for the levels below 0, a down arrow, the level

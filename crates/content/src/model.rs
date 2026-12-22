@@ -884,7 +884,7 @@ pub struct Settings {
     pub character_height: f64,
     /// room above the character in a building's floor, in cells
     pub level_padding: f64,
-    /// the highest level a map can use
+    /// the highest level a map can use: at most `LEVEL_TOP`, the highest a row can write
     pub max_level: u8,
     /// the lowest level a map's ground can be at (below 0: the ocean floor); a cell can also
     /// be the Abyss (`ABYSS`), which has no floor at all
@@ -922,7 +922,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { id: "world".into(), character_height: 1.5, level_padding: 0.5, max_level: 20, min_level: -20, toon: Toon::default(), start: Start::default(), wind: Wind::default(), light: Radiance::default(), lifeforce: 100, lifeforce_ko_cap: 20, base_prospecting: 100, bag: BagSettings::default(), strokes: StrokeStyles::default() }
+        Settings { id: "world".into(), character_height: 1.5, level_padding: 0.5, max_level: 60, min_level: -20, toon: Toon::default(), start: Start::default(), wind: Wind::default(), light: Radiance::default(), lifeforce: 100, lifeforce_ko_cap: 20, base_prospecting: 100, bag: BagSettings::default(), strokes: StrokeStyles::default() }
     }
 }
 
@@ -2212,7 +2212,8 @@ pub struct Map {
     pub legend: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub terrain: Vec<String>,
-    /// the level of each cell's ground: 0-9, then a-z; below 0 and the Abyss: see `level_char`
+    /// the level of each cell's ground: 0-9, then a-z, then A-Z; below 0 and the Abyss: see
+    /// `level_char`
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub levels: Vec<String>,
     /// the open spaces dug under the cells' tops (see `Void`), row by row then by floor;
@@ -2982,6 +2983,11 @@ mod tests {
         assert_eq!(at(None, ABYSS, -1), ["elevation: nobody stands on the Abyss"]);
         assert_eq!(at(Some(true), 0, 2), ["elevation 0 to 2: underwater is below level 0, never reached"]);
         assert!(at(Some(true), -1, 2).is_empty(), "reached from -1");
+        // the world's own levels: up to its top, 60, not one more
+        let world = Settings::default();
+        let up_to = |hi| Condition { underwater: None, elevation: Some([0, hi]) }.problems(world.min_level, world.max_level);
+        assert!(up_to(60).is_empty());
+        assert_eq!(up_to(61), ["elevation 0 to 61: levels are -20 to 60"]);
     }
 
     /// Diving at a depth, the open water holds the creatures of every pool matching it, for the
@@ -3035,20 +3041,20 @@ mod tests {
 
     #[test]
     fn levels_below_0_and_the_abyss_have_their_characters() {
-        // 0-9 then a-z as ever, uppercase read as lowercase
-        assert_eq!((0..36).map(level_char).collect::<String>(), "0123456789abcdefghijklmnopqrstuvwxyz");
-        assert_eq!((char_level('7'), char_level('c'), char_level('C')), (Some(7), Some(12), Some(12)));
+        // 0-9 then a-z as ever, then A-Z up to the top: uppercase isn't read as lowercase
+        assert_eq!((0..=LEVEL_TOP).map(level_char).collect::<String>(), "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ");
+        assert_eq!((char_level('7'), char_level('c'), char_level('C'), char_level('Z')), (Some(7), Some(12), Some(38), Some(LEVEL_TOP)));
         // below 0 and the Abyss: each its own character, none a level or a "none" mark already
         let below: String = (-20..0).rev().map(level_char).collect();
         assert_eq!(below, "!#$%&()*+,-/:;<=>?@[");
         assert_eq!(level_char(ABYSS), '~');
-        for l in (-20..36).chain([ABYSS]) {
+        for l in (-20..=LEVEL_TOP).chain([ABYSS]) {
             assert_eq!(char_level(level_char(l)), Some(l), "level {l}");
         }
         assert!(below.chars().chain(['~']).all(|c| c != '.' && c.to_digit(36).is_none()));
         assert_eq!((char_level('.'), char_level('"'), char_level(' ')), (None, None, None));
         // past what a character can say: 0, as before
-        assert_eq!((level_char(-21), level_char(36)), ('0', '0'));
+        assert_eq!((level_char(-21), level_char(LEVEL_TOP + 1), level_char(Level::MAX)), ('0', '0', '0'));
     }
 
     #[test]
@@ -3077,6 +3083,34 @@ mod tests {
         // a square of the ocean floor alone isn't blank: it keeps its file
         let floor = Cells { level: vec![-1; 10], ..cells.clone() };
         assert_eq!(m.with_chunks(&floor).1.len(), 1);
+    }
+
+    /// Every level, from the world's lowest to the highest a row can write, and the Abyss: read
+    /// back the same from rows and from chunk files, and written the same again either way.
+    #[test]
+    fn every_level_round_trips_in_rows_and_chunks() {
+        let all: Vec<Level> = (Settings::default().min_level..=LEVEL_TOP).chain([ABYSS]).collect();
+        let n = all.len();
+        let mut m = Map { id: "tall".into(), width: n as u16, height: 1, ..Default::default() };
+        m.legend.insert("g".into(), "grass".into());
+        m.terrain = vec!["g".repeat(n)];
+        let cells = Cells { terrains: vec!["grass".into()], terrain: vec![0; n], level: all.clone(), area: vec![0; n], zone: vec![0; n], ..Default::default() };
+        // rows: one character a level, -20 to 61, then the Abyss
+        let rows = m.with_rows(&cells);
+        assert_eq!(rows.levels, ["[@?>=<;:/-,+*)(&%$#!0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ~"]);
+        let text = crate::to_text(&rows);
+        let back: Map = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.cells(&[]).level, all);
+        assert_eq!(crate::to_text(&back.with_rows(&back.cells(&[]))), text);
+        // chunks: the numbers, in two squares (83 cells across)
+        let (header, chunks) = back.with_chunks(&back.cells(&[]));
+        assert_eq!(chunks.len(), 2);
+        let texts: Vec<String> = chunks.iter().map(crate::to_text).collect();
+        let read: Vec<Chunk> = texts.iter().map(|t| serde_json::from_str(t).unwrap()).collect();
+        assert_eq!(header.cells(&read).level, all);
+        assert_eq!(header.with_chunks(&header.cells(&read)).1.iter().map(crate::to_text).collect::<Vec<_>>(), texts);
+        // and from the chunks back to rows: the very same text
+        assert_eq!(crate::to_text(&header.with_rows(&header.cells(&read))), text);
     }
 
     #[test]
@@ -3194,8 +3228,8 @@ pub struct UnderwaterPool {
     pub pools: BTreeMap<String, Vec<(String, u8)>>,
 }
 
-/// A cell's level (one step of elevation): 0 up to the world's `max_level`, below 0 down to
-/// its `min_level` (the ocean floor), or `ABYSS`.
+/// A cell's level (one step of elevation): 0 up to the world's `max_level` (`LEVEL_TOP` at
+/// most), below 0 down to its `min_level` (the ocean floor), or `ABYSS`.
 pub type Level = i8;
 
 /// The Abyss: a cell with no floor at all, never reachable by walking (kept for quests and
@@ -3405,8 +3439,16 @@ const NEGATIVE: &str = "!#$%&()*+,-/:;<=>?@[";
 /// The Abyss's row character.
 const ABYSS_CHAR: char = '~';
 
-/// A level as a map character: 0-9, then a-z; -1 to -20 as `NEGATIVE`'s characters, the
-/// Abyss as '~'.
+/// The row characters of levels 0, 1, ... `LEVEL_TOP`, in that order: 0-9 and a-z as ever
+/// (the editor only ever wrote those lowercase), then A-Z for 36 and up.
+const LEVELS: &str = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+
+/// The highest level a row can write ('Z'): a world's `max_level` is at most this, so any of
+/// its maps can be kept as rows or as chunks.
+pub const LEVEL_TOP: Level = 61;
+
+/// A level as a map character: 0-9, then a-z, then A-Z (to `LEVEL_TOP`); -1 to -20 as
+/// `NEGATIVE`'s characters, the Abyss as '~'.
 pub fn level_char(level: Level) -> char {
     if level == ABYSS {
         return ABYSS_CHAR;
@@ -3414,9 +3456,11 @@ pub fn level_char(level: Level) -> char {
     if level < 0 {
         return NEGATIVE.chars().nth((-(level as i32) - 1) as usize).unwrap_or('0');
     }
-    std::char::from_digit(level as u32, 36).unwrap_or('0')
+    LEVELS.chars().nth(level as usize).unwrap_or('0')
 }
 
+/// A map character's level, as `level_char` writes it (A-Z are 36 and up, not a-z again);
+/// none for a character that isn't one.
 pub fn char_level(c: char) -> Option<Level> {
     if c == ABYSS_CHAR {
         return Some(ABYSS);
@@ -3424,5 +3468,5 @@ pub fn char_level(c: char) -> Option<Level> {
     if let Some(i) = NEGATIVE.chars().position(|n| n == c) {
         return Some(-(i as Level) - 1);
     }
-    c.to_digit(36).map(|d| d as Level)
+    LEVELS.chars().position(|n| n == c).map(|i| i as Level)
 }

@@ -184,6 +184,7 @@ pub fn radiance_look(l: &content::Radiance) -> render::scene::Radiance {
         threshold: l.threshold.clamp(0.0, 64.0) as f32,
         gi: l.gi.clamp(0.0, 8.0) as f32,
         gi_range: l.gi_range.clamp(4.0, 256.0) as f32,
+        gi_ground: 0.0,
     }
 }
 
@@ -831,7 +832,7 @@ impl Stage {
     }
 
     fn lighting(&self) -> (Lighting, Vec3) {
-        lighting_at(self.hours, self.weather, Vec3::new(self.spot.x, 0.0, self.spot.z), 22.0)
+        lighting_at(self.hours, self.weather, Vec3::new(self.spot.x, 0.0, self.spot.z), 22.0, 0.0)
     }
 
     pub fn frame(&mut self, now: f64, viewport: egui::Rect) -> Frame {
@@ -1076,9 +1077,22 @@ pub fn lamps_at(hours: f32) -> f32 {
     }
 }
 
+/// How far back towards the sun its shadow's eye stands from the target: `back` as the day
+/// puts it, or further when something up to `above` over the target, anywhere in the
+/// shadow's square `radius` wide, would stand behind the eye and cast nothing (a tower near
+/// the world's top in a low sun). The sun's direction is taken no lower than 6 degrees.
+fn sun_back(dir: Vec3, back: f32, radius: f32, above: f32) -> f32 {
+    let dir = dir.normalize();
+    let up = dir.y.max(0.1);
+    // the square's lower edge leans `radius` times the sun's tilt down from the target
+    let reach = (above.max(0.0) + radius * (1.0 - up * up).sqrt()) / up;
+    back.max(reach + 1.0)
+}
+
 /// The light of a time of day and weather, with the sun's shadow covering `radius` around
-/// `target` (and fog starting past it); also the tint for pictures.
-pub fn lighting_at(hours: f32, weather: Option<WeatherKind>, target: Vec3, radius: f32) -> (Lighting, Vec3) {
+/// `target` (and fog starting past it), cast by everything up to `top` (the highest anything
+/// stands); also the tint for pictures.
+pub fn lighting_at(hours: f32, weather: Option<WeatherKind>, target: Vec3, radius: f32, top: f32) -> (Lighting, Vec3) {
     let p = day_light(hours);
     let pi = std::f32::consts::PI;
     let mut sky = p.sky;
@@ -1096,9 +1110,11 @@ pub fn lighting_at(hours: f32, weather: Option<WeatherKind>, target: Vec3, radiu
     // in steps (so a zoom doesn't change the shadow's texels each frame)
     let radius = 2f32.powf((radius.max(1.0).log2() * 4.0).ceil() / 4.0);
     let far = (radius / 22.0).max(1.0);
-    let sun_pos = target + p.sun_pos * far;
+    let back = p.sun_pos.length() * far;
+    let eye = sun_back(p.sun_pos, back, radius, top - target.y);
+    let sun_pos = target + p.sun_pos.normalize() * eye;
     let light_view = Mat4::look_at_rh(sun_pos, target, Vec3::Y);
-    let light_proj = Mat4::orthographic_rh(-radius, radius, -radius, radius, 1.0, 200.0 * far);
+    let light_proj = Mat4::orthographic_rh(-radius, radius, -radius, radius, 1.0, 200.0 * far + (eye - back));
     (
         Lighting {
             sun_dir: p.sun_pos.normalize(),
@@ -1120,6 +1136,30 @@ pub fn lighting_at(hours: f32, weather: Option<WeatherKind>, target: Vec3, radiu
 #[cfg(test)]
 mod day_tests {
     use super::*;
+
+    /// A tower near the world's top casts its shadow at any hour: from the ground under it,
+    /// its roof (128 units up: twice the world's top, one unit a level) stands inside the sun's box, between its near
+    /// and far planes, and so does the ground; with nothing high the box is the day's own.
+    #[test]
+    fn the_suns_shadow_reaches_the_worlds_top() {
+        let target = Vec3::new(10.0, 20.0, -5.0);
+        let top = 128.0;
+        for hours in [6.0, 7.0, 8.0, 12.0, 18.5, 0.0] {
+            let (l, _) = lighting_at(hours, None, target, 22.0, top);
+            for p in [Vec3::new(10.0, top, -5.0), Vec3::new(30.0, top, 15.0), Vec3::new(-10.0, top, -25.0), target, target - Vec3::Y * 40.0] {
+                let c = l.light_view_proj * p.extend(1.0);
+                let z = c.z / c.w;
+                assert!((0.0..=1.0).contains(&z), "{hours} h: {p} at depth {z}");
+            }
+        }
+        // nothing high under a high sun: the sun as far back as the day puts it
+        let (low, _) = lighting_at(12.0, None, target, 22.0, target.y);
+        let back = day_light(12.0).sun_pos.length();
+        let eye = low.light_view_proj.inverse() * glam::Vec4::new(0.0, 0.0, 0.0, 1.0);
+        let near = (eye.truncate() / eye.w - target).length();
+        assert!((near + 1.0 - back).abs() < 0.05 * back, "{near} {back}");
+        assert!(sun_back(Vec3::new(-50.0, 12.0, 25.0), 57.0, 22.0, 108.0) > 500.0, "a low sun, far back");
+    }
 
     #[test]
     fn the_light_follows_the_day() {

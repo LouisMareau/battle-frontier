@@ -1271,6 +1271,9 @@ mod tests {
     use super::*;
     use content::{Floor, Opening};
 
+    /// The world's top, as the game's settings put it.
+    const TOP: Level = 60;
+
     #[test]
     fn flooring_out_of_doors_is_one_tile_a_cell_kept_in_the_record() {
         let mut m = WorldMap::new("t", "Test", 6, 4, "grass");
@@ -1658,7 +1661,7 @@ mod tests {
         assert_eq!(NoDig::UnderWater.why(), "no hollows under water, only its floor goes down");
         // blocks and curve strokes still refuse the sea
         assert_eq!(m.diggable(1, 1, &c), Err(NoDig::Water));
-        assert_eq!(m.add_block(block(1, 1, -4), -20, 9, &c), Err(NoBlock::Cell(NoDig::Water)));
+        assert_eq!(m.add_block(block(1, 1, -4), -20, TOP, &c), Err(NoBlock::Cell(NoDig::Water)));
     }
 
     fn block(x: i32, z: i32, slab: Level) -> content::Block {
@@ -1684,10 +1687,10 @@ mod tests {
             // on the top, on a block, in a void; given back as put, kept in order
             let put = [block(9, 5, 2), block(1, 1, 2), block(1, 1, 3), block(4, 4, 0)];
             for b in &put {
-                assert_eq!(m.add_block(b.clone(), -20, 9, &c).as_ref(), Ok(b));
+                assert_eq!(m.add_block(b.clone(), -20, TOP, &c).as_ref(), Ok(b));
             }
             let brick = content::Block { style: "brick".into(), ..block(1, 1, 4) };
-            m.add_block(brick.clone(), -20, 9, &c).unwrap();
+            m.add_block(brick.clone(), -20, TOP, &c).unwrap();
             assert_eq!(m.blocks, [block(1, 1, 2), block(1, 1, 3), brick.clone(), block(4, 4, 0), block(9, 5, 2)]);
             assert_eq!(m.block_at(1, 1, 4), Some(&brick));
             assert_eq!(m.block_at(1, 1, 5), None);
@@ -1719,16 +1722,19 @@ mod tests {
         m.ramps.push(Ramp { at: [2, 0], ..Default::default() });
         m.buildings.push(Building { id: "hut".into(), at: [3, 0], level: 4, cells: vec!["#".into()], floors: vec![content::Floor::default()], ..Default::default() });
         m.dig(5, 2, 1, -20, &c).unwrap();
-        m.add_block(block(6, 3, 4), -20, 9, &c).unwrap();
+        m.add_block(block(6, 3, 4), -20, TOP, &c).unwrap();
         let before = m.clone();
-        let refused = |m: &mut WorldMap, x: i32, z: i32, s: Level| m.add_block(block(x, z, s), -20, 9, &c);
+        let refused = |m: &mut WorldMap, x: i32, z: i32, s: Level| m.add_block(block(x, z, s), -20, TOP, &c);
         for (x, why) in [(0, NoDig::Abyss), (1, NoDig::Water), (2, NoDig::Ramp), (3, NoDig::Building), (8, NoDig::Off)] {
             assert_eq!(refused(&mut m, x, 0, 4), Err(NoBlock::Cell(why)), "{x}");
         }
         assert_eq!(refused(&mut m, 4, 1, 3), Err(NoBlock::Ground), "the top slab");
         assert_eq!(refused(&mut m, 5, 2, 0), Err(NoBlock::Ground), "under a void");
         assert_eq!(refused(&mut m, 6, 3, 4), Err(NoBlock::Taken));
-        assert_eq!((refused(&mut m, 4, 1, 9), refused(&mut m, 4, 1, -21)), (Err(NoBlock::Beyond), Err(NoBlock::Beyond)));
+        assert_eq!((refused(&mut m, 4, 1, TOP), refused(&mut m, 4, 1, -21)), (Err(NoBlock::Beyond), Err(NoBlock::Beyond)));
+        // the top slab, its top the world's top, is in: on a copy
+        assert_eq!(TOP as u8, content::Settings::default().max_level);
+        assert!(refused(&mut m.clone(), 4, 1, TOP - 1).is_ok());
         // what stands in the slab: flooring and a jump's end on the top, a character on its level
         m.set_floor(4, 1, Some(("stone", 0, false)), false);
         m.jumps.push(content::Jump { from: [5, 1], to: [7, 1], one_way: false });
@@ -1761,7 +1767,7 @@ mod tests {
         m.level.fill(2);
         m.dig(3, 1, 0, -20, &c).unwrap();
         for b in [block(1, 1, 2), block(1, 1, 3), block(2, 1, 4), block(3, 1, 0)] {
-            m.add_block(b, -20, 9, &c).unwrap();
+            m.add_block(b, -20, TOP, &c).unwrap();
         }
         let at = |x: i32| m.footings(x, 1).collect::<Vec<_>>();
         // a column of two on the top: its top is the floor, the ground under it is covered
@@ -1790,7 +1796,7 @@ mod tests {
         let mut m = WorldMap::new("t", "Test", 6, 4, "grass");
         for x in 1..=3 {
             for b in [block(x, 1, 0), block(x, 2, 0), block(x, 2, 1)] {
-                m.add_block(b, -20, 9, &c).unwrap();
+                m.add_block(b, -20, TOP, &c).unwrap();
             }
         }
         let blocked = vec![false; 24];

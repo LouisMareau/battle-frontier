@@ -103,11 +103,14 @@ pub struct Radiance {
     /// camera's target (cells; a square twice that wide)
     pub gi: f32,
     pub gi_range: f32,
+    /// the height the camera's target stands at: the indirect light's square lies round
+    /// where the camera's middle ray meets it (a tower's top is far from the ground's zero)
+    pub gi_ground: f32,
 }
 
 impl Default for Radiance {
     fn default() -> Self {
-        Radiance { exposure: 1.0, filmic: false, bloom: 0.35, threshold: 1.0, gi: 1.0, gi_range: 32.0 }
+        Radiance { exposure: 1.0, filmic: false, bloom: 0.35, threshold: 1.0, gi: 1.0, gi_range: 32.0, gi_ground: 0.0 }
     }
 }
 
@@ -2379,7 +2382,7 @@ impl SceneRenderer {
         // the indirect light: the region round the camera's target, when there are cascades
         // to run and world maps to light
         let gi_region = match &self.gi {
-            Some(_) if self.quality.indirect && frame.radiance.gi > 0.0 && !self.worlds.is_empty() => Some(Region::around(&frame.view_proj, frame.camera_pos, 2.0 * frame.radiance.gi_range)),
+            Some(_) if self.quality.indirect && frame.radiance.gi > 0.0 && !self.worlds.is_empty() => Some(Region::around(&frame.view_proj, frame.camera_pos, 2.0 * frame.radiance.gi_range, frame.radiance.gi_ground)),
             _ => None,
         };
         // the clouds' shadows are the sun's: as strong as it is (a day's full, the moon's weak)

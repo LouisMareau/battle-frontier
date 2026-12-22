@@ -254,7 +254,7 @@ impl MapEditor {
             self.map.remove_block(x, z, s, &self.content)
         } else {
             let block = content::Block { at: [x, z], slab: s, style: String::new() };
-            self.map.add_block(block, self.min_level, self.max_level as Level, &self.content)
+            self.map.add_block(block, self.min_level, self.max_level, &self.content)
         };
         match out {
             Ok(_) => {
@@ -577,6 +577,33 @@ mod tests {
             ed.undo();
         }
         assert_eq!(saved(&ed), empty);
+    }
+
+    /// On ground at 59, a level under the world's top (60): a block in the top slab is added
+    /// and laid round, and the map saved so says nothing to the content check; one higher is
+    /// refused. At the bottom likewise: a block on ground at -20, the world's lowest.
+    #[test]
+    fn blocks_reach_the_worlds_top_and_bottom_and_the_check_takes_them() {
+        for (ground, name) in [(59, "the top"), (-20, "the bottom")] {
+            let mut ed = editor(game_content());
+            assert_eq!((ed.min_level, ed.max_level), (-20, 60));
+            ed.map.level.iter_mut().for_each(|l| *l = ground);
+            let lh = ed.level_height;
+            let above = |x: i32, z: i32| (Vec3::new(x as f32 + 0.5, 100.0 * lh, z as f32 + 0.5), Vec3::NEG_Y);
+            click(&mut ed, above(3, 4));
+            assert_eq!(blocks(&ed), [(3, 4, ground)], "{name}: {}", ed.status);
+            assert!(fully_laid(&ed), "{name}: {:?}", ed.map.modules);
+            let mut c = (*ed.content).clone();
+            c.maps.put(ed.map.records().0, content::Space::Content);
+            let said: Vec<String> = c.validate().into_iter().filter(|p| p.starts_with("maps/blocks_field")).collect();
+            assert!(said.is_empty(), "{name}: {said:?}");
+            if ground == 59 {
+                // on its top: slab 60, past the world's top
+                click(&mut ed, above(3, 4));
+                assert_eq!(blocks(&ed), [(3, 4, 59)]);
+                assert!(ed.status.ends_with("3, 4 level 60 not added, outside the world's levels"), "{}", ed.status);
+            }
+        }
     }
 
     /// The game's content and a lip along block tops, a detail piece (with its post).

@@ -7,7 +7,7 @@ What a map is made of and the rules of its world: cells, levels, ramps, jumps, d
 A map is a grid. Each cell has a terrain and the level its ground stands at; a level is one
 cell high: half a building's floor, which is the main character's height plus some room
 (`settings/world.json`: 1.5 + 0.5 cells), so floors of buildings stack on every other step. Cells are stored as rows of characters
-(`terrain` with a `legend`, `levels` as 0-9 then a-z, below 0 and the Abyss as symbols: see
+(`terrain` with a `legend`, `levels` as 0-9, then a-z, then A-Z (up to 61), below 0 and the Abyss as symbols: see
 **Levels below 0 and the Abyss** below, `areas` for tree areas), props as a
 list (`prop`, `at` in cells, `level`, `turn`, `scale`, `offset`, and a container's `item`: **Containers and gatherable items** below), the flooring out of doors as
 `floors` (each cell's `tile` and `turn`, `flip` for one mirrored, `by_hand` for one put by
@@ -43,7 +43,7 @@ it's kept in **chunk files** (the editor switches to them, and the content check
 record in rows). A big map is stored as **chunk files** instead: the record keeps its lists and says
 `"chunk": 64` with a `terrains` list, and the cells live in `data/maps/<id>/<x>_<z>.json`,
 one file per 64 × 64 square, as rows of numbers (the terrain's index in that list, with no
-limit, and the level as a number: -20 to 20, -128 for the Abyss) with the tree areas and zones
+limit, and the level as a number: -20 to 60, -128 for the Abyss) with the tree areas and zones
 the same way. A square with
 no file is blank, so a large, mostly empty world costs little; an edit touches few files. The
 editor reads either form and saves the one the map asks for ("Chunk files" in the inspector,
@@ -58,22 +58,21 @@ maps).
 
 **Levels below 0 and the Abyss.** The ground goes from the world's `min_level` (-20, the ocean
 floor) to its `max_level`, both set in `settings/world.json`; a record that doesn't say
-`min_level` gets -20, and one that doesn't say `max_level` gets 20 (the code's default, and
-what the game's world says). A level below 0 stands that many levels down, cliffs and ramps as above
+`min_level` gets -20, and one that doesn't say `max_level` gets 60 (the code's default, and
+what the game's world says; it was 20 before, too low for a seven-storey tower on a hill, a storey being two levels). The check refuses a `max_level` above 61, the highest level a row can write (`LEVEL_TOP`), and a building whose top floor stands above `max_level`. A level below 0 stands that many levels down, cliffs and ramps as above
 (a ramp can go from 0 down to -1; none goes down from the lowest level). A cell can also be
 the **Abyss**: a hole with no floor, kept for quests and zones to come. No ground, grass or
 trees are drawn on it: it reads as bottomless dark water (see below); the cliffs round it go straight down to four levels under the
 map's lowest ground (or under 0, if none is lower). Nobody walks onto it or out of it, no creature spawns on it, and the
 content check refuses anything put on it: a prop, an actor, a building, a flooring, a ramp, a
 jump's end, a link's treeline or the start of new games (zones, tree areas and events may
-cover it). In rows, 0-9 and a-z keep their meaning (A-Z reads as a-z) and the new levels
-have characters of their own:
+cover it). In rows, 0-9 and a-z keep their meaning (levels 0 to 35), the capitals A-Z are levels 36 to 61 (`A` is 36, `Y` is 60, `Z` is 61; they used to read as a-z, but the editor never wrote them, and no committed map has one), and the levels below 0 have characters of their own:
 
 | level | -1 | -2 | -3 | -4 | -5 | -6 | -7 | -8 | -9 | -10 | -11 | -12 | -13 | -14 | -15 | -16 | -17 | -18 | -19 | -20 | Abyss |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | row | `!` | `#` | `$` | `%` | `&` | `(` | `)` | `*` | `+` | `,` | `-` | `/` | `:` | `;` | `<` | `=` | `>` | `?` | `@` | `[` | `~` |
 
-In chunk files a level is its number, and the Abyss is -128. Maps made with levels 0 to 9
+In chunk files a level is its number, and the Abyss is -128. Maps made with levels 0 to 35
 need nothing done to them: they read and save as before, character for character (a test
 reads every map in `content/data/maps` and writes it back to the same text).
 

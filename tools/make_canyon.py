@@ -13,7 +13,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 W, H = 64, 256
 FLOOR = 1          # the corridor's level; the stream's bed a level under it
-TOP = 20           # the world's max_level: the gorge's rim
+TOP = 20           # the gorge's rim (the world's max_level was 20 when it was made; it is 60 now)
 rng = random.Random(20261221)
 
 

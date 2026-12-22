@@ -204,6 +204,21 @@ impl Camera {
     }
 }
 
+/// Fit and Home: the camera's height and distance over a map `w` by `h` cells, seen from the
+/// level it works on (`base`, world units) with what stands highest at `top`. A map whose top
+/// the view of its width already shows is seen from its level as ever; a taller one (a tower
+/// on a hill near the world's top) from half way up, far enough back that its top is in
+/// sight too (from 52 degrees up, the view's top edge passes a third of the distance over
+/// the target).
+fn fit_view(w: f32, h: f32, base: f32, top: f32) -> (f32, f32) {
+    let span = (top - base).max(0.0);
+    let across = (w.max(h * 1.4) * 1.25).clamp(12.0, 160.0);
+    if span * 3.2 <= across {
+        return (base, across);
+    }
+    (base + span / 2.0, across.max(span * 1.8).min(220.0))
+}
+
 struct NewMap {
     id: String,
     name: String,
@@ -224,7 +239,8 @@ struct Loading {
 pub struct MapEditor {
     content: Arc<Content>,
     level_height: f32,
-    max_level: u8,
+    /// the highest level ground can be at (the world's, no higher than a map's rows can write)
+    max_level: content::Level,
     /// the lowest level ground can be at (the world's)
     min_level: content::Level,
     map: WorldMap,
@@ -937,7 +953,7 @@ impl MapEditor {
         let chunked = entry.filter(|e| e.value.chunked()).map(|e| e.value.id.clone());
         let mut ed = MapEditor {
             level_height: world.level_height() as f32,
-            max_level: world.max_level,
+            max_level: world.max_level.min(content::LEVEL_TOP as u8) as content::Level,
             min_level: world.min_level,
             cam: Camera { target: Vec3::ZERO, yaw: 0.0, pitch: 52.0, distance: 40.0, zoom: 1.0 },
             hours: 12.0,
@@ -1243,10 +1259,19 @@ impl MapEditor {
 
     fn recentre(&mut self) {
         let (w, h) = (self.map.width as f32, self.map.height as f32);
-        self.cam.target = Vec3::new(w / 2.0, self.level as f32 * self.level_height, h / 2.0);
-        self.cam.distance = (w.max(h * 1.4) * 1.25).clamp(12.0, 160.0);
+        let (y, distance) = fit_view(w, h, self.level as f32 * self.level_height, self.map_top() as f32 * self.level_height);
+        self.cam.target = Vec3::new(w / 2.0, y, h / 2.0);
+        self.cam.distance = distance;
         self.cam.yaw = 0.0;
         self.cam.pitch = 52.0;
+    }
+
+    /// The highest level anything on the map reaches: its ground, and its buildings' roofs
+    /// (over their top floor).
+    fn map_top(&self) -> i32 {
+        let ground = self.map.level.iter().map(|&l| l as i32).max().unwrap_or(0);
+        let roofs = self.map.buildings.iter().map(|b| b.level as i32 + b.floors.len().max(1) as i32 * content::FLOOR_LEVELS as i32);
+        roofs.fold(ground, i32::max)
     }
 
     fn open(&mut self, id: &str) {
@@ -2037,7 +2062,12 @@ impl MapEditor {
         let reach = |axis: Vec3| (axis.x.abs() * w + axis.z.abs() * h) * 0.5;
         let across = (t * std::f32::consts::TAU / 150.0).sin() * reach(right) * 0.6;
         let along = (t * std::f32::consts::TAU / 410.0 + 1.3).sin() * reach(forward) * 0.3;
-        self.cam.target = middle + right * across + forward * along;
+        let target = middle + right * across + forward * along;
+        // at the height of the ground under it (the sea's top over water), gliding there: a
+        // hill or a tower near the world's top stays under the camera, not round it
+        let ground = self.map.level_at(target.x.floor() as i32, target.z.floor() as i32).map_or(0.0, |l| l.max(0) as f32 * self.level_height);
+        let y = if t == 0.0 { ground } else { self.cam.target.y + (ground - self.cam.target.y) * 0.02 };
+        self.cam.target = Vec3::new(target.x, y, target.z);
         crate::platform::set_hook("menucam", &format!("{:.3},{:.3},{:.1}", self.cam.target.x, self.cam.target.z, self.cam.yaw));
         self.begin_frame(ctx, rs, now);
         let rect = ctx.content_rect();
@@ -2597,7 +2627,7 @@ impl MapEditor {
         // the elevation field, on one line: below 0, one down, the level (back to 0), one up, above 0;
         // its sliders share the room the rest of the row (measured last frame) leaves, so the
         // row never widens the panel
-        let (min, max) = (self.min_level, self.max_level.min(content::Level::MAX as u8) as content::Level);
+        let (min, max) = (self.min_level, self.max_level);
         let sliders = (min < 0) as usize + (max > 0) as usize;
         let fixed_id = ui.id().with("level_field_fixed");
         let fixed = ui.data(|d| d.get_temp::<f32>(fixed_id)).unwrap_or(LEVEL_FIELD_FIXED);
@@ -3606,7 +3636,9 @@ impl MapEditor {
         let particles = drawn.batches;
         let gpu_particles = drawn.gpu;
         let radius = (self.cam.distance * 0.9).max(16.0);
-        let (mut light, tint) = lighting_at(self.hours, None, self.cam.target, radius);
+        // the sun's shadow cast by all up to the world's top, and a roof's few levels over it
+        let top = (self.max_level as f32 + 4.0) * self.level_height;
+        let (mut light, tint) = lighting_at(self.hours, None, self.cam.target, radius, top);
         let mut billboards = vec![];
         let mut shapes = vec![];
         let mut overlays = vec![];
@@ -3785,7 +3817,7 @@ impl MapEditor {
             see_through,
             ceiling: self.ceiling(now),
             pushers,
-            radiance: crate::stage::radiance_look(&self.light_settings()),
+            radiance: render::scene::Radiance { gi_ground: self.cam.target.y, ..crate::stage::radiance_look(&self.light_settings()) },
         }
     }
 
@@ -3807,6 +3839,26 @@ impl MapEditor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Fit on a flat map is as it always was; on a map with a tower near the world's top
+    /// (a roof 124 units up: level 62 at two units a level, twice the game's height) the camera lifts half way and backs off until
+    /// the roof is under the view's top edge, the ground still over its bottom edge.
+    #[test]
+    fn fit_sees_a_tower_near_the_worlds_top() {
+        assert_eq!(fit_view(40.0, 30.0, 0.0, 4.0), (0.0, 52.5));
+        let (y, d) = fit_view(40.0, 30.0, 0.0, 124.0);
+        assert_eq!(y, 62.0);
+        let cam = Camera { target: Vec3::new(20.0, y, 15.0), yaw: 0.0, pitch: 52.0, distance: d, zoom: 1.0 };
+        let vp = cam.view_proj(1.6);
+        let ndc = |p: Vec3| {
+            let c = vp * p.extend(1.0);
+            c.truncate() / c.w
+        };
+        for p in [Vec3::new(20.0, 124.0, 15.0), Vec3::new(20.0, 0.0, 15.0), Vec3::new(20.0, 124.0, 30.0), Vec3::new(20.0, 0.0, 0.0)] {
+            let n = ndc(p);
+            assert!(n.y.abs() < 1.0 && (0.0..1.0).contains(&n.z), "{p} at {n}");
+        }
+    }
 
     /// A container selected: its Holds picker lists the items that aren't droppable (a
     /// gathered one and one from neither), never a droppable one; a droppable one it holds
@@ -3846,7 +3898,7 @@ mod tests {
     fn the_elevation_field_shows_one_side_and_stops_at_the_ends() {
         assert_eq!(level_sliders(-7), [(-7, true), (1, false)]);
         assert_eq!(level_sliders(0), [(-1, false), (1, false)]);
-        assert_eq!(level_sliders(20), [(-1, false), (20, true)]);
+        assert_eq!(level_sliders(60), [(-1, false), (60, true)]);
         // the sliders share what's left of the row: full width when there's room, narrower in
         // a narrow panel, never under 16, one slider taking it all in a world with no depths
         assert_eq!(level_slider_width(400.0, 132.0, 2), 56.0);
@@ -3861,19 +3913,45 @@ mod tests {
         assert_eq!((ed.step_level(false), ed.step_level(true)), (-3, -2));
     }
 
+    /// The editor's top is the world's, no higher than a map's rows can write (61, 'Z'): a
+    /// world set higher (past what a level holds, even) stops there and never wraps round; a
+    /// cell at the world's top is saved as its own character, read back the same.
+    #[test]
+    fn the_editors_top_is_the_worlds_and_no_higher_than_a_row_writes() {
+        let with = |max_level: u8| {
+            let mut c = content::Content::default();
+            c.settings.put(content::Settings { max_level, ..Default::default() }, content::Space::Content);
+            MapEditor::new(Arc::new(c), None, crate::platform::Files::new(std::env::temp_dir().join("battle-frontier-top").to_str().unwrap()))
+        };
+        for (set, top) in [(60, 60), (61, 61), (100, 61), (255, 61)] {
+            let mut ed = with(set);
+            assert_eq!(ed.max_level, top, "{set}");
+            ed.level = top;
+            assert_eq!(ed.step_level(true), top, "{set}: no higher, no wrap");
+            ed.level = top - 1;
+            assert_eq!(ed.step_level(true), top);
+        }
+        let mut ed = jumps::tests::editor();
+        let i = ed.map.index(3, 2).unwrap();
+        ed.map.level[i] = 60;
+        let record = ed.map.records().0;
+        assert_eq!(record.levels[2].chars().nth(3), Some('Y'));
+        assert_eq!(world::WorldMap::from_record(&record).level[i], 60);
+    }
+
     /// The level keys go from the world's lowest level to its highest and never onto the Abyss;
     /// the Ground brush paints levels below 0 and the Abyss (not where something stands), saved
     /// as their row characters; the pointer finds ground below 0 and the Abyss's cells.
     #[test]
     fn the_ground_brush_paints_below_0_and_the_abyss() {
         let mut ed = jumps::tests::editor();
-        assert_eq!((ed.min_level, ed.max_level), (-20, 20));
+        assert_eq!((ed.min_level, ed.max_level), (-20, 60));
         ed.level = -19;
         ed.level = ed.step_level(false);
         assert_eq!(ed.level, -20);
         assert_eq!(ed.step_level(false), -20, "no lower than the world's lowest");
-        ed.level = 20;
-        assert_eq!(ed.step_level(true), 20, "no higher than the world's highest");
+        ed.level = 60;
+        assert_eq!(ed.step_level(true), 60, "no higher than the world's highest");
         // a level below 0, then the Abyss: the level picked stays a level
         (ed.set_level, ed.level, ed.brush) = (true, -1, 0);
         ed.paint_ground((8, 4));

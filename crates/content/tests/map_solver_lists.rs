@@ -505,8 +505,9 @@ fn bad_lists_and_a_stale_module_are_said() {
         ("modules: volume node [3, 1] slab 1: flipped, but \"pillar\" isn't to be mirrored (its \"mirror\")", Box::new(|m| m.modules[2] = ModulePut { flip: true, ..laid("pillar", 3, 1, 1, 0) })),
         ("modules: volume node [3, 1] slab 1: turn 4: 0 to 3", Box::new(|m| m.modules[2].turn = 4)),
         ("modules: volume node [3, 1] slab 1: \"rail\" is a stroke module", Box::new(|m| m.modules[2].module = "rail".into())),
-        ("modules: volume node [3, 1] slab 19: a node's two slabs are within levels -20 to 20", Box::new(|m| m.modules[2].slab = 19)),
-        ("the block at 1, 1 slab 20: blocks are within levels -20 to 20", Box::new(|m| m.blocks[3].slab = 20)),
+        ("modules: volume node [3, 1] slab 60: a node is on slabs -21 to 59 (round blocks within levels -20 to 60)", Box::new(|m| m.modules[2].slab = 60)),
+        ("modules: volume node [3, 1] slab -22: a node is on slabs -21 to 59 (round blocks within levels -20 to 60)", Box::new(|m| m.modules[2].slab = -22)),
+        ("the block at 1, 1 slab 60: blocks are within levels -20 to 60", Box::new(|m| m.blocks[3].slab = 60)),
         // the cell 2, 0 is 4 levels up: slab 3 is its ground, slab 4 is open above it
         ("the block at 2, 0 slab 3 is in the ground (the cell's top is 4): a block fills open space", Box::new(|m| {
             m.blocks.extend([block(2, 0, 3), block(2, 0, 4)]);
@@ -531,6 +532,12 @@ fn bad_lists_and_a_stale_module_are_said() {
             p.len() == 1 && p[0].starts_with(&format!("maps/hillside: {word}")),
             "{word}:\n{p:#?}"
         );
+    }
+    // up to the world's top: a block on slab 59 reaches level 60, and its node there too (air
+    // over it); at the bottom a block on -20 has its node on -21
+    assert!(with(&|m: &mut Map| m.blocks[3].slab = 59).is_empty(), "{:?}", with(&|m: &mut Map| m.blocks[3].slab = 59));
+    for slab in [58, 59, -21] {
+        assert!(with(&|m: &mut Map| m.modules[2].slab = slab).is_empty(), "{slab}: {:?}", with(&|m: &mut Map| m.modules[2].slab = slab));
     }
     // a detail record's place is in half cells: twice the width and height is on the map
     let off = |x: i32, z: i32| -> Vec<String> {

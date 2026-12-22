@@ -993,6 +993,9 @@ impl Content {
         }
         for s in self.settings.iter() {
             out.extend(s.toon.problems().into_iter().map(|e| format!("settings/{}: toon: {e}", s.id)));
+            if s.max_level as i32 > LEVEL_TOP as i32 {
+                out.push(format!("settings/{}: max_level {}: at most {LEVEL_TOP}, the highest level a map's rows can write", s.id, s.max_level));
+            }
             if s.lifeforce == 0 {
                 out.push(format!("settings/{}: lifeforce 0: 1 to 255 (100: a gauge of 100)", s.id));
             }
@@ -1308,8 +1311,11 @@ impl Content {
             if p.turn > 3 {
                 out.push(format!("{at}: {name}: turn {}: 0 to 3", p.turn));
             }
-            if p.layer == ModuleLayer::Volume && ((p.slab as i32) < lo || p.slab as i32 + 2 > hi) {
-                out.push(format!("{at}: {name}: a node's two slabs are within levels {lo} to {hi}"));
+            // a node is round the blocks under and over its corner, its slab one under theirs:
+            // a block on the lowest slab has its node a slab lower, one on the top slab its node
+            // there with only air over it
+            if p.layer == ModuleLayer::Volume && ((p.slab as i32) < lo - 1 || p.slab as i32 + 1 > hi) {
+                out.push(format!("{at}: {name}: a node is on slabs {} to {} (round blocks within levels {lo} to {hi})", lo - 1, hi - 1));
             }
         }
         let used = |layer: ModuleLayer| {
@@ -1596,6 +1602,8 @@ impl Content {
             }
             if b.level == ABYSS || !world.cell_level_ok(b.level) {
                 out.push(format!("{at}: building \"{}\" on level {}", b.id, b.level));
+            } else if let Some(top) = b.floors.len().checked_sub(1).map(|f| floor_slab(b, f)).filter(|&l| l as i32 > world.max_level as i32) {
+                out.push(format!("{at}: building \"{}\": floor {} stands on level {top}: floors are within levels {} to {}", b.id, b.floors.len(), world.min_level, world.max_level));
             }
         }
         // the flooring out of doors: floor tiles, on the map's cells, one to a cell
@@ -2189,9 +2197,9 @@ pub fn from_bundles(bundles: &[&str]) -> Content {
 mod tests {
     use super::*;
 
-    /// Every map of the game (rows and chunks, levels 0 to 9) reads to its cells and writes
-    /// back, from those cells, to the very same text: maps made before levels went below 0
-    /// need nothing done to them.
+    /// Every map of the game (rows and chunks) reads to its cells and writes back, from those
+    /// cells, to the very same text: maps made before levels went below 0, or above 35 (A-Z in
+    /// rows), need nothing done to them.
     #[test]
     fn the_games_maps_write_back_as_they_were() {
         use std::path::Path;
@@ -2230,7 +2238,8 @@ mod tests {
     }
 
     /// Cell levels are the world's `min_level` to `max_level` or the Abyss, in rows and in
-    /// chunks; nothing stands or starts on the Abyss.
+    /// chunks, its `max_level` no higher than a row can write; nothing stands or starts on the
+    /// Abyss.
     #[test]
     fn levels_out_of_range_and_things_on_the_abyss_are_said() {
         let mut c = Content::default();
@@ -2244,22 +2253,35 @@ mod tests {
             c.maps.put(m.clone(), Space::Content);
             c.validate().into_iter().filter(|p| p.starts_with("maps/deep")).collect::<Vec<_>>()
         };
-        // -20 to 20 (k) and the Abyss: nothing said
-        m.levels = vec!["[!9k".into(), "~~00".into()];
+        // -20 to 60 (Y) and the Abyss: nothing said
+        m.levels = vec!["[!9Y".into(), "~~00".into()];
         assert!(said(&c, &m).is_empty(), "{:?}", said(&c, &m));
-        // past 20 (l), a character that isn't a level (.)
-        for row in ["l000", ".000"] {
+        // past 60 (Z), a character that isn't a level (.)
+        for row in ["Z000", ".000"] {
             let bad = Map { levels: vec![row.into(), "0000".into()], ..m.clone() };
-            assert_eq!(said(&c, &bad), ["maps/deep: levels must be -20 to 20, or the Abyss"], "{row}");
+            assert_eq!(said(&c, &bad), ["maps/deep: levels must be -20 to 60, or the Abyss"], "{row}");
         }
         // a world whose ground stops at 0: -1 is out
         let mut shallow = c.clone();
         shallow.settings.put(Settings { min_level: 0, ..Default::default() }, Space::Content);
-        assert_eq!(said(&shallow, &m), ["maps/deep: levels must be 0 to 20, or the Abyss"]);
-        // a world that tops out at 9: 20 is out
+        assert_eq!(said(&shallow, &m), ["maps/deep: levels must be 0 to 60, or the Abyss"]);
+        // a world that tops out at 9: 60 is out
         let mut low = c.clone();
         low.settings.put(Settings { max_level: 9, ..Default::default() }, Space::Content);
         assert_eq!(said(&low, &m), ["maps/deep: levels must be -20 to 9, or the Abyss"]);
+        // a world that tops out at 20, as before: k (20) is in, K (46) isn't read as k any more
+        let mut old = c.clone();
+        old.settings.put(Settings { max_level: 20, ..Default::default() }, Space::Content);
+        let row = |r: &str| Map { levels: vec![r.into(), "~~00".into()], ..m.clone() };
+        assert!(said(&old, &row("[!9k")).is_empty(), "{:?}", said(&old, &row("[!9k")));
+        assert_eq!(said(&old, &row("[!9K")), ["maps/deep: levels must be -20 to 20, or the Abyss"]);
+        // a world as high as a row can write: Z (61) is in; one higher can't be written, so said
+        let settings = |c: &Content| c.validate().into_iter().filter(|p| p.starts_with("settings/")).collect::<Vec<_>>();
+        let mut top = c.clone();
+        top.settings.put(Settings { max_level: LEVEL_TOP as u8, ..Default::default() }, Space::Content);
+        assert!(said(&top, &row("[!9Z")).is_empty() && settings(&top).is_empty(), "{:?}", settings(&top));
+        top.settings.put(Settings { max_level: LEVEL_TOP as u8 + 1, ..Default::default() }, Space::Content);
+        assert_eq!(settings(&top), ["settings/world: max_level 62: at most 61, the highest level a map's rows can write"]);
         // on the Abyss (0, 1 and 1, 1): a prop, an actor, the start of new games
         let mut on = m.clone();
         on.props.push(Placed { prop: "rock".into(), at: [0.5, 1.5], ..Default::default() });
@@ -2272,7 +2294,7 @@ mod tests {
         for word in ["\"rock\" is on the Abyss at 0, 1", "actor \"diver\" is on the Abyss at 1, 1", "the start of new games is on the Abyss at 1, 1"] {
             assert!(p.iter().any(|s| s.contains(word)), "{word}: {p:?}");
         }
-        // chunks: numbers, -128 the Abyss; -21 and 21 said
+        // chunks: numbers, -128 the Abyss; -21 and 61 said
         let root = std::env::temp_dir().join(format!("bf_levels_{}", std::process::id()));
         let maps = root.join("content/data/maps");
         std::fs::create_dir_all(maps.join("deep")).unwrap();
@@ -2284,14 +2306,36 @@ mod tests {
             std::fs::write(maps.join("deep/0_0.json"), to_text(&chunk(levels))).unwrap();
             disk::check_chunks(&root, &cc)
         };
-        let p = check(vec![vec![-20, -1, 9, 20], vec![ABYSS, ABYSS, 0, 0]]);
+        let p = check(vec![vec![-20, -1, 9, 60], vec![ABYSS, ABYSS, 0, 0]]);
         assert_eq!(p.len(), 3, "the prop, the actor and the start on the Abyss: {p:?}");
         assert!(p.iter().all(|s| s.contains("on the Abyss")), "{p:?}");
-        for bad in [-21, 21] {
+        for bad in [-21, 61] {
             let p = check(vec![vec![bad, 0, 0, 0], vec![0; 4]]);
-            assert_eq!(p, ["maps/deep: chunk 0_0.json: levels must be -20 to 20, or the Abyss (-128)"], "{bad}");
+            assert_eq!(p, ["maps/deep: chunk 0_0.json: levels must be -20 to 60, or the Abyss (-128)"], "{bad}");
         }
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A building's floors stand within the world's levels, its top floor as well as its ground
+    /// floor: a tower of 7 floors on a hill at 48 has its top floor on 60, the world's top; one
+    /// level higher, its top floor on 61 is said; its ground floor past the top, that alone.
+    #[test]
+    fn a_buildings_top_floor_stands_within_the_worlds_levels() {
+        let mut c = Content::default();
+        c.terrains.put(Terrain { id: "grass".into(), pattern: "grass".into(), walk: "walk".into(), ..Default::default() }, Space::Content);
+        let mut m = Map { id: "hill".into(), name: "Hill".into(), width: 2, height: 1, ..Default::default() };
+        m.legend.insert("g".into(), "grass".into());
+        m.terrain = vec!["gg".into()];
+        m.levels = vec!["MM".into()];
+        let said = |level: Level, floors: usize| {
+            let mut c = c.clone();
+            let tower = Building { id: "tower".into(), level, cells: vec!["#".into()], floors: vec![Floor::default(); floors], ..Default::default() };
+            c.maps.put(Map { buildings: vec![tower], ..m.clone() }, Space::Content);
+            c.validate().into_iter().filter(|p| p.contains("on level")).collect::<Vec<_>>()
+        };
+        assert!(said(48, 7).is_empty(), "{:?}", said(48, 7));
+        assert_eq!(said(49, 7), ["maps/hill: building \"tower\": floor 7 stands on level 61: floors are within levels -20 to 60"]);
+        assert_eq!(said(61, 1), ["maps/hill: building \"tower\" on level 61"]);
     }
 
     /// A tall terrain growing grass props: none said of it when all is well; a prop that isn't
@@ -2621,7 +2665,7 @@ mod tests {
             said(&c, "spawns/"),
             [
                 "spawns/west_shores: underwater pool 1: condition: elevation -1 to -3: the least first",
-                "spawns/west_shores: underwater pool 2: condition: elevation -21 to -4: levels are -20 to 20",
+                "spawns/west_shores: underwater pool 2: condition: elevation -21 to -4: levels are -20 to 60",
                 "spawns/west_shores: underwater pool 3: \"dusk\" isn't morning, day or night",
                 "spawns/west_shores: underwater pool 3: creature \"ghost\", no such creature",
                 "spawns/west_shores: underwater pool 3: condition: elevation 0 to 2: underwater is below level 0, never reached",
