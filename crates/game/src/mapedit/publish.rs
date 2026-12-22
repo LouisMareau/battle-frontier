@@ -1675,11 +1675,28 @@ mod tests {
         }
     }
 
-    fn folder(name: &str) -> PathBuf {
+    /// A test's own folder in the temp dir (`folder`), removed when the test ends, failed or not.
+    struct Folder(PathBuf);
+
+    impl std::ops::Deref for Folder {
+        type Target = PathBuf;
+
+        fn deref(&self) -> &PathBuf {
+            &self.0
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn folder(name: &str) -> Folder {
         let dir = std::env::temp_dir().join(format!("battle-frontier-publish-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        dir
+        Folder(dir)
     }
 
     fn write(root: &Path, rel: &str, bytes: &[u8]) {

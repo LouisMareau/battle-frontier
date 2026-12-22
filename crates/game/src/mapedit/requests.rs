@@ -5849,6 +5849,18 @@ mod tests {
         std::fs::remove_dir_all(&root).ok();
     }
 
+    /// `r` saved, its file's time later than before: the watch knows a change by the files'
+    /// times, and a save in the same tick of the clock as the window's own write just before it
+    /// would look like none.
+    fn save_anew(root: &Path, r: &ModelRequest) {
+        let path = record_path(root, &r.id);
+        let before = disk::modified(&path);
+        save(root, r).unwrap();
+        if let Some(t) = before.filter(|&t| disk::modified(&path) == Some(t)) {
+            std::fs::File::options().write(true).open(&path).unwrap().set_modified(t + std::time::Duration::from_millis(1)).unwrap();
+        }
+    }
+
     #[test]
     fn grass_and_environment_ask_for_variants_and_one_made_makes_them() {
         let root = scratch("variants");
@@ -5877,7 +5889,7 @@ mod tests {
         assert!(marked("uiRequestVary").is_none(), "how they differ, once there are some");
         let mut grass = read(&root, "meadow_tuft").unwrap();
         grass.variants = 2;
-        save(&root, &grass).unwrap();
+        save_anew(&root, &grass);
         req.watch(1.0e9);
         frame_with(&ctx, &mut req, vec![]);
         click(&ctx, &mut req, "uiRequestVary");
@@ -5894,7 +5906,7 @@ mod tests {
         let mut made = read(&root, "meadow_tuft").unwrap();
         (made.kind, made.status, made.prop, made.variants) = (Kind::Prop, Status::Done, "meadow_tuft".into(), 0);
         made.variant_props = vec!["meadow_tuft_variant_2".into()];
-        save(&root, &made).unwrap();
+        save_anew(&root, &made);
         req.watch(2.0e9);
         frame_with(&ctx, &mut req, vec![]);
         frame_with(&ctx, &mut req, vec![]);
@@ -5905,7 +5917,7 @@ mod tests {
         assert!(req.desk().launched.is_empty(), "none asked for: nothing started");
         // three: run_claude.py on it, from its model
         made.variants = 3;
-        save(&root, &made).unwrap();
+        save_anew(&root, &made);
         req.watch(3.0e9);
         frame_with(&ctx, &mut req, vec![]);
         click(&ctx, &mut req, "uiRequestMakeVariants");

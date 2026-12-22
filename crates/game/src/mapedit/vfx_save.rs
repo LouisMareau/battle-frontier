@@ -130,17 +130,9 @@ impl MapEditor {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+    use crate::mapedit::tests::test_root;
     use crate::mapedit::vfx_graph::{Intent, Item};
     use crate::mapedit::vfx_view::{self, Edit, Place};
-
-    /// The tests that write share one root for the process (as the asset tests: GAME_ROOT is one
-    /// for the process), each with ids of its own.
-    fn test_root() -> std::path::PathBuf {
-        let root = std::env::temp_dir().join(format!("bf-editor-tests-{}", std::process::id()));
-        std::fs::create_dir_all(root.join("content/data/props")).unwrap();
-        std::env::set_var("GAME_ROOT", &root);
-        root
-    }
 
     fn frame(ctx: &egui::Context, ed: &mut MapEditor) {
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0));
@@ -154,7 +146,7 @@ mod tests {
     /// and the panel draws the same graph, laid out where it was left.
     #[test]
     fn a_system_made_and_saved_reloads_as_it_was_drawn() {
-        let root = test_root();
+        let root = test_root("a_system_made_and_saved_reloads_as_it_was_drawn");
         let ctx = egui::Context::default();
         crate::title::install_fonts(&ctx);
         let mut ed = MapEditor::new(Arc::new(content::Content::default()), None, crate::platform::Files::new("."));
@@ -201,13 +193,12 @@ mod tests {
         for place in [Place::System, Place::Emitter(emitter)] {
             assert_eq!(vfx_view::view(&Doc::System(again.clone()), &place, &back), vfx_view::view(&Doc::System(made.clone()), &place, &ed.content));
         }
-        std::fs::remove_file(file).ok();
     }
 
     /// A shared emitter changed in the panel is saved where it lives (its space, emitters/).
     #[test]
     fn a_shared_emitter_is_saved_in_its_space() {
-        let root = test_root();
+        let root = test_root("a_shared_emitter_is_saved_in_its_space");
         let mut c = content::Content::default();
         c.emitters.put(serde_json::from_value(serde_json::json!({ "id": "saved_embers", "max_particles": 8 })).unwrap(), Space::Temporary);
         let mut ed = MapEditor::new(Arc::new(c), None, crate::platform::Files::new("."));
@@ -221,6 +212,5 @@ mod tests {
         ed.save_vfx_now();
         let file = root.join("temporary/data/emitters/saved_embers.json");
         assert_eq!(std::fs::read_to_string(&file).unwrap(), content::to_text(&e));
-        std::fs::remove_file(file).ok();
     }
 }

@@ -4091,6 +4091,49 @@ mod tests {
         assert_eq!(ed.frame(0.0, rect).shapes.len(), before);
     }
 
+    /// The tests' turns with GAME_ROOT (`test_root`).
+    #[cfg(not(target_arch = "wasm32"))]
+    static GAME_ROOT_TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// A test's root (`test_root`): its folder, and its turn with GAME_ROOT.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) struct Root {
+        path: std::path::PathBuf,
+        _turn: std::sync::MutexGuard<'static, ()>,
+    }
+
+    /// Where a test that saves writes: a folder of its own in the temp dir,
+    /// `bf-editor-tests-<pid>-<name>` (an empty `content/data/props` in it), GAME_ROOT pointed at
+    /// it. GAME_ROOT is one for the process, so the tests holding a root take turns: the next one
+    /// waits until this one is dropped at its test's end (failed or not), its folder with it.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn test_root(name: &str) -> Root {
+        // (a test that fails in its turn leaves the lock poisoned: the others still take theirs)
+        let turn = GAME_ROOT_TURN.lock().unwrap_or_else(|e| e.into_inner());
+        let path = std::env::temp_dir().join(format!("bf-editor-tests-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(path.join("content/data/props")).unwrap();
+        std::env::set_var("GAME_ROOT", &path);
+        Root { path, _turn: turn }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    impl std::ops::Deref for Root {
+        type Target = std::path::PathBuf;
+
+        fn deref(&self) -> &std::path::PathBuf {
+            &self.path
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    impl Drop for Root {
+        fn drop(&mut self) {
+            // the folder first; the turn goes after, with the guard
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
+    }
+
     /// A folder of its own under build/tests, for files written as the editor writes them.
     fn scratch(name: &str) -> std::path::PathBuf {
         let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../build/tests").join(format!("mapedit-{name}-{}", std::process::id()));

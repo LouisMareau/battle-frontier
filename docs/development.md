@@ -5,7 +5,9 @@ How to build, run and check the game, the desktop flags and browser hooks the ch
 ## Running it
 
 Needs Rust (stable, with the `wasm32-unknown-unknown` target), [Trunk](https://trunkrs.dev)
-for the web build, Node 22+ and a Chrome for the checks. Build output goes to `build/` (set in `.cargo/config.toml`, with 8 parallel jobs).
+for the web build, Node 22+ and a Chrome for the checks. Build output goes to `build/` (set in `.cargo/config.toml`, with 8 parallel jobs). The editor tests that save into the project folder each point `GAME_ROOT` at a folder of their own under the system's temp folder (`bf-editor-tests-<pid>-<test>`, removed when the test ends, failed or not) and take turns through a shared lock, so `cargo test -p engine-game` is safe in parallel. A new test that saves this way takes its folder from `test_root(name)` in the tests of `crates/game/src/mapedit.rs`, not one of its own.
+
+<!-- checked: 8fd1084+work | crates/game/src/mapedit.rs, crates/game/src/mapedit/assets.rs, crates/game/src/mapedit/vfx_save.rs -->
 
 ```bash
 cargo run -p engine-content --bin content -- check   # what's in content/ and temporary/, every broken reference

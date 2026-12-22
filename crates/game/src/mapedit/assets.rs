@@ -2168,17 +2168,8 @@ fn snapshot(root: &std::path::Path) -> Vec<(std::path::PathBuf, std::time::Syste
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Where the tests that write go: one folder in the temp dir for the process (GAME_ROOT
-    /// is one for the process: each test setting its own would race the others), each test
-    /// with props of its own.
     #[cfg(not(target_arch = "wasm32"))]
-    fn test_root() -> std::path::PathBuf {
-        let root = std::env::temp_dir().join(format!("bf-editor-tests-{}", std::process::id()));
-        std::fs::create_dir_all(root.join("content/data/props")).unwrap();
-        std::env::set_var("GAME_ROOT", &root);
-        root
-    }
+    use crate::mapedit::tests::test_root;
 
     /// A prop renamed from the editor: the open map's placed props follow, the picked prop
     /// and the loaded model too, its record is written under its new id and the old one is
@@ -2187,7 +2178,7 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn a_prop_renamed_in_the_editor_follows_everywhere() {
-        let root = test_root();
+        let root = test_root("a_prop_renamed_in_the_editor_follows_everywhere");
         let mut c = content::Content::default();
         c.props.put(Prop { id: "rock".into(), name: "Rock".into(), ..Default::default() }, Space::Content);
         content::disk::save(&root, Space::Content, c.props.get("rock").unwrap()).unwrap();
@@ -2212,7 +2203,7 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn a_prop_deleted_in_the_editor_goes_from_everywhere() {
-        let root = test_root();
+        let root = test_root("a_prop_deleted_in_the_editor_goes_from_everywhere");
         let mut c = content::Content::default();
         c.props.put(Prop { id: "stone".into(), name: "Stone".into(), ..Default::default() }, Space::Content);
         content::disk::save(&root, Space::Content, c.props.get("stone").unwrap()).unwrap();
@@ -2265,7 +2256,7 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn items_and_drops_changed_in_the_editor_are_saved() {
-        let root = test_root();
+        let root = test_root("items_and_drops_changed_in_the_editor_are_saved");
         let mut ed = MapEditor::new(Arc::new(drops_fixture()), None, crate::platform::Files::new("."));
         ed.refresh_edits(1000.0);
         ed.change_item("sprig", |i| i.price = 12);
