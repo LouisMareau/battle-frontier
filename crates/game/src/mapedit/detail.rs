@@ -1,6 +1,7 @@
-//! The auto-detail layer in the editor (`world::detail_layer`): the Blocks tool, the stroke
-//! edits and the Build, Dig and Ground tools lay the detail round what they changed again in
-//! their own undo step (`relay_detail`; a Dig or Ground stroke does it once, when it ends).
+//! The auto-detail layer in the editor (`world::detail_layer`): the Build tool's blocks and
+//! old-style buildings, the stroke edits and the Dig and Ground tools lay the detail round what
+//! they changed again in their own undo step (`relay_detail`; a Dig or Ground stroke does it
+//! once, when it ends).
 //! Editing a terrain record itself (its pattern) lays nothing: the next edit or Re-roll detail
 //! does. Re-roll detail lays every detail piece and railing again from a new detail seed, one
 //! undo step that moves no block, stroke or wall. With detail switched off (the Solve section)

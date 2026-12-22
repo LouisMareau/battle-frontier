@@ -70,7 +70,8 @@ impl MapEditor {
             return false;
         }
         // the layer's header (its seed and the solver's version) before anything is laid, as
-        // the Blocks tool's: a map with strokes keeps one, and loses it with its last stroke
+        // the volume layer's (the Build tool's blocks): a map with strokes keeps one, and loses
+        // it with its last stroke
         let layer = ModuleLayer::Stroke.name();
         if !self.map.strokes.is_empty() {
             self.map.wfc.entry(layer.to_string()).or_insert(Wfc { seed: FIRST_SEED, v: content::WFC_VERSION }).v = content::WFC_VERSION;

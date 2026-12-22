@@ -1,5 +1,5 @@
 //! What the editor says about the map's solves (decision D2, docs/research/wfc-feedback-and-harness.md),
-//! shared by the Blocks and Strokes tools: the failed solves said in words (`SolveReport`, the
+//! shared by the Build and Strokes tools: the failed solves said in words (`SolveReport`, the
 //! newest first, their culprit ringed on the map), the places whose laid piece doesn't fit
 //! marked unsolved again from the map itself on opening it, an undo or a redo (`unfit`), the
 //! three layers' solves switched off and on (volumes, curves, detail: the editor's, not saved),
@@ -260,7 +260,7 @@ impl MapEditor {
         n
     }
 
-    /// The Solve section, under the Blocks and Strokes panels: the layers' switches, the failed
+    /// The Solve section, under the Build and Strokes panels: the layers' switches, the failed
     /// solves said, and what's pinned.
     pub(super) fn solve_panel(&mut self, ui: &mut egui::Ui) {
         section(ui, "Solve");
@@ -323,7 +323,7 @@ impl MapEditor {
     }
 
     /// The checks' solve commands (`solve:`): `off,<layer>` and `on,<layer>` (volumes, curves,
-    /// detail), `reroll` (the Blocks tool's Re-roll), `pin,x,z,s` and `unpin,x,z,s` (the volume
+    /// detail), `reroll` (the Build panel's Re-roll), `pin,x,z,s` and `unpin,x,z,s` (the volume
     /// pieces round a block, one undo step). None while playing: the game never solves.
     pub fn solve_command(&mut self, arg: &str) {
         if self.play {

@@ -206,7 +206,7 @@ The game's kit, in `content/data/modules/` beside the sample modules, is meant f
 2. **Decorate.** Copy a plain module's blocks into a new file, give it `tags` on the faces that should only meet the same word (`"west": "house", "east": "house"`), a `weight`, and a mesh. A tagged face mates only a face with the same word or a face with none, so the plain module keeps the kit closed.
 3. **Make the model** (a placeholder by `make_module_meshes.py`, the kit's look by `make_block_kit.py`, or a `.glb` in the node's cube), then `content -- format` and `content -- check`.
 4. **Read the check** (the table above). `has no mate` means a decorated face has no partner: add one or fix the tag.
-5. **Try it** in the editor: Blocks tool, build something, and see which pieces come out.
+5. **Try it** in the editor: Build tool (key 5), build something, and see which pieces come out.
 6. A **stairs** piece needs `"stairs": true` with low `1111` and high a turn of `0011`.
 
 ### Write a recipe

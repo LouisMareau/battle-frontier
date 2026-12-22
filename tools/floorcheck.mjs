@@ -135,6 +135,7 @@ try {
 
   // 1. a house of 4 by 3 cells (its corner at 8, 6)
   await browser.key('5');
+  await press('uiOldBuilding'); // a footprint-and-floors building: the Build panel's Old-style building
   for (const z of [6.5, 7.5, 8.5]) {
     await browser.drag([await at(8.5, 0, z), await at(9.5, 0, z), await at(10.5, 0, z), await at(11.5, 0, z)]);
   }

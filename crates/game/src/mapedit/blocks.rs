@@ -1,13 +1,17 @@
-//! The Blocks tool: the volume layer's blocks (`WorldMap::blocks`), put and taken away a cell
-//! and a slab at a time. Add puts a block against the face under the pointer (a block's or the
-//! ground's): on a top it goes up, on a side it goes out; a drag lays a run of them. Remove takes
-//! out the block under the pointer, or each one a drag crosses. After each change the pieces
-//! round it are laid again (`world::volume::window::relay`: a small window, the rest of the
-//! map's pieces as they were) and drawn at once. When a window can't be laid (decision D2), its
-//! old pieces stay, its nodes are marked in red, the status and the Solve section say why (the
-//! culprit ringed) and Re-roll lays them again from the next seed. Pin marks the pieces round a
-//! block as put by hand: the solves round them leave them be. A click or a drag is one undo
-//! step; one that changed nothing makes none.
+//! The Build tool's blocks: the volume layer's blocks (`WorldMap::blocks`), put and taken away by
+//! gestures (`Gesture`). With Walls, a press on the ground, or on a block's top lying on the
+//! working level's plane, drags a rectangle footprint on that plane, one slab thick; a press on a
+//! block's top elsewhere puts a block on it, or dragged up raises that top and the tops reached
+//! from it side to side by whole slabs (the working level going up to the new top); a press on a
+//! side puts a block against it, or drags a run along the pointer's path. Erase takes out the
+//! block under the pointer, or each one a drag crosses. A gesture changes nothing till it's let
+//! go: then it's done at once, the pieces round all it changed laid again in one window
+//! (`world::volume::window::relay`, the rest of the map's pieces as they were) and drawn. When a
+//! window can't be laid (decision D2), its old pieces stay, its nodes are marked in red, the
+//! status and the Solve section say why (the culprit ringed) and Re-roll lays them again from
+//! the next seed. Alt (with Walls) marks the pieces round a block, or each one a drag crosses, as
+//! put by hand: the solves round them leave them be. A gesture is one undo step; one that
+//! changes nothing makes none, and Esc drops one under way.
 
 use std::collections::HashSet;
 use std::sync::{Arc, Weak};
@@ -22,7 +26,7 @@ use world::WorldMap;
 
 use super::floors::UNSOLVED;
 use super::solve::Layer;
-use super::{hint, mark, section, warn, MapEditor};
+use super::{mark, warn, MapEditor};
 
 /// Why Remove does nothing on the ground.
 pub(super) const NOT_A_BLOCK: &str = "that's the ground, not a block";
@@ -55,35 +59,191 @@ impl Hit {
     }
 }
 
-/// The Blocks tool's state.
+/// What the Build tool's clicks on the map do: its places. Walls and Erase are the blocks' Add
+/// and Remove; the others arrive in later steps.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum BuildPlace {
+    #[default]
+    Walls,
+    Floor,
+    Openings,
+    Roof,
+    Erase,
+}
+
+impl BuildPlace {
+    pub const ALL: [BuildPlace; 5] = [BuildPlace::Walls, BuildPlace::Floor, BuildPlace::Openings, BuildPlace::Roof, BuildPlace::Erase];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            BuildPlace::Walls => "Walls",
+            BuildPlace::Floor => "Floor",
+            BuildPlace::Openings => "Doors and windows",
+            BuildPlace::Roof => "Roof",
+            BuildPlace::Erase => "Erase",
+        }
+    }
+
+    /// Its name in the checks' hook.
+    pub fn key(self) -> &'static str {
+        match self {
+            BuildPlace::Walls => "walls",
+            BuildPlace::Floor => "floor",
+            BuildPlace::Openings => "openings",
+            BuildPlace::Roof => "roof",
+            BuildPlace::Erase => "erase",
+        }
+    }
+
+    /// Its button's mark, for the checks.
+    pub fn mark(self) -> &'static str {
+        match self {
+            BuildPlace::Walls => "uiBuildWalls",
+            BuildPlace::Floor => "uiBuildFloor",
+            BuildPlace::Openings => "uiBuildOpenings",
+            BuildPlace::Roof => "uiBuildRoof",
+            BuildPlace::Erase => "uiBuildErase",
+        }
+    }
+
+    /// It works on the blocks (Walls, Erase): the pointer picks their faces.
+    pub fn on_blocks(self) -> bool {
+        matches!(self, BuildPlace::Walls | BuildPlace::Erase)
+    }
+
+    /// Why it can't be picked yet, if it can't.
+    pub(super) fn arriving(self) -> Option<&'static str> {
+        match self {
+            BuildPlace::Openings => Some("Arriving with the openings card"),
+            _ => None,
+        }
+    }
+}
+
+/// The blocks' state, under the Build tool.
 #[derive(Default)]
 pub(super) struct BlockTool {
-    /// takes blocks out (else puts them)
-    pub remove: bool,
-    /// pins the pieces round blocks, or unpins them (else Add or Remove)
+    /// what a click does; kept for the editor's life, whatever tool or map is picked meanwhile
+    pub place: BuildPlace,
+    /// pins the pieces round blocks, or unpins them (with Walls, instead of adding)
     pub pin: bool,
-    /// this stroke pins (else unpins): as the first block's pieces weren't (were)
-    pin_to: bool,
+    /// Alt was held as this stroke began: with Walls, it pins (or unpins) too
+    pub alt: bool,
     /// the face under the pointer
     pub hit: Option<Hit>,
+    /// the gesture under way: pressed, not let go yet (nothing it plans is done till then)
+    pub gesture: Option<Gesture>,
     /// the nodes whose pieces couldn't be laid (their old ones stay): the editor's, not saved
     pub unsolved: Vec<DualNode>,
     /// the nodes of the window last laid: what Re-roll lays again when none is marked
     pub last: Vec<DualNode>,
-    /// something changed in this stroke (else its undo step is taken back)
-    changed: bool,
-    /// the places this stroke tried: gone over again, they're passed by quietly
-    pub done: HashSet<(i32, i32, Level)>,
-    /// the face and mode the status line last spoke for while hovering (`ghost_says`)
+    /// the face and mode (Erase, pinning) the status line last spoke for while hovering
+    /// (`ghost_says`)
     pub hover: Option<(Hit, bool, bool)>,
     /// what it said then, taken back when the pointer moves to a place that's fine
     pub said: Option<String>,
     /// the ghost as drawn, fading out once gone (`ghost_tick`)
     pub drawn: super::ghost::Drawn,
-    /// whether there were unsaved changes before the stroke
-    was_dirty: bool,
     /// the volume kit of the content it was made from
     kit: Option<(Weak<Content>, Arc<Kit>)>,
+}
+
+/// A gesture of Walls or Erase under way: pressed, not let go yet. It changes nothing till it's
+/// let go (`blocks_stroke_ends`): then all it plans (`planned_by`) is done at once, one undo step,
+/// the pieces round all of it laid in one window; one that changes nothing leaves no step.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Gesture {
+    /// Walls, pressed on the ground's top, on a block's top lying on the working level's plane,
+    /// or on that plane where nothing is in front of it: the rectangle from the pressed cell to
+    /// the pointer's on the plane of what was pressed, one slab thick (`slab`, the one over
+    /// it), going up or down with the working level stepped meanwhile (`level`: as it was)
+    Footprint { from: (i32, i32), to: (i32, i32), slab: Level, level: Level },
+    /// Walls, pressed on the top of block `top` off that plane: a block on it (a click), or
+    /// the tops reached from it side to side in its slab (`tops`, it first) raised by `up` whole
+    /// slabs, a slab for every level height the pointer rises up the upright plane through the
+    /// pressed point `at`, facing the view (`facing`, horizontal); `rose` once it has, so that
+    /// back down to none it does nothing
+    Raise { top: (i32, i32, Level), tops: Vec<(i32, i32)>, at: Vec3, facing: Vec3, up: u32, rose: bool },
+    /// Walls, pressed on a side or an underside (a block's, or the ground's): a block against
+    /// the face, or a run along the pointer's path in the slab beside the face under it
+    Run { cells: Vec<(i32, i32, Level)> },
+    /// Erase: every block the pointer crosses, at the height it's on
+    Erase { cells: Vec<(i32, i32, Level)> },
+    /// Walls with Alt (or Pin): the pieces round every block the pointer crosses pinned, or
+    /// unpinned (`to`: as the first block's pieces weren't, or were, all pinned)
+    Pin { to: Option<bool>, cells: Vec<(i32, i32, Level)> },
+}
+
+impl Gesture {
+    /// Its name in the checks' hook.
+    pub fn key(&self) -> &'static str {
+        match self {
+            Gesture::Footprint { .. } => "footprint",
+            Gesture::Raise { .. } => "raise",
+            Gesture::Run { .. } => "run",
+            Gesture::Erase { .. } => "erase",
+            Gesture::Pin { .. } => "pin",
+        }
+    }
+}
+
+/// The cells of the rectangle with corners `a` and `b`, a row at a time.
+fn rectangle(a: (i32, i32), b: (i32, i32)) -> impl Iterator<Item = (i32, i32)> {
+    let (x0, x1, z0, z1) = (a.0.min(b.0), a.0.max(b.0), a.1.min(b.1), a.1.max(b.1));
+    (z0..=z1).flat_map(move |z| (x0..=x1).map(move |x| (x, z)))
+}
+
+/// The tops in slab `s` reached side to side from the block at `(x, z, s)`, it first: the blocks
+/// of that slab with none on them, each once.
+fn connected_top(map: &WorldMap, (x, z, s): (i32, i32, Level)) -> Vec<(i32, i32)> {
+    let top = |x: i32, z: i32| map.block_at(x, z, s).is_some() && s.checked_add(1).is_some_and(|up| map.block_at(x, z, up).is_none());
+    if !top(x, z) {
+        return vec![];
+    }
+    let (mut out, mut seen) = (vec![(x, z)], HashSet::from([(x, z)]));
+    let mut k = 0;
+    while let Some(&(cx, cz)) = out.get(k) {
+        k += 1;
+        for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+            let next = (cx + dx, cz + dz);
+            if top(next.0, next.1) && seen.insert(next) {
+                out.push(next);
+            }
+        }
+    }
+    out
+}
+
+impl BlockTool {
+    /// Takes blocks out (else puts them, or pins).
+    pub(super) fn erase(&self) -> bool {
+        self.place == BuildPlace::Erase
+    }
+
+    /// Pins the pieces round blocks (or unpins them): Pin, or Walls with Alt held.
+    pub(super) fn pinning(&self) -> bool {
+        self.pin || (self.alt && self.place == BuildPlace::Walls)
+    }
+}
+
+/// The node of the volume layer nearest the point where a ray meets the face it hit: the
+/// corner of the face's cell nearest it, and the node whose two slabs meet nearest its height.
+pub(super) fn node_at(hit: &Hit, lh: f32, origin: Vec3, dir: Vec3) -> Option<DualNode> {
+    let (x, z, s) = hit.at;
+    let a = hit.face.iter().position(|&f| f != 0)?;
+    let (o, d) = (origin.to_array(), dir.to_array());
+    // the face's plane, along its axis
+    let plane = match a {
+        0 => (x + hit.face[0].max(0)) as f32,
+        1 => (s as i32 + hit.face[1].max(0)) as f32 * lh,
+        _ => (z + hit.face[2].max(0)) as f32,
+    };
+    if d[a].abs() < 1e-6 {
+        return None;
+    }
+    let p = origin + dir * ((plane - o[a]) / d[a]);
+    let slab = Level::try_from((p.y / lh).round() as i32 - 1).ok()?;
+    Some(DualNode { at: [p.x.round() as i32, p.z.round() as i32], slab })
 }
 
 /// The first face a ray meets, of a block or of the ground (`WorldMap::solid`), walking the
@@ -140,35 +300,21 @@ pub(super) fn pick(map: &WorldMap, lh: f32, origin: Vec3, dir: Vec3) -> Option<H
 }
 
 impl MapEditor {
-    /// The Blocks panel: Add or Remove, what they do, and the marked pieces' Re-roll.
+    /// The pointer works on the blocks: the Build tool, no old-style building open, on Walls
+    /// (or Pin) or Erase.
+    pub(super) fn on_blocks(&self) -> bool {
+        self.tool == super::Tool::Build && self.draft.is_none() && self.blocks.place.on_blocks()
+    }
+
+    /// The Build panel with no old-style building open: only what is rarely needed, the places
+    /// being the toolbar's (their tooltips and the status line say what they do): the flooring
+    /// picked while Floor is on, the folded old-style building, the marked pieces' warning and
+    /// Re-roll, Re-roll detail and the Solve section.
     pub(super) fn blocks_panel(&mut self, ui: &mut egui::Ui) {
-        section(ui, "Blocks");
-        ui.horizontal(|ui| {
-            let (add, remove, pin) = (!self.blocks.remove && !self.blocks.pin, self.blocks.remove && !self.blocks.pin, self.blocks.pin);
-            let r = ui.selectable_label(add, "Add").on_hover_text("Put a block against the face under the pointer");
-            mark("uiBlocksAdd", &r);
-            if r.clicked() {
-                (self.blocks.remove, self.blocks.pin) = (false, false);
-            }
-            let r = ui.selectable_label(remove, "Remove").on_hover_text("Take out the block under the pointer");
-            mark("uiBlocksRemove", &r);
-            if r.clicked() {
-                (self.blocks.remove, self.blocks.pin) = (true, false);
-            }
-            let r = ui.selectable_label(pin, "Pin").on_hover_text("Keep the pieces round a block as they are, whatever a solve round them does (click again to unpin)");
-            mark("uiBlocksPin", &r);
-            if r.clicked() {
-                (self.blocks.remove, self.blocks.pin) = (false, true);
-            }
-        });
-        if self.blocks.pin {
-            hint(ui, "Click a block to pin the pieces round it (put by hand: re-solves and re-rolls leave them as they are), or unpin them if they were; drag to do each block crossed. A piece whose own blocks change is laid again all the same. A stroke is one undo step.");
-        } else if self.blocks.remove {
-            hint(ui, "Click a block to take it out; drag to take out each block crossed, at the height the pointer is on. A stroke is one undo step.");
-        } else {
-            hint(ui, "Click a face, of a block or of the ground, to put a block against it: on a top it goes up, on a side it goes out. Drag to lay a run. A stroke is one undo step.");
+        if self.blocks.place == BuildPlace::Floor {
+            self.floor_panel(ui);
         }
-        hint(ui, "The pieces round each change are laid again from the kit (walls, corners, roofs, stairs), the rest stay as they were. Blocks don't go on water, ramps, buildings or the Abyss, nor where something stands.");
+        self.old_style_section(ui);
         if !self.blocks.unsolved.is_empty() {
             let n = self.blocks.unsolved.len();
             warn(ui, &format!("{n} piece{} couldn't be laid: the old ones stay, marked in red.", if n == 1 { "" } else { "s" }));
@@ -192,92 +338,221 @@ impl MapEditor {
         self.solve_panel(ui);
     }
 
-    /// The pointer on the map with the Blocks tool.
-    pub(super) fn blocks_input(&mut self, origin: Vec3, dir: Vec3, hovered: bool, pressed: bool, down: bool) {
-        // a stroke goes by the blocks as they were when it began (its undo step): a run laid
-        // along a top stays on that top, not on the blocks it just put
-        let was = if self.stroke { self.undo.last().unwrap_or(&self.map) } else { &self.map };
-        self.blocks.hit = pick(was, self.level_height, origin, dir).filter(|h| self.map.inside(h.at.0, h.at.1));
-        self.ghost_says();
-        let Some(hit) = self.blocks.hit else { return };
-        if pressed && hovered {
-            self.blocks.was_dirty = self.dirty;
-            self.blocks.changed = false;
-            self.blocks.done.clear();
-            self.checkpoint();
-            self.stroke = true;
-        }
-        if !(self.stroke && down) {
-            return;
-        }
-        let Some((x, z, s)) = hit.target(self.blocks.remove || self.blocks.pin) else {
-            if pressed {
-                self.status = format!("Blocks: {NOT_A_BLOCK}");
-            }
-            return;
-        };
-        let cells = self.line_to((x, z));
-        if self.blocks.pin {
-            if pressed {
-                // a stroke pins, unless the first block's pieces all were
-                let nodes = window::touched(&[(x, z, s)]);
-                let theirs: Vec<bool> = self.map.modules.iter().filter(|p| p.layer == ModuleLayer::Volume && nodes.contains(&DualNode { at: p.at, slab: p.slab })).map(|p| p.by_hand).collect();
-                self.blocks.pin_to = !theirs.iter().all(|&h| h);
-            }
-            let crossed: Vec<(i32, i32, Level)> = cells.into_iter().map(|(cx, cz)| (cx, cz, s)).filter(|&(cx, cz, s)| self.map.block_at(cx, cz, s).is_some() && self.blocks.done.insert((cx, cz, s))).collect();
-            if !crossed.is_empty() {
-                let n = self.pin_volume(&crossed, self.blocks.pin_to);
-                self.blocks.changed |= n > 0;
-                let what = match crossed[..] {
-                    [(x, z, s)] => format!("{x}, {z} level {s}"),
-                    _ => format!("{} blocks", crossed.len()),
-                };
-                self.status = format!("Blocks: the pieces round {what} {}, {n} changed", if self.blocks.pin_to { "pinned" } else { "unpinned" });
-            }
-            return;
-        }
-        let mut changed = vec![];
-        let last = cells.len() - 1;
-        for (k, c) in cells.into_iter().enumerate() {
-            if let Some(b) = self.block_cell(c, s, k == last) {
-                changed.push(b);
-            }
-        }
-        if !changed.is_empty() {
-            let what = match changed[..] {
-                [(x, z, s)] => format!("{x}, {z} level {s}"),
-                _ => format!("{} blocks", changed.len()),
-            };
-            let verb = if self.blocks.remove { "taken out" } else { "added" };
-            self.relay_blocks(&changed, &format!("{what} {verb}"));
+    /// Roof: a click on a laid piece puts the next one of the kit that fills its node's blocks
+    /// there, by hand (kept by the solves round it), the pieces round it laid again to follow;
+    /// one that the pieces round it can't follow is passed over. Shift+click: the solver picks
+    /// again. One undo step; none when nothing changed.
+    pub(super) fn roof_click(&mut self, origin: Vec3, dir: Vec3, shift: bool) {
+        let node = pick(&self.map, self.level_height, origin, dir).filter(|h| h.block).and_then(|h| node_at(&h, self.level_height, origin, dir));
+        match node {
+            Some(n) => self.roof_at(n, shift),
+            None => self.status = "Roof: click a block's piece to change it".into(),
         }
     }
 
-    /// A block put in or taken out of slab `s` of a cell, as the tool's mode says: the place
-    /// when it changed. A refusal is said when `say` (the pointer's own place; those between two
-    /// frames pass quietly).
-    fn block_cell(&mut self, (x, z): (i32, i32), s: Level, say: bool) -> Option<(i32, i32, Level)> {
-        if !self.blocks.done.insert((x, z, s)) {
-            return None;
-        }
-        let out = if self.blocks.remove {
-            self.map.remove_block(x, z, s, &self.content)
-        } else {
-            let block = content::Block { at: [x, z], slab: s, style: String::new() };
-            self.map.add_block(block, self.min_level, self.max_level, &self.content)
+    /// Roof on node `n` (`roof_click`): the next piece kept, or (`shift`) the solver's again.
+    pub(super) fn roof_at(&mut self, n: DualNode, shift: bool) {
+        let Some(i) = self.map.modules.iter().position(|p| p.layer == ModuleLayer::Volume && p.at == n.at && p.slab == n.slab) else {
+            self.status = format!("Roof: no piece at {}, {} level {}", n.at[0], n.at[1], n.slab);
+            return;
         };
-        match out {
-            Ok(_) => {
-                self.blocks.changed = true;
-                Some((x, z, s))
+        if !self.solve.is_on(Layer::Volumes) {
+            self.status = "Roof: volumes are off: switch them on to lay pieces".into();
+            return;
+        }
+        let kit = match self.block_kit() {
+            Ok(kit) => kit,
+            Err(e) => {
+                self.status = format!("Roof: the content has no volume kit ({e})");
+                return;
             }
-            Err(why) => {
-                if say {
-                    self.status = format!("Blocks: {x}, {z} level {s} not {}, {}", if self.blocks.remove { "taken out" } else { "added" }, why.why());
+        };
+        let was = self.map.modules[i].clone();
+        // the pieces that fill its blocks, as the solver's own domain has them; the next first
+        let code = world::volume::code(&self.map, n);
+        let fill: Vec<u32> = (0..kit.variants().len() as u32).filter(|&v| kit.variants()[v as usize].occupancy == code).collect();
+        let free: Vec<u32> = fill.iter().copied().filter(|&v| !kit.recipe_only(v)).collect();
+        let fill = if free.is_empty() { fill } else { free };
+        let now = kit.index_of(&was.module, was.turn, was.flip);
+        let from = now.and_then(|v| fill.iter().position(|&f| f == v)).map_or(0, |k| k + 1);
+        let tries: Vec<Option<u32>> = if shift { vec![None] } else { (0..fill.len()).map(|k| fill[(from + k) % fill.len()]).filter(|&v| Some(v) != now).map(Some).collect() };
+        let was_dirty = self.dirty;
+        self.checkpoint();
+        let rules = Rules::new(&kit, &self.content);
+        let mut why = None;
+        for v in tries {
+            let put = &mut self.map.modules[i];
+            match v.and_then(|v| kit.key(v)) {
+                Some((module, turn, flip)) => (put.module, put.turn, put.flip, put.by_hand) = (module.to_string(), turn, flip, true),
+                None => put.by_hand = false,
+            }
+            match window::relay_round(&mut self.map, &rules, &[n]) {
+                Ok(Ok(laid)) => {
+                    self.blocks.unsolved.retain(|&m| !laid.area.contains(m));
+                    self.blocks.last = laid.area.nodes;
+                    self.need_buildings = true;
+                    let now = self.map.modules.iter().find(|p| p.layer == ModuleLayer::Volume && p.at == n.at && p.slab == n.slab).cloned();
+                    if now.as_ref() == Some(&was) && self.undo.last().is_some_and(|m| m.modules == self.map.modules) {
+                        break;
+                    }
+                    let piece = now.map_or_else(String::new, |p| format!("{} turned {}", p.module, p.turn));
+                    self.status = match shift {
+                        true => format!("Roof: the solver picks at {}, {} level {} again: {piece}", n.at[0], n.at[1], n.slab),
+                        false => format!("Roof: {piece} at {}, {} level {}, kept", n.at[0], n.at[1], n.slab),
+                    };
+                    if let Some(said) = self.relay_detail() {
+                        self.status.push_str(&said);
+                    }
+                    return;
                 }
-                None
+                Ok(Err(u)) => why = Some(u.report.headline().to_string()),
+                Err(e) => why = Some(e.to_string()),
+            }
+            self.map.modules[i] = was.clone();
+        }
+        // nothing changed: no undo step
+        self.undo.pop();
+        self.dirty = was_dirty;
+        let at = format!("{}, {} level {}", n.at[0], n.at[1], n.slab);
+        self.status = match why {
+            Some(why) => format!("Roof: no other piece at {at} fits what's round it: {why}"),
+            None if shift => format!("Roof: the solver picks {} at {at} again", was.module),
+            None => format!("Roof: {} is the only piece that fits {at}", was.module),
+        };
+    }
+
+    /// The pointer on the map with the Build tool's Walls, Erase or Pin (`on_blocks`): a press
+    /// begins a gesture, a drag takes it on; nothing changes till it's let go
+    /// (`blocks_stroke_ends`), so the map under the pointer is as the gesture found it.
+    pub(super) fn blocks_input(&mut self, origin: Vec3, dir: Vec3, hovered: bool, pressed: bool, down: bool) {
+        self.blocks.hit = pick(&self.map, self.level_height, origin, dir).filter(|h| self.map.inside(h.at.0, h.at.1));
+        self.ghost_says();
+        if pressed && hovered {
+            self.blocks.gesture = self.gesture_at(origin, dir);
+            self.stroke = self.blocks.gesture.is_some();
+        }
+        // (the press's own frame too, in case it's let go in that frame)
+        if self.stroke && (down || pressed) {
+            self.gesture_follows(origin, dir);
+        }
+    }
+
+    /// The gesture a press begins, by what's under the pointer (`Gesture`); none where nothing
+    /// of the map is.
+    fn gesture_at(&mut self, origin: Vec3, dir: Vec3) -> Option<Gesture> {
+        let (lh, level) = (self.level_height, self.level);
+        let hit = self.blocks.hit;
+        if self.blocks.pinning() || self.blocks.erase() {
+            if !hit?.block {
+                self.status = "Blocks: that's the ground, not a block".into();
+            }
+            // (a drag from the ground may still cross blocks)
+            return Some(match self.blocks.erase() {
+                true => Gesture::Erase { cells: vec![] },
+                false => Gesture::Pin { to: None, cells: vec![] },
+            });
+        }
+        let top = |h: &Hit| h.face == [0, 1, 0];
+        match hit {
+            // the ground, or a block's top lying on the working level's plane: a footprint on it
+            Some(h) if top(&h) && (!h.block || h.beside().is_some_and(|b| b.2 == level)) => {
+                let slab = h.beside()?.2;
+                Some(Gesture::Footprint { from: (h.at.0, h.at.1), to: (h.at.0, h.at.1), slab, level })
+            }
+            Some(h) if top(&h) => {
+                // the pressed point on the top, and the upright plane through it facing the view
+                let at = Self::plane(origin, dir, (h.at.2 as f32 + 1.0) * lh).unwrap_or(Vec3::new(h.at.0 as f32 + 0.5, (h.at.2 as f32 + 1.0) * lh, h.at.1 as f32 + 0.5));
+                let facing = Vec3::new(-dir.x, 0.0, -dir.z).normalize_or_zero();
+                Some(Gesture::Raise { top: h.at, tops: connected_top(&self.map, h.at), at, facing, up: 0, rose: false })
+            }
+            Some(_) => Some(Gesture::Run { cells: vec![] }),
+            // nothing in front of the plane: the plane, on the map
+            None => {
+                let p = Self::plane(origin, dir, level as f32 * lh)?;
+                let c = (p.x.floor() as i32, p.z.floor() as i32);
+                self.map.inside(c.0, c.1).then_some(Gesture::Footprint { from: c, to: c, slab: level, level })
             }
         }
+    }
+
+    /// The gesture under way follows the pointer: the footprint's far corner, the height a top
+    /// is raised to, the cells a run or Erase or Pin crosses. Nothing is changed.
+    fn gesture_follows(&mut self, origin: Vec3, dir: Vec3) {
+        let Some(mut g) = self.blocks.gesture.take() else { return };
+        let (lh, hit) = (self.level_height, self.blocks.hit);
+        match &mut g {
+            Gesture::Footprint { to, slab, level, .. } => {
+                if let Some(p) = self.footprint_slab(*slab, *level).and_then(|s| Self::plane(origin, dir, s as f32 * lh)) {
+                    *to = ((p.x.floor() as i32).clamp(0, self.map.width as i32 - 1), (p.z.floor() as i32).clamp(0, self.map.height as i32 - 1));
+                }
+            }
+            Gesture::Raise { top, at, facing, up, rose, .. } => {
+                // where the pointer is on the upright plane: none when the view looks along it
+                // (straight down: nothing raises)
+                let d = dir.dot(*facing);
+                let t = if d.abs() > 1e-4 { (*at - origin).dot(*facing) / d } else { -1.0 };
+                if t > 0.0 {
+                    let rise = (origin + dir * t).y - at.y;
+                    // no higher than the world's top slab
+                    let most = (self.max_level as i32 - 1 - top.2 as i32).max(0);
+                    *up = ((rise / lh).round() as i32).clamp(0, most) as u32;
+                    *rose |= *up > 0;
+                }
+            }
+            Gesture::Run { cells } => {
+                // the slab beside the face under the pointer, and the cells since the last one
+                if let Some((x, z, s)) = hit.and_then(|h| h.beside()) {
+                    for (cx, cz) in self.line_to((x, z)) {
+                        if !cells.contains(&(cx, cz, s)) {
+                            cells.push((cx, cz, s));
+                        }
+                    }
+                }
+            }
+            Gesture::Erase { cells } | Gesture::Pin { cells, .. } => {
+                if let Some((x, z, s)) = hit.and_then(|h| h.target(true)) {
+                    for (cx, cz) in self.line_to((x, z)) {
+                        if self.map.block_at(cx, cz, s).is_some() && !cells.contains(&(cx, cz, s)) {
+                            cells.push((cx, cz, s));
+                        }
+                    }
+                }
+            }
+        }
+        if let Gesture::Pin { to: to @ None, cells } = &mut g {
+            if let Some(&first) = cells.first() {
+                // it pins, unless the first block's pieces all were
+                let nodes = window::touched(&[first]);
+                *to = Some(!self.map.modules.iter().filter(|p| p.layer == ModuleLayer::Volume && nodes.contains(&DualNode { at: p.at, slab: p.slab })).all(|p| p.by_hand));
+            }
+        }
+        self.blocks.gesture = Some(g);
+    }
+
+    /// The slab a footprint is in now: its own, moved as the working level has been since.
+    fn footprint_slab(&self, slab: Level, level: Level) -> Option<Level> {
+        Level::try_from(slab as i32 + self.level as i32 - level as i32).ok()
+    }
+
+    /// What a gesture would do were it let go now: the cells and slabs it puts blocks in (takes
+    /// them out of with Erase, pins the pieces round with Pin), those that will be refused too,
+    /// in the order it met them.
+    pub(super) fn planned_by(&self, g: &Gesture) -> Vec<(i32, i32, Level)> {
+        match g {
+            Gesture::Footprint { from, to, slab, level } => match self.footprint_slab(*slab, *level) {
+                Some(s) => rectangle(*from, *to).map(|(x, z)| (x, z, s)).collect(),
+                None => vec![],
+            },
+            // a click: a block on the top
+            Gesture::Raise { top: (x, z, s), rose: false, .. } => s.checked_add(1).map(|s| (*x, *z, s)).into_iter().collect(),
+            Gesture::Raise { top, tops, up, .. } => tops.iter().flat_map(|&(x, z)| (1..=*up as i32).filter_map(move |k| Level::try_from(top.2 as i32 + k).ok().map(|s| (x, z, s)))).collect(),
+            Gesture::Run { cells } | Gesture::Erase { cells } | Gesture::Pin { cells, .. } => cells.clone(),
+        }
+    }
+
+    /// The gesture under way's plan (`planned_by`), none without one: what a ghost of it shows.
+    pub(super) fn planned(&self) -> Vec<(i32, i32, Level)> {
+        self.blocks.gesture.as_ref().map_or_else(Vec::new, |g| self.planned_by(g))
     }
 
     /// The game's volume kit, made again only when the content changed.
@@ -420,16 +695,67 @@ impl MapEditor {
         n
     }
 
-    /// A stroke ends: if it changed nothing, its undo step is taken back.
+    /// The gesture let go: all it plans done at once as one undo step, the pieces round all it
+    /// changed laid in one window (and their detail), the places refused passed by and said; one
+    /// that changes nothing makes no undo step and says why. A raised top takes the working
+    /// level up to it.
     pub(super) fn blocks_stroke_ends(&mut self) {
-        if !self.blocks.changed && self.undo.pop().is_some() {
-            self.dirty = self.blocks.was_dirty;
+        self.blocks.alt = false;
+        let Some(g) = self.blocks.gesture.take() else { return };
+        let plan = self.planned_by(&g);
+        let what = |cells: &[(i32, i32, Level)]| match cells {
+            [(x, z, s)] => format!("{x}, {z} level {s}"),
+            _ => format!("{} blocks", cells.len()),
+        };
+        if let Gesture::Pin { to, .. } = g {
+            if !plan.is_empty() {
+                let to = to.unwrap_or(true);
+                let n = self.pin_blocks(&plan, to);
+                self.status = format!("Blocks: the pieces round {} {}, {n} changed", what(&plan), if to { "pinned" } else { "unpinned" });
+            }
+            return;
         }
-        self.blocks.changed = false;
-        self.blocks.done.clear();
+        let erase = matches!(g, Gesture::Erase { .. });
+        let verb = if erase { "taken out" } else { "added" };
+        // asked first, of the map as it is: a block put or taken out changes no other place's
+        // answer, so what's asked is what's done
+        let (min, max) = (self.min_level, self.max_level);
+        let ask = |&(x, z, s): &(i32, i32, Level)| if erase { self.map.can_remove(x, z, s, &self.content) } else { self.map.can_add(x, z, s, min, max, &self.content) };
+        let (mut done, mut refused) = (vec![], vec![]);
+        for c in plan {
+            match ask(&c) {
+                Ok(()) => done.push(c),
+                Err(why) => refused.push((c, why)),
+            }
+        }
+        if done.is_empty() {
+            if let Some(&((x, z, s), why)) = refused.first() {
+                let none = if refused.len() == 1 { format!("{x}, {z} level {s} not {verb}") } else { format!("none of {} blocks {verb}", refused.len()) };
+                self.status = format!("Blocks: {none}, {}", why.why());
+            }
+            return;
+        }
+        let t = crate::platform::now_ms();
+        self.checkpoint();
+        for &(x, z, s) in &done {
+            let _ = match erase {
+                true => self.map.remove_block(x, z, s, &self.content),
+                false => self.map.add_block(content::Block { at: [x, z], slab: s, style: String::new() }, min, max, &self.content),
+            };
+        }
+        let skipped = match refused.first() {
+            Some((_, why)) => format!(" ({} skipped: {})", refused.len(), why.why()),
+            None => String::new(),
+        };
+        self.relay_blocks(&done, &format!("{} {verb}{skipped}", what(&done)));
+        super::stream::cost("blocks gesture", t);
+        if let Gesture::Raise { top, up: up @ 1.., .. } = g {
+            self.level = (top.2 as i32 + up as i32 + 1).min(self.max_level as i32) as Level;
+        }
     }
 
-    /// The marked nodes (what's under the pointer is the ghost, `ghost_batches`).
+    /// The marked nodes (what's under the pointer, and the gesture under way, is the ghost,
+    /// `ghost_batches`).
     pub(super) fn blocks_shapes(&self, overlays: &mut Vec<Shape>) {
         let lh = self.level_height;
         // a node sits on the corner of its four cells, between its two slabs
@@ -441,9 +767,13 @@ impl MapEditor {
     }
 
     /// What the checks read: the face under the pointer ("x,z,s;fx,fy,fz"), the blocks
-    /// ("x,z,s;…"), the volume pieces laid, the marked nodes, and the ghost (`Ghost::hook`) with
-    /// its drawn alpha.
+    /// ("x,z,s;…"), the volume pieces laid, the marked nodes, the Build tool's place ("walls",
+    /// "erase", …, or "pin"), the gesture under way with what it plans ("footprint|x,z,s;…",
+    /// empty without one), and the ghost (`Ghost::hook`) with its drawn alpha.
     pub(super) fn blocks_hooks(&self) {
+        crate::platform::set_hook("buildplace", if self.blocks.pinning() { "pin" } else { self.blocks.place.key() });
+        let plan = self.planned().iter().map(|(x, z, s)| format!("{x},{z},{s}")).collect::<Vec<_>>().join(";");
+        crate::platform::set_hook("blockgesture", &self.blocks.gesture.as_ref().map(|g| format!("{}|{plan}", g.key())).unwrap_or_default());
         let ghost = self.blocks_ghost();
         crate::platform::set_hook("ghost", &ghost.as_ref().map(|g| g.hook()).unwrap_or_default());
         crate::platform::set_hook("ghostalpha", &format!("{:.2}", self.blocks.drawn.alpha));
@@ -517,7 +847,7 @@ pub(super) mod tests {
         let dir = std::env::temp_dir().join("battle-frontier-blocks");
         let mut ed = MapEditor::new(Arc::new(c), None, crate::platform::Files::new(dir.to_str().unwrap()));
         ed.map = WorldMap::new("blocks_field", "Blocks field", 12, 10, "grass");
-        ed.tool = super::super::Tool::Blocks;
+        ed.tool = super::super::Tool::Build;
         ed
     }
 
@@ -579,6 +909,14 @@ pub(super) mod tests {
         assert_eq!(pick(&ed.map, lh, Vec3::new(3.5, 30.0, 4.5), Vec3::Y), None, "looking up at nothing");
     }
 
+    /// A second course on the blocks of row `z` from `x0` to `x1`: a footprint dragged over
+    /// their tops with the working level a level up (on its plane), then back down.
+    fn course(ed: &mut MapEditor, z: i32, x0: i32, x1: i32) {
+        ed.level += 1;
+        stroke(ed, &[down(x0, z), down(x1, z)]);
+        ed.level -= 1;
+    }
+
     /// A click puts a block against the face under the pointer and lays the pieces round it at
     /// once; a drag lays a run in one undo step; undo gives the map back byte for byte; a
     /// refused click makes no undo step and says why.
@@ -605,8 +943,8 @@ pub(super) mod tests {
         assert_eq!(blocks(&ed).iter().filter(|b| b.1 == 7).count(), 5, "{:?}", blocks(&ed));
         assert!(fully_laid(&ed));
         assert_eq!(ed.undo.len(), 4);
-        // a drag over its top: a second course, laid on what the stroke began on (not a stack)
-        stroke(&mut ed, &[down(2, 7), down(6, 7)]);
+        // a drag over its tops on the level above: a second course (not a stack)
+        course(&mut ed, 7, 2, 6);
         assert_eq!(blocks(&ed).iter().filter(|b| b.1 == 7).map(|b| b.2).collect::<Vec<_>>(), [0, 1, 0, 1, 0, 1, 0, 1, 0, 1]);
         ed.undo();
         ed.undo();
@@ -711,10 +1049,10 @@ pub(super) mod tests {
     fn remove_takes_a_block_out_and_undo_puts_it_back() {
         let mut ed = editor(game_content());
         stroke(&mut ed, &[down(2, 3), down(5, 3)]);
-        stroke(&mut ed, &[down(2, 3), down(5, 3)]);
+        course(&mut ed, 3, 2, 5);
         let house = saved(&ed);
         let steps = ed.undo.len();
-        ed.blocks.remove = true;
+        ed.blocks.place = BuildPlace::Erase;
         click(&mut ed, down(3, 3));
         assert_eq!(blocks(&ed).len(), 7);
         assert!(ed.map.block_at(3, 3, 1).is_none());
@@ -725,10 +1063,13 @@ pub(super) mod tests {
         assert_eq!((ed.undo.len(), ed.status.as_str()), (steps + 1, "Blocks: that's the ground, not a block"));
         ed.undo();
         assert_eq!(saved(&ed), house, "undone: the block and its pieces as they were");
-        // a drag along the top takes out each block crossed at that height
+        // a drag along the top takes out each block crossed at that height, in one undo step
+        let steps = ed.undo.len();
         stroke(&mut ed, &[down(2, 3), down(5, 3)]);
         assert_eq!(blocks(&ed), [(2, 3, 0), (3, 3, 0), (4, 3, 0), (5, 3, 0)]);
         assert!(fully_laid(&ed));
+        assert_eq!(ed.undo.len(), steps + 1);
+        assert!(ed.status.starts_with("Blocks: 4 blocks taken out, "), "{}", ed.status);
     }
 
     /// The game's content without the pieces for one block's corner (a kit with a hole).
@@ -860,7 +1201,7 @@ pub(super) mod tests {
     fn pinned_pieces_survive_rerolls_and_edits_round_them() {
         let mut ed = editor(game_content());
         stroke(&mut ed, &[down(2, 4), down(6, 4)]);
-        stroke(&mut ed, &[down(2, 4), down(6, 4)]);
+        course(&mut ed, 4, 2, 6);
         let steps = ed.undo.len();
         ed.solve_command("pin,4,4,0");
         assert_eq!(ed.undo.len(), steps + 1, "one undo step");
@@ -878,14 +1219,14 @@ pub(super) mod tests {
             assert!(ed.status.starts_with("Blocks: re-rolled (seed "), "{}", ed.status);
             assert!(kept(&ed), "re-roll {k}: {}", ed.status);
             seeds.push(ed.map.wfc[window::LAYER].seed);
-            ed.blocks.remove = k % 2 == 1;
+            ed.blocks.place = if k % 2 == 1 { BuildPlace::Erase } else { BuildPlace::Walls };
             click(&mut ed, down(4, 7));
             assert!(kept(&ed) && fully_laid(&ed), "edit {k}: {}", ed.status);
         }
         assert!(seeds.windows(2).all(|w| w[1] == w[0] + 1), "{seeds:?}");
         // in Pin mode, a click on a block (the top course's) pins the pieces round it, a second
         // unpins them all
-        (ed.blocks.remove, ed.blocks.pin) = (false, true);
+        (ed.blocks.place, ed.blocks.pin) = (BuildPlace::Walls, true);
         let steps = ed.undo.len();
         let round = window::touched(&[(4, 4, 1)]);
         let theirs = |ed: &MapEditor| ed.map.modules.iter().filter(|p| round.contains(&DualNode { at: p.at, slab: p.slab })).map(|p| p.by_hand).collect::<Vec<_>>();
@@ -898,5 +1239,389 @@ pub(super) mod tests {
         assert_eq!(ed.undo.len(), steps + 2, "one undo step a click");
         click(&mut ed, down(9, 9));
         assert_eq!(ed.undo.len(), steps + 2, "the ground: nothing to pin");
+    }
+
+    /// A frame of the editor's keys with `key` pressed, then one with it let go.
+    fn key(ed: &mut MapEditor, ctx: &egui::Context, key: egui::Key) {
+        let event = |pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+        let mut out = ctx.run_ui(egui::RawInput { events: vec![event(true)], ..Default::default() }, |ui| ed.keys(ui.ctx()));
+        out.textures_delta.clear();
+        let mut out = ctx.run_ui(egui::RawInput { events: vec![event(false)], ..Default::default() }, |_| {});
+        out.textures_delta.clear();
+    }
+
+    /// 5 and 9 both open the Build tool (9 was the Blocks tool's); the place picked is kept
+    /// through other tools and maps; Esc goes back to Select, but not mid-gesture nor with an
+    /// old-style building open.
+    #[test]
+    fn digits_5_and_9_open_build_and_esc_goes_back_to_select() {
+        use super::super::Tool;
+        use egui::Key;
+        let mut ed = editor(game_content());
+        ed.welcome = false;
+        let ctx = egui::Context::default();
+        for k in [Key::Num9, Key::Num5] {
+            key(&mut ed, &ctx, Key::Num1);
+            assert_eq!(ed.tool, Tool::Select);
+            key(&mut ed, &ctx, k);
+            assert_eq!(ed.tool, Tool::Build, "{k:?}");
+            assert!(ed.on_blocks(), "Walls, on the blocks");
+        }
+        ed.blocks.place = BuildPlace::Erase;
+        key(&mut ed, &ctx, Key::Num2);
+        key(&mut ed, &ctx, Key::Num9);
+        ed.after_load();
+        assert_eq!((ed.tool, ed.blocks.place), (Tool::Build, BuildPlace::Erase), "kept");
+        ed.stroke = true;
+        key(&mut ed, &ctx, Key::Escape);
+        assert_eq!(ed.tool, Tool::Build, "a gesture under way");
+        ed.stroke = false;
+        ed.start_building(None);
+        assert!(!ed.on_blocks(), "the old-style building has the pointer");
+        key(&mut ed, &ctx, Key::Escape);
+        assert_eq!((ed.tool, ed.draft.is_some()), (Tool::Build, true), "an old-style building open");
+        ed.draft = None;
+        key(&mut ed, &ctx, Key::Escape);
+        assert_eq!(ed.tool, Tool::Select);
+        assert_eq!(ed.blocks.place, BuildPlace::Erase, "still kept for the next time");
+    }
+
+    /// Roof: a click on a piece puts the next one that fills its blocks there, by hand, the
+    /// pieces round it following (all still fit), one undo step, kept by a re-roll round it;
+    /// Shift+click lets the solver pick again. Where no piece is: nothing, no undo step.
+    #[test]
+    fn roof_puts_the_next_piece_that_fits_and_keeps_it() {
+        let mut ed = editor(game_content());
+        stroke(&mut ed, &[down(2, 4), down(6, 4)]);
+        course(&mut ed, 4, 2, 6);
+        assert!(fully_laid(&ed));
+        // the pointer on the top course, near a corner: the node there, between slabs 1 and 2
+        let (o, d) = (Vec3::new(4.8, 30.0, 4.2), Vec3::NEG_Y);
+        let hit = pick(&ed.map, ed.level_height, o, d).unwrap();
+        assert_eq!(node_at(&hit, ed.level_height, o, d), Some(DualNode { at: [5, 4], slab: 1 }));
+        // a node with more than one piece to fill it
+        let kit = world::volume::kit(&ed.content).unwrap();
+        let fits = |ed: &MapEditor, n: DualNode| {
+            let code = world::volume::code(&ed.map, n);
+            kit.variants().iter().enumerate().filter(|(v, k)| k.occupancy == code && !kit.recipe_only(*v as u32)).count()
+        };
+        let n = ed.map.modules.iter().map(|p| DualNode { at: p.at, slab: p.slab }).find(|&n| fits(&ed, n) > 1).expect("a node with a choice");
+        let at = |ed: &MapEditor| ed.map.modules.iter().find(|p| p.layer == ModuleLayer::Volume && p.at == n.at && p.slab == n.slab).cloned().unwrap();
+        let was = at(&ed);
+        let steps = ed.undo.len();
+        ed.roof_at(n, false);
+        let now = at(&ed);
+        assert!(now.by_hand && (&now.module, now.turn, now.flip) != (&was.module, was.turn, was.flip), "{}", ed.status);
+        assert!(ed.status.starts_with("Roof: ") && ed.status.contains("kept"), "{}", ed.status);
+        assert!(fully_laid(&ed), "{}", ed.status);
+        assert_eq!(ed.undo.len(), steps + 1, "one undo step");
+        ed.reroll_blocks();
+        assert_eq!(at(&ed), now, "kept through a re-roll round it");
+        ed.roof_at(n, true);
+        assert!(!at(&ed).by_hand, "{}", ed.status);
+        assert!(fully_laid(&ed), "{}", ed.status);
+        let steps = ed.undo.len();
+        ed.roof_at(DualNode { at: [10, 9], slab: 0 }, false);
+        assert_eq!(ed.undo.len(), steps, "no piece there: no undo step");
+        assert!(ed.status.starts_with("Roof: no piece at"), "{}", ed.status);
+    }
+
+    /// Floor: the flooring picked laid on a block house's cells, its ground floor (the map's
+    /// floors have no level yet), as the Floors tab lays it: one undo step.
+    #[test]
+    fn floor_lays_the_flooring_on_a_block_houses_ground_floor() {
+        let mut ed = editor(game_content());
+        stroke(&mut ed, &[down(2, 4), down(6, 4)]);
+        ed.blocks.place = BuildPlace::Floor;
+        assert!(!ed.on_blocks());
+        ed.floorer.brush = super::super::floors::floorings(&ed).into_iter().map(|c| c.0).next().expect("a flooring");
+        let steps = ed.undo.len();
+        ed.ground_hit = Some((4, 4));
+        ed.floor_input(true, true, true);
+        ed.floor_stroke_ends();
+        assert!(ed.map.floors.iter().any(|t| t.cell == [4, 4]), "{}", ed.status);
+        assert_eq!(ed.undo.len(), steps + 1);
+    }
+
+    /// An old-style building isn't drawn over blocks: its footprint passes their cells by, and
+    /// one holding a block goes no further than the footprint.
+    #[test]
+    fn an_old_style_footprint_refuses_cells_holding_blocks() {
+        let mut ed = editor(game_content());
+        click(&mut ed, down(4, 4));
+        ed.start_building(None);
+        ed.build_view(Vec3::new(4.5, 30.0, 4.5), Vec3::NEG_Y, false, true, true, false, true);
+        assert!(!ed.draft.as_ref().unwrap().cells.contains(&(4, 4)));
+        assert!(ed.status.starts_with("Footprint: not on cells holding blocks"), "{}", ed.status);
+        ed.draft.as_mut().unwrap().cells = vec![(4, 4), (5, 4)];
+        ed.open_design();
+        assert_eq!(ed.draft.as_ref().map(|d| d.step), Some(super::super::build::Step::Footprint));
+        assert!(ed.status.starts_with("Blocks are already there"), "{}", ed.status);
+    }
+
+    /// The Build panel holds only what is rarely needed: no place buttons nor Pin (the
+    /// toolbar's, and Alt), the flooring while Floor is on; the folded Old-style building's
+    /// New building starts a footprint in one click.
+    #[test]
+    fn the_build_panel_is_slim_and_starts_an_old_style_building() {
+        let mut ed = editor(game_content());
+        let ctx = egui::Context::default();
+        crate::title::install_fonts(&ctx);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(360.0, 3000.0));
+        let mut frame = |ed: &mut MapEditor, events: Vec<egui::Event>| {
+            crate::platform::clear_hooks();
+            let mut out = ctx.run_ui(egui::RawInput { events, screen_rect: Some(screen), ..Default::default() }, |ui| ed.tools_panel(ui));
+            out.textures_delta.clear();
+        };
+        let at = |name: &str| {
+            let v: Vec<f32> = crate::platform::hook(name).unwrap_or_default().split(',').filter_map(|s| s.parse().ok()).collect();
+            assert_eq!(v.len(), 2, "{name} drawn");
+            egui::pos2(v[0], v[1])
+        };
+        let press = |ed: &mut MapEditor, frame: &mut dyn FnMut(&mut MapEditor, Vec<egui::Event>), pos: egui::Pos2| {
+            let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+            frame(ed, vec![egui::Event::PointerMoved(pos)]);
+            frame(ed, vec![button(true)]);
+            frame(ed, vec![button(false)]);
+        };
+        frame(&mut ed, vec![]);
+        for place in BuildPlace::ALL {
+            assert_eq!(crate::platform::hook(place.mark()), None, "the places are the toolbar's");
+        }
+        assert_eq!(crate::platform::hook("uiBuildPin"), None, "Alt pins");
+        assert_eq!(crate::platform::hook("uiFloorNone"), None, "no flooring with Walls");
+        ed.blocks.place = BuildPlace::Floor;
+        frame(&mut ed, vec![]);
+        assert!(crate::platform::hook("uiFloorNone").is_some(), "the flooring, with Floor");
+        ed.blocks.place = BuildPlace::Erase;
+        frame(&mut ed, vec![]);
+        assert!(ed.draft.is_none());
+        press(&mut ed, &mut frame, at("uiOldBuilding"));
+        assert_eq!(ed.draft.as_ref().map(|d| d.step), Some(super::super::build::Step::Footprint));
+        assert_eq!(ed.tool, super::super::Tool::Build);
+    }
+
+    /// A ray from `from` through `to`.
+    fn ray(from: Vec3, to: Vec3) -> (Vec3, Vec3) {
+        (from, (to - from).normalize())
+    }
+
+    /// The pointer pressed on the first of these rays and dragged along the others, not let go.
+    fn hold(ed: &mut MapEditor, rays: &[(Vec3, Vec3)]) {
+        for (k, &(o, d)) in rays.iter().enumerate() {
+            ed.blocks_input(o, d, true, k == 0, true);
+        }
+    }
+
+    /// The pointer held down dragged on along these rays.
+    fn drag(ed: &mut MapEditor, rays: &[(Vec3, Vec3)]) {
+        for &(o, d) in rays {
+            ed.blocks_input(o, d, true, false, true);
+        }
+    }
+
+    /// Let go.
+    fn let_go(ed: &mut MapEditor) {
+        ed.blocks_stroke_ends();
+        ed.stroke = false;
+        ed.last_cell = None;
+    }
+
+    fn gesture(ed: &MapEditor) -> Option<&'static str> {
+        ed.blocks.gesture.as_ref().map(Gesture::key)
+    }
+
+    /// Pressed on the ground at the working level, a drag makes the rectangle from the pressed
+    /// cell to the pointer's on that level's plane, one slab thick: nothing changes till it's
+    /// let go, then it's put in one undo step and one window laid round it, the cells refused
+    /// skipped and said. The level stepped during the drag takes the footprint with it. On the
+    /// ground off the working level, the footprint is on that ground's top.
+    #[test]
+    fn a_footprint_is_dragged_on_the_working_level_and_put_when_let_go() {
+        let mut ed = editor(game_content());
+        // a cell of it a level up: its slab 0 is ground
+        ed.map.set_level(4, 3, 1);
+        let before = saved(&ed);
+        hold(&mut ed, &[down(2, 2), down(4, 3), down(5, 4)]);
+        assert_eq!(gesture(&ed), Some("footprint"));
+        let plan = ed.planned();
+        assert_eq!(plan.len(), 12, "4 by 3: {plan:?}");
+        assert!(plan.iter().all(|c| c.2 == 0 && (2..=5).contains(&c.0) && (2..=4).contains(&c.1)), "{plan:?}");
+        assert_eq!((saved(&ed), ed.undo.len()), (before.clone(), 0), "nothing changed till it's let go");
+        let_go(&mut ed);
+        assert_eq!(blocks(&ed).len(), 11, "{:?}", blocks(&ed));
+        assert!(ed.map.block_at(4, 3, 0).is_none(), "the ground's cell skipped");
+        assert!(fully_laid(&ed), "{}", ed.status);
+        assert_eq!(ed.undo.len(), 1, "one undo step");
+        assert!(ed.status.starts_with("Blocks: 11 blocks added (1 skipped: that's the ground), "), "{}", ed.status);
+        assert!(ed.blocks.gesture.is_none());
+        // the level stepped mid-drag (Ctrl+wheel): the footprint goes up with it, floating
+        hold(&mut ed, &[down(8, 6)]);
+        ed.wheel_level(egui::MouseWheelUnit::Line, 1.0);
+        drag(&mut ed, &[down(9, 6)]);
+        assert_eq!(ed.planned(), [(8, 6, 1), (9, 6, 1)]);
+        let_go(&mut ed);
+        assert!(ed.map.block_at(8, 6, 1).is_some() && ed.map.block_at(9, 6, 1).is_some() && ed.map.block_at(8, 6, 0).is_none());
+        ed.undo();
+        ed.undo();
+        assert_eq!(saved(&ed), before, "undone a gesture at a time, byte for byte");
+        // the working level elsewhere: on the ground, on its top, and the working level stays
+        ed.level = 3;
+        stroke(&mut ed, &[down(7, 2), down(8, 2)]);
+        click(&mut ed, down(4, 3));
+        assert_eq!(blocks(&ed), [(7, 2, 0), (8, 2, 0), (4, 3, 1)], "{}", ed.status);
+        assert_eq!(ed.level, 3);
+    }
+
+    /// Pressed on a block's top off the working level, a drag up raises that top and the tops
+    /// reached from it side to side by whole slabs, a slab a level height the pointer rises up
+    /// the upright plane through the pressed point: one undo step, the working level up to the
+    /// new top (where a drag then draws a footprint). Up and back down: nothing, no undo step.
+    /// No higher than the world's top.
+    #[test]
+    fn a_top_dragged_up_is_raised_by_whole_slabs() {
+        let mut ed = editor(game_content());
+        let lh = ed.level_height;
+        stroke(&mut ed, &[down(2, 3), down(4, 4)]);
+        assert_eq!(blocks(&ed).len(), 6, "a 3 by 2 footprint");
+        // seen from the north, high up: pressed on 3, 3's top, dragged up the plane z = 3.5
+        let eye = Vec3::new(3.5, 12.0, -6.0);
+        let on = |y: f32| ray(eye, Vec3::new(3.5, y, 3.5));
+        let steps = ed.undo.len();
+        hold(&mut ed, &[on(lh), on(1.4 * lh)]);
+        assert_eq!((gesture(&ed), ed.planned()), (Some("raise"), vec![(3, 3, 1)]), "not a level yet: a click's block");
+        drag(&mut ed, &[on(2.6 * lh), on(3.1 * lh)]);
+        assert_eq!(ed.planned().len(), 12, "the six tops, two slabs each: {:?}", ed.planned());
+        let_go(&mut ed);
+        assert_eq!(blocks(&ed).len(), 18);
+        assert!((0..3).all(|s| blocks(&ed).iter().filter(|b| b.2 == s).count() == 6), "{:?}", blocks(&ed));
+        assert!(fully_laid(&ed), "{}", ed.status);
+        assert_eq!(ed.undo.len(), steps + 1, "one undo step");
+        assert_eq!(ed.level, 3, "the working level on the new top");
+        // on the new top, now on the working level: a footprint
+        hold(&mut ed, &[on(3.0 * lh)]);
+        assert_eq!(gesture(&ed), Some("footprint"));
+        (ed.blocks.gesture, ed.stroke) = (None, false);
+        // from below it: up and back down to none, nothing
+        ed.level = 0;
+        let raised = saved(&ed);
+        hold(&mut ed, &[on(3.0 * lh), on(5.0 * lh), on(3.1 * lh)]);
+        assert_eq!((gesture(&ed), ed.planned()), (Some("raise"), vec![]));
+        let_go(&mut ed);
+        assert_eq!((saved(&ed), ed.undo.len()), (raised, steps + 1), "nothing, no undo step");
+        // the world's top: no higher than its last slab
+        ed.max_level = 4;
+        hold(&mut ed, &[on(3.0 * lh), on(9.0 * lh)]);
+        assert_eq!(ed.planned().iter().map(|c| c.2).max(), Some(3), "{:?}", ed.planned());
+        let_go(&mut ed);
+        assert_eq!(blocks(&ed).len(), 24);
+    }
+
+    /// Esc drops a gesture under way: nothing changes and no undo step is made, the tool stays
+    /// (Esc again leaves it). A gesture that would change nothing makes no undo step and keeps
+    /// what Redo brings back, saying why. Alt with Walls pins the pieces round the blocks a drag
+    /// crosses, in one undo step.
+    #[test]
+    fn esc_drops_a_gesture_and_one_that_changes_nothing_leaves_no_step() {
+        use super::super::Tool;
+        let mut ed = editor(game_content());
+        ed.welcome = false;
+        let ctx = egui::Context::default();
+        stroke(&mut ed, &[down(2, 2), down(4, 2)]);
+        stroke(&mut ed, &[down(2, 5), down(4, 5)]);
+        ed.undo();
+        let (was, steps) = (saved(&ed), ed.undo.len());
+        // a footprint past the world's top: every cell refused
+        ed.max_level = 0;
+        stroke(&mut ed, &[down(6, 7), down(8, 7)]);
+        ed.max_level = 60;
+        assert_eq!((saved(&ed), ed.undo.len(), ed.redo.len()), (was.clone(), steps, 1), "no undo step, Redo kept");
+        assert_eq!(ed.status, "Blocks: none of 3 blocks added, outside the world's levels");
+        // pressed and dragged, then Esc: dropped
+        hold(&mut ed, &[down(6, 7), down(9, 8)]);
+        key(&mut ed, &ctx, egui::Key::Escape);
+        assert!(ed.blocks.gesture.is_none() && ed.tool == Tool::Build, "dropped, the tool kept");
+        let_go(&mut ed);
+        assert_eq!((saved(&ed), ed.undo.len(), ed.redo.len()), (was.clone(), steps, 1), "nothing changed");
+        key(&mut ed, &ctx, egui::Key::Escape);
+        assert_eq!(ed.tool, Tool::Select, "no gesture: out of the mode");
+        // an undo mid-gesture drops it too (it was made on the map as it was)
+        ed.tool = Tool::Build;
+        hold(&mut ed, &[down(6, 7), down(9, 8)]);
+        ed.undo();
+        let_go(&mut ed);
+        ed.redo();
+        assert_eq!((saved(&ed), ed.undo.len(), ed.redo.len()), (was, steps, 1), "only the undo and redo");
+        // Alt: the pieces round the row pinned, in one undo step
+        ed.tool = Tool::Build;
+        ed.blocks.alt = true;
+        stroke(&mut ed, &[down(2, 2), down(4, 2)]);
+        assert!(ed.status.starts_with("Blocks: the pieces round 3 blocks pinned"), "{}", ed.status);
+        assert_eq!(ed.undo.len(), steps + 1);
+        assert!(!ed.blocks.alt, "Alt is the gesture's");
+        let round = window::touched(&[(2, 2, 0), (3, 2, 0), (4, 2, 0)]);
+        assert!(ed.map.modules.iter().filter(|p| round.contains(&DualNode { at: p.at, slab: p.slab })).all(|p| p.by_hand));
+    }
+
+    /// Ctrl+wheel over the view steps the working level, a level a notch, a touchpad's small
+    /// steps adding up to one; it doesn't zoom. The wheel alone zooms and leaves the level.
+    #[test]
+    fn ctrl_wheel_steps_the_level_and_the_wheel_alone_zooms() {
+        let mut ed = editor(game_content());
+        ed.welcome = false;
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let mut time = 0.0;
+        let mut frame = |ed: &mut MapEditor, events: Vec<egui::Event>| {
+            time += 1.0 / 60.0;
+            let mut out = ctx.run_ui(egui::RawInput { events, screen_rect: Some(screen), time: Some(time), ..Default::default() }, |ui| {
+                let (rect, response) = ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
+                ed.viewport = rect;
+                ed.view_input(ui, &response);
+            });
+            out.textures_delta.clear();
+        };
+        let wheel = |unit, dy: f32, modifiers| egui::Event::MouseWheel { unit, delta: egui::vec2(0.0, dy), phase: egui::TouchPhase::Move, modifiers };
+        let ctrl = egui::Modifiers { ctrl: true, command: true, ..Default::default() };
+        frame(&mut ed, vec![egui::Event::PointerMoved(egui::pos2(400.0, 300.0))]);
+        let distance = ed.cam.distance;
+        frame(&mut ed, vec![wheel(egui::MouseWheelUnit::Line, 1.0, ctrl)]);
+        assert_eq!(ed.level, 1, "a notch away: up");
+        // a browser's notch toward you: down
+        frame(&mut ed, vec![wheel(egui::MouseWheelUnit::Point, -100.0, ctrl)]);
+        assert_eq!(ed.level, 0);
+        // a touchpad's glide, 5 points at a time: a level every 40
+        for k in 1..=9 {
+            frame(&mut ed, vec![wheel(egui::MouseWheelUnit::Point, 5.0, ctrl)]);
+            assert_eq!(ed.level, if k < 8 { 0 } else { 1 }, "after {} points", 5 * k);
+        }
+        for _ in 0..30 {
+            frame(&mut ed, vec![]);
+        }
+        assert_eq!(ed.cam.distance, distance, "Ctrl+wheel doesn't zoom");
+        frame(&mut ed, vec![wheel(egui::MouseWheelUnit::Line, 1.0, egui::Modifiers::NONE)]);
+        for _ in 0..30 {
+            frame(&mut ed, vec![]);
+        }
+        assert_eq!(ed.level, 1, "the wheel alone leaves the level");
+        assert!(ed.cam.distance < distance, "and zooms in: {} from {distance}", ed.cam.distance);
+    }
+
+    /// The study's first risk, measured: a footprint 20 by 20 dragged at once is 400 blocks put
+    /// and laid round in one window and one undo step. The time it takes is printed (run with
+    /// --nocapture to read it, --release for the game's own speed).
+    #[test]
+    fn a_footprint_20_by_20_is_laid_in_one_window() {
+        let mut ed = editor(game_content());
+        ed.map = WorldMap::new("blocks_field", "Blocks field", 24, 24, "grass");
+        hold(&mut ed, &[down(2, 2), down(21, 21)]);
+        let t = std::time::Instant::now();
+        let_go(&mut ed);
+        let took = t.elapsed();
+        println!("a 20 by 20 footprint: 400 blocks put and laid round in {took:?} ({})", ed.status);
+        assert_eq!(blocks(&ed).len(), 400);
+        assert!(fully_laid(&ed), "{}", ed.status);
+        assert_eq!(ed.undo.len(), 1);
+        assert!(ed.status.starts_with("Blocks: 400 blocks added, "), "{}", ed.status);
     }
 }

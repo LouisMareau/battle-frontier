@@ -1,10 +1,11 @@
 //! The ghost: what a click of the build tools will do, shown at the pointer before it's done.
 //! `ghost_for` gives it for one place (Walls, Floor, Roof, Erase): the cells it covers, those the
 //! click would refuse and why, from the very checks the click makes (`WorldMap::can_add`,
-//! `can_remove`), so the ghost is red exactly where a click changes nothing. During a drag it
-//! holds the whole run, asked against the map the stroke began on, as the stroke lays it. The
-//! toolbar calls it with its active place; until it does, the Blocks tool's Add and Pin are
-//! Walls and its Remove is Erase, and the Ground tool's Floors brush is Floor. Floor asks
+//! `can_remove`), so the ghost is red exactly where a click changes nothing. During a gesture it
+//! holds all the gesture plans (`planned_by`: the footprint, the raised tops, the run), asked
+//! of the map as it is, since a gesture changes nothing till it's let go. The Build tool's
+//! toolbar calls it with its active place (Walls and Pin are Walls), and the Ground tool's
+//! Floors brush is Floor. Floor asks
 //! `WorldMap::can_floor` as the brush does and shows the tile itself on each cell the click
 //! lays (amber on those a no-flooring brush takes up); Roof shows the next piece that fits the
 //! node under the pointer (`roof_next`). It's drawn see-through in the renderer's fade pass
@@ -21,7 +22,7 @@ use glam::Vec3;
 use world::mesh::{Mesh, Scene};
 use world::NoBlock;
 
-use super::blocks::{roof_fits, roof_next, NOT_A_BLOCK};
+use super::blocks::{roof_fits, roof_next, BuildPlace, Gesture, NOT_A_BLOCK};
 use super::floors::{set_tiles, NONE, SET};
 use super::{MapEditor, Tool};
 
@@ -61,8 +62,7 @@ pub(super) enum GhostKind {
     Walls,
     /// floor tiles laid (or taken up)
     Floor,
-    /// the next roof piece (no tool asks for it before the toolbar)
-    #[allow(dead_code)]
+    /// the next roof piece
     Roof,
     /// blocks taken out
     Erase,
@@ -152,8 +152,8 @@ fn hang(map: &world::WorldMap, (x, z, s): (i32, i32, Level), cells: &[(i32, i32,
 }
 
 impl MapEditor {
-    /// The ghost of `kind` at the pointer (and along the drag so far), or none when the pointer
-    /// isn't on the map.
+    /// The ghost of `kind` at the pointer (and all the gesture under way plans), or none when
+    /// the pointer isn't on the map and no gesture is under way.
     pub(super) fn ghost_for(&self, kind: GhostKind) -> Option<Ghost> {
         let remove = match kind {
             GhostKind::Walls => false,
@@ -161,20 +161,26 @@ impl MapEditor {
             GhostKind::Floor => return self.floor_ghost(),
             GhostKind::Roof => return self.roof_ghost(),
         };
-        let hit = self.blocks.hit?;
-        // asked of the map the stroke began on, as `blocks_input` works on it
-        let was = if self.stroke { self.undo.last().unwrap_or(&self.map) } else { &self.map };
+        // a gesture changes nothing till it's let go, so the map as it is is what it's asked of
+        let was = &self.map;
         let ask = |&(x, z, s): &(i32, i32, Level)| match remove {
             true => was.can_remove(x, z, s, &self.content),
             false => was.can_add(x, z, s, self.min_level, self.max_level, &self.content),
         };
-        let pointer = hit.target(remove);
-        let mut cells: Vec<_> = pointer.into_iter().collect();
-        // the drag's run so far (of this kind of stroke; Erase skips the air it crossed)
-        if self.stroke && !self.blocks.pin && self.blocks.remove == remove {
-            let mut run: Vec<_> = self.blocks.done.iter().copied().filter(|&c| Some(c) != pointer && (!remove || was.block_at(c.0, c.1, c.2).is_some())).collect();
-            run.sort();
-            cells.extend(run);
+        let pointer = self.blocks.hit.and_then(|h| h.target(remove));
+        // the gesture's plan (of this kind: Pin's shows the pointer's place only), the pointer's
+        // place first
+        let gesture = self.blocks.gesture.as_ref().filter(|g| !matches!(g, Gesture::Pin { .. }) && matches!(g, Gesture::Erase { .. }) == remove);
+        let mut cells = match gesture {
+            Some(g) => self.planned_by(g),
+            None => {
+                self.blocks.hit?;
+                pointer.into_iter().collect()
+            }
+        };
+        if let Some(i) = pointer.and_then(|p| cells.iter().position(|&c| c == p)).filter(|&i| i > 0) {
+            let p = cells.remove(i);
+            cells.insert(0, p);
         }
         let refused: Vec<_> = cells.iter().filter_map(|c| ask(c).err().map(|no| (*c, Refusal::Block(no)))).collect();
         let reason = match pointer {
@@ -252,19 +258,23 @@ impl MapEditor {
         Some(g)
     }
 
-    /// The place today's Blocks tool stands for: Add and Pin are Walls, Remove is Erase.
-    pub(super) fn blocks_place(&self) -> GhostKind {
-        if self.blocks.remove && !self.blocks.pin {
-            GhostKind::Erase
-        } else {
-            GhostKind::Walls
+    /// What the Build tool's place shows: Walls and Pin are Walls, Erase is Erase, Floor and
+    /// Roof their own; none for Doors and windows (arriving with its own card).
+    pub(super) fn blocks_place(&self) -> Option<GhostKind> {
+        match self.blocks.place {
+            BuildPlace::Walls => Some(GhostKind::Walls),
+            BuildPlace::Erase => Some(GhostKind::Erase),
+            BuildPlace::Floor => Some(GhostKind::Floor),
+            BuildPlace::Roof => Some(GhostKind::Roof),
+            BuildPlace::Openings => None,
         }
     }
 
-    /// The ghost of the build tool in hand, if any: the Blocks tool's, or the Floors brush's.
+    /// The ghost of the build tool in hand, if any: the Build tool's place (no old-style
+    /// building open), or the Floors brush's.
     pub(super) fn blocks_ghost(&self) -> Option<Ghost> {
         match self.tool {
-            Tool::Blocks => self.ghost_for(self.blocks_place()),
+            Tool::Build if self.draft.is_none() => self.blocks_place().and_then(|kind| self.ghost_for(kind)),
             Tool::Ground if self.floorer.on => self.ghost_for(GhostKind::Floor),
             _ => None,
         }
@@ -399,15 +409,16 @@ impl MapEditor {
     /// fine takes back what it said. A place that's allowed but hangs (amber) says how far, as a
     /// hint. Pin's clicks aren't refused this way: it says nothing.
     pub(super) fn ghost_says(&mut self) {
-        let key = self.blocks.hit.map(|h| (h, self.blocks.remove, self.blocks.pin));
+        let (erase, pinning) = (self.blocks.erase(), self.blocks.pinning());
+        let key = self.blocks.hit.map(|h| (h, erase, pinning));
         if self.stroke || key == self.blocks.hover {
             return;
         }
         self.blocks.hover = key;
-        let place = self.blocks_place();
+        let place = if erase { GhostKind::Erase } else { GhostKind::Walls };
         let g = self.ghost_for(place);
         let hangs = g.as_ref().and_then(|g| g.amber.iter().find(|(c, _)| g.cells.first() == Some(c))).map(|&(_, n)| n);
-        let say = match (self.blocks.pin, self.blocks.hit, g.and_then(|g| g.reason)) {
+        let say = match (pinning, self.blocks.hit, g.and_then(|g| g.reason)) {
             (false, Some(hit), Some(why)) => Some(match hit.target(place == GhostKind::Erase) {
                 Some((x, z, s)) => format!("Blocks: {x}, {z} level {s} not {}, {why}", if place == GhostKind::Erase { "taken out" } else { "added" }),
                 None => format!("Blocks: {why}"),
@@ -556,7 +567,7 @@ mod tests {
         // refused clicks: on water, and Erase on a block someone stands on
         let (before, steps) = (blocks(&ed), ed.undo.len());
         click(&mut ed, down(1, 1));
-        ed.blocks.remove = true;
+        ed.blocks.place = BuildPlace::Erase;
         click(&mut ed, down(3, 5));
         assert_eq!((blocks(&ed), ed.undo.len()), (before, steps));
         assert!(ed.status.ends_with("3, 5 level 0 not taken out, something stands on it"), "{}", ed.status);
@@ -568,10 +579,9 @@ mod tests {
         crate::platform::clear_hooks();
         ed.blocks_hooks();
         assert_eq!((crate::platform::hook("ghost").as_deref(), crate::platform::hook("ghostalpha").as_deref()), (Some(""), Some("0.00")));
-        // an Erase stroke is asked of the map it began on: the block it just took out still
-        // shows as going, not refused as gone
+        // an Erase gesture takes nothing out till it's let go: the block it's on shows as going
         ed.blocks_input(down(5, 5).0, down(5, 5).1, true, true, true);
-        assert!(ed.map.block_at(5, 5, 1).is_none());
+        assert!(ed.map.block_at(5, 5, 1).is_some());
         let g = ed.blocks_ghost().unwrap();
         assert_eq!((g.kind, g.cells.as_slice()), (GhostKind::Erase, &[(5, 5, 1)][..]));
         stroke(&mut ed, &[]);
@@ -600,11 +610,11 @@ mod tests {
         assert_eq!(ed.status, said);
         hover(&mut ed, 0, 4);
         assert_eq!(ed.status, said, "a fine place takes back only what hovering said");
-        // Erase on the ground; back to Add on the stack's top, which is fine
-        ed.blocks.remove = true;
+        // Erase on the ground; back to Walls on the stack's top, which is fine
+        ed.blocks.place = BuildPlace::Erase;
         hover(&mut ed, 9, 9);
         assert_eq!(ed.status, "Blocks: that's the ground, not a block");
-        ed.blocks.remove = false;
+        ed.blocks.place = BuildPlace::Walls;
         hover(&mut ed, 5, 5);
         assert_eq!(ed.status, "");
     }
@@ -649,7 +659,7 @@ mod tests {
         assert!(shapes.is_empty());
         stroke(&mut ed, &[]);
         // Erase over the stack: amber
-        ed.blocks.remove = true;
+        ed.blocks.place = BuildPlace::Erase;
         let (o, d) = down(5, 5);
         ed.blocks_input(o, d, true, false, false);
         ed.ghost_tick(30.0);

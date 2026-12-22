@@ -1,4 +1,4 @@
-//! The Build tool: a building is drawn as a footprint of cells (any shape, one piece), then
+//! The Build tool's old-style building: drawn as a footprint of cells (any shape, one piece), then
 //! designed floor by floor, then confirmed into the map, where it blocks and its doors let
 //! the player through. Designing has three modes: Structure (flooring, doors and windows
 //! along the outside walls, pillars, the walls' and the roof's styles, and cell by cell: a
@@ -7,7 +7,8 @@
 //! designed and hangs on its inner walls) and Outside (a wall first, then what hangs on it
 //! and stands in front of it): see `rooms.rs`. While it's designed the rest of the map is
 //! darkened and nothing lands outside it. Buildings already on the map are moved, turned,
-//! edited and deleted from the Select tool.
+//! edited and deleted from the Select tool; a new one is started from the Build panel's folded
+//! Old-style building section (a click on the map is the blocks').
 
 use content::{segment_ends, Building, Floor, Opening, Pillar, INSIDE, OUTSIDE};
 use egui::RichText;
@@ -259,6 +260,12 @@ impl MapEditor {
         self.map.buildings.iter().enumerate().filter(|(i, _)| Some(*i) != except).flat_map(|(_, b)| b.map_cells()).collect()
     }
 
+    /// The map cells holding a block, at any slab: a building isn't drawn over them, as the
+    /// blocks aren't put on a building's cells.
+    fn blocked(&self) -> Vec<(i32, i32)> {
+        self.map.blocks.iter().map(|b| (b.at[0], b.at[1])).collect()
+    }
+
     /// The first prop of a folder that stands on the ground (or, `walls`, hangs).
     fn first_in(&self, folder: &str, walls: bool) -> Option<String> {
         self.folder_props(folder).into_iter().find(|p| p.4 == walls).or_else(|| self.folder_props(folder).into_iter().next()).map(|p| p.0)
@@ -333,6 +340,7 @@ impl MapEditor {
 
     pub(super) fn open_design(&mut self) {
         let taken = self.taken(self.draft.as_ref().and_then(|d| d.editing));
+        let blocked = self.blocked();
         let Some(d) = &mut self.draft else { return };
         if d.cells.is_empty() {
             self.status = "Draw the building's cells first".into();
@@ -348,6 +356,10 @@ impl MapEditor {
         }
         if d.cells.iter().any(|c| taken.contains(c)) {
             self.status = "Another building is already there".into();
+            return;
+        }
+        if d.cells.iter().any(|c| blocked.contains(c)) {
+            self.status = "Blocks are already there: take them out with Erase first".into();
             return;
         }
         let dropped = rebase(&mut d.b, old);
@@ -393,6 +405,7 @@ impl MapEditor {
     pub(super) fn confirm_building(&mut self) {
         self.bake_draft();
         let taken = self.taken(self.draft.as_ref().and_then(|d| d.editing));
+        let blocked = self.blocked();
         let Some(d) = &mut self.draft else { return };
         let content = self.content.clone();
         let prop = |id: &str| content.props.get(id).map(|p| (p.category.clone(), p.footprint));
@@ -403,6 +416,9 @@ impl MapEditor {
         }
         if cells.iter().any(|c| taken.contains(c)) {
             problems.push("another building is already there".into());
+        }
+        if cells.iter().any(|c| blocked.contains(c)) {
+            problems.push("blocks are already there".into());
         }
         let top = content::building::floor_slab(&d.b, d.b.floors.len().max(1) - 1);
         if top > self.max_level {
@@ -558,13 +574,9 @@ impl MapEditor {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn build_view(&mut self, origin: Vec3, dir: Vec3, alt: bool, pressed: bool, down: bool, released: bool, over_view: bool) {
         let lh = self.level_height;
-        if self.draft.is_none() {
-            if !(pressed && over_view) {
-                return;
-            }
-            self.start_building(None);
-        }
-        let step = self.draft.as_ref().map(|d| d.step).unwrap_or(Step::Footprint);
+        // a building is started from the panel's Old-style building (or Select's Edit), never
+        // by a click on the map: that's the blocks'
+        let Some(step) = self.draft.as_ref().map(|d| d.step) else { return };
         match step {
             Step::Footprint => {
                 if let Some(d) = &mut self.draft {
@@ -575,18 +587,25 @@ impl MapEditor {
                 }
                 if self.stroke && down {
                     let taken = self.taken(self.draft.as_ref().and_then(|d| d.editing));
+                    let blocked = self.blocked();
                     if let Some(p) = Self::plane(origin, dir, self.level as f32 * lh) {
                         let centre = (p.x.floor() as i32, p.z.floor() as i32);
+                        let mut refused = false;
                         for c in self.line_to(centre) {
                             for cell in self.brush_cells(c) {
                                 let remove = self.remove_cells != alt;
                                 let d = self.draft.as_mut().unwrap();
                                 if remove {
                                     d.cells.retain(|&x| x != cell);
+                                } else if blocked.contains(&cell) {
+                                    refused = true;
                                 } else if !d.cells.contains(&cell) && !taken.contains(&cell) {
                                     d.cells.push(cell);
                                 }
                             }
+                        }
+                        if refused {
+                            self.status = "Footprint: not on cells holding blocks (Erase takes them out)".into();
                         }
                     }
                 }
@@ -840,12 +859,7 @@ impl MapEditor {
     pub(super) fn build_shapes(&self, shapes: &mut Vec<Shape>, overlays: &mut Vec<Shape>) {
         let lh = self.level_height;
         let rect = |x: f32, y: f32, z: f32, w: f32, d: f32, color: [f32; 4]| Shape { kind: ShapeKind::Rect { width: w, depth: d }, center: Vec3::new(x, y, z), color, additive: false };
-        let Some(d) = &self.draft else {
-            if let Some(p) = self.plane_hit {
-                shapes.push(rect(p.x.floor() + 0.5, p.y + 0.04, p.z.floor() + 0.5, 1.0, 1.0, [0.4, 0.7, 1.0, 0.4]));
-            }
-            return;
-        };
+        let Some(d) = &self.draft else { return };
         match d.step {
             Step::Footprint => {
                 let y = d.b.level as f32 * lh + 0.05;
@@ -938,16 +952,32 @@ impl MapEditor {
 
     pub(super) fn build_panel(&mut self, ui: &mut egui::Ui) {
         let Some(step) = self.draft.as_ref().map(|d| d.step) else {
-            section(ui, "Build");
-            hint(ui, "Click the map to start a building and draw its cells.");
-            if ui.button("New building").clicked() {
-                self.start_building(None);
-            }
+            self.blocks_panel(ui);
             return;
         };
         match step {
             Step::Footprint => self.footprint_panel(ui),
             Step::Design => self.design_panel(ui),
+        }
+    }
+
+    /// The old footprint-and-floors building, folded at the foot of the Build panel: its New
+    /// building on the folded row (one click, folded or not), what it is under it. One already
+    /// on the map is edited from Select (its Edit).
+    pub(super) fn old_style_section(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(6.0);
+        let mut new = false;
+        let (open, _) = super::fold_row(ui, egui::Id::new("old-style building"), false, |ui| {
+            ui.add(egui::Label::new(super::section_title("Old-style building")).selectable(false));
+            let r = ui.small_button("New building").on_hover_text("Draw a footprint, then its floors, doors, windows, inside, walls and roof, and confirm it");
+            super::mark("uiOldBuilding", &r);
+            new = r.clicked();
+        });
+        if open {
+            hint(ui, "A building drawn as a footprint and floors, as before the blocks. Ones already on the map: pick them with Select, then Edit.");
+        }
+        if new {
+            self.start_building(None);
         }
     }
 

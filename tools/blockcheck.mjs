@@ -1,11 +1,12 @@
-// The Blocks tool in the built site's map editor, on a made-up flat map served in the bundle,
-// seen from the south. A house is built: two drags along the ground lay two rows of five blocks
-// (one undo step each), a drag over the first row's tops lays a second course on it (not a
-// stack: the stroke goes by the blocks as they were when it began), a click on the second row's
-// south face puts a step out in front; the pieces round each change are laid at once (the
-// `modules` of the volume layer), none marked unsolved. Saved as format 4 with the blocks, the
-// pieces and the `wfc` header, the file passes the content check. A block taken out with Remove
-// changes only the pieces in its window in the saved file; Remove on the ground is refused,
+// The Build tool's blocks (Walls, Erase) in the built site's map editor, on a made-up flat map served in the bundle,
+// seen from the south. A house is built: two drags along the ground (the working level's plane)
+// lay two rows of five blocks as footprints (one undo step each), put only when let go (held, the
+// plan is in the `blockgesture` hook and no block is put yet); a level up, a drag over the first
+// row's tops lays a second course on them (a footprint on that level, not a stack), a click on
+// the second row's south face puts a step out in front; the pieces round each change are laid
+// at once (the `modules` of the volume layer), none marked unsolved. Saved as format 4 with the blocks, the
+// pieces and the `wfc` header, the file passes the content check. A block taken out with Erase
+// changes only the pieces in its window in the saved file; Erase on the ground is refused,
 // saying why, and makes no undo step; undo puts the block back and the saved file is the house's
 // byte for byte; undo again takes back the step (a click) and then the whole second course (a
 // drag), redo brings both again. The saved house opened again shows the same blocks and pieces
@@ -82,14 +83,17 @@ const click = async (aim) => {
   await sleep(600);
   return data('status');
 };
-// a stroke: pressed over the first cell's top, dragged over the others, let go
+// a stroke: pressed over the first cell's top, dragged over the others, let go; what was held
+// just before it was let go (the gesture and its plan, and the blocks)
 const stroke = async (cells, level) => {
   await top(cells[0][0], cells[0][1], level);
   await browser.press();
   await sleep(300);
   for (const [x, z] of cells.slice(1)) await top(x, z, level, 1);
+  const held = { gesture: await data('blockgesture'), blocks: await blocks() };
   await browser.release();
   await sleep(600);
+  return held;
 };
 const shot = (name) => browser.screenshot(join(shots, `blocks-${webgl ? 'webgl-' : ''}${name}.png`));
 const blocks = async () => new Set((await data('blocks')).split(';').filter(Boolean));
@@ -131,15 +135,16 @@ try {
   await openMap();
   const backend = await data('backend');
   check(webgl ? 'on WebGL 2' : 'on WebGPU', webgl ? !/webgpu/i.test(backend) : /webgpu/i.test(backend), backend);
-  check('the Blocks tool', (await data('tool')) === 'blocks', await data('tool'));
-  await press('uiBlocksAdd');
+  check('key 9: the Build tool', (await data('tool')) === 'build', await data('tool'));
+  await press('uiBuildWalls');
   await cmd('view:6,6,22,0,55');
   await sleep(600);
 
   // 1. the house built: two rows dragged on the ground, a course on the first, a step
   const aim = await top(4, 5, 0);
   check('over the ground: its top face', aim.hit === '4,5,-1;0,1,0', aim.hit);
-  await stroke(row(5), 0);
+  const held = await stroke(row(5), 0);
+  check('  held: a footprint planned, no block put yet', held.gesture === `footprint|${cellsOf(row(5), 0).join(';')}` && held.blocks.size === 0, `${held.gesture} (${show(held.blocks)})`);
   check('a drag lays a row of five', same(await blocks(), new Set(cellsOf(row(5), 0))), show(await blocks()));
   check('  the pieces round it laid at once', Number(await data('volume')) > 0, await data('volume'));
   await sleep(900);
@@ -148,7 +153,11 @@ try {
   await stroke(row(6), 0);
   const onTop = await top(5, 5, 1);
   check('over the first row: a block\'s top face', onTop.hit === '5,5,0;0,1,0', onTop.hit);
+  // the second course: on the level above, whose plane the first row's tops lie on
+  await key('PageUp');
+  check('PageUp: the working level 1', (await data('level')) === '1', await data('level'));
   await stroke(row(5), 1);
+  await key('PageDown');
   check('a drag over its tops lays a second course, not a stack', same(await blocks(), new Set([...cellsOf(row(5), 0), ...cellsOf(row(6), 0), ...cellsOf(row(5), 1)])), show(await blocks()));
   const face = await hover(6.5, 0.5 * levelHeight, 7.0);
   check('over the second row\'s south face', face.hit === '6,6,0;0,0,1', face.hit);
@@ -187,11 +196,11 @@ try {
   rmSync(checkRoot, { recursive: true, force: true });
 
   // 3. a block taken out: only the pieces in its window change in the saved file
-  await press('uiBlocksRemove');
+  await press('uiBuildErase');
   await cmd('view:6,6,22,0,55');
   await sleep(600);
   const gone = await top(6, 5, 2);
-  check('Remove: over the course\'s top', gone.hit === '6,5,1;0,1,0', gone.hit);
+  check('Erase: over the course\'s top', gone.hit === '6,5,1;0,1,0', gone.hit);
   said = await click(gone);
   check('  a click takes it out', !(await blocks()).has(GONE) && (await blocks()).size === house.size - 1, `${show(await blocks())} (${said})`);
   const removed = await save();
@@ -214,10 +223,10 @@ try {
   });
   check('  the saved diff: the block\'s line and pieces in its window, nothing else', changed.some((l) => l.includes('"layer"')) && stray.length === 0, `${changed.length} lines changed; stray: ${stray.join(' | ')}`);
 
-  // 4. Remove on the ground: refused, saying why, no undo step
+  // 4. Erase on the ground: refused, saying why, no undo step
   const ground = await top(12, 2, 0);
   said = await click(ground);
-  check('Remove on the ground is refused, saying why', said === 'Blocks: that\'s the ground, not a block', said);
+  check('Erase on the ground is refused, saying why', said === 'Blocks: that\'s the ground, not a block', said);
 
   // 5. undo: the block back (the refused click made no step), the file the house's byte for byte
   await key('z', { ctrl: true });

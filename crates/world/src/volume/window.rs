@@ -368,6 +368,18 @@ pub fn relay(map: &mut WorldMap, rules: &Rules, changed: &[(i32, i32, Level)]) -
     Ok(out)
 }
 
+/// The pieces round `nodes` laid again as an edit's, from the header's seed, though their
+/// blocks stay as they were: a piece put by hand there stays (a piece picked for a node, the
+/// neighbours following it). Unsolved, the map's modules stay as they were.
+pub fn relay_round(map: &mut WorldMap, rules: &Rules, nodes: &[DualNode]) -> Result<Result<Laid, Unsolved>, BuildError> {
+    let header = map.wfc.get(LAYER).map_or(FIRST_SEED, |w| w.seed);
+    let out = solve_nodes(map, rules, &[], nodes, header)?;
+    if let Ok(laid) = &out {
+        commit(map, laid);
+    }
+    Ok(out)
+}
+
 /// The pieces of `window` (and round it, as an edit's) laid again from the header's next
 /// seed (D-3): pieces put by hand stay, as everything outside the window does. Laid, the
 /// window is committed and the header gets the new seed; unsolved, the map is as it was, its

@@ -294,7 +294,7 @@ The content check also reports a block outside the world's levels; a stroke with
 
 ## Volume layer: blocks and their pieces
 
-**What it is.** The editor's Blocks tool (`docs/editor.md`) saves one thing you chose, the `blocks`, and one thing the solver made from them, the `modules` of layer `volume`. Every corner where blocks meet (a node, see above) holds the eight blocks round it. Its piece must fill exactly those blocks, so the pieces always follow the blocks.
+**What it is.** The editor's Build tool (`docs/editor.md`) saves one thing you chose, the `blocks`, and one thing the solver made from them, the `modules` of layer `volume`. Every corner where blocks meet (a node, see above) holds the eight blocks round it. Its piece must fill exactly those blocks, so the pieces always follow the blocks.
 
 **Adding and removing.** `add_block` puts a block in open space and `remove_block` takes it out and hands back its style, so undo is exact. Add is refused where a dig is (water, a ramp, a building, the Abyss), where the slab is ground, where a block already is, past the map's levels, and where a floor, a jump end, a prop or a character is in the way. Remove is refused on an empty place or under a prop or character. A dig that would leave a block floating is refused. The content check reports a block in the ground ("the block at x, z slab s is in the ground (the cell's top is T): a block fills open space"); a block inside a void is fine.
 

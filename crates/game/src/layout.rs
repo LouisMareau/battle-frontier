@@ -75,17 +75,25 @@ impl Row<'_> {
     /// A frosted button with a white icon, `tip` when hovered; `mark` names its place (the
     /// checks find it by that: `data-<mark>`).
     pub fn button(&mut self, icon: egui::ImageSource<'static>, tip: &str, mark: &str) -> Response {
-        let (rect, response) = self.ui.allocate_exact_size(Vec2::splat(BUTTON), if self.enabled { Sense::click() } else { Sense::hover() });
-        let hover = self.ui.ctx().animate_bool_with_time(response.id, self.enabled && response.hovered(), HOVER_S);
-        frosted(self.ui.painter(), rect, RADIUS, hover);
-        let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(BUTTON * (0.48 + 0.05 * hover)));
-        egui::Image::new(icon).fit_to_exact_size(Vec2::splat(64.0)).tint(Color32::from_white_alpha(if self.enabled { 255 } else { 110 })).paint_at(self.ui, icon_rect);
-        self.stop(mark, rect);
-        if self.enabled {
+        let enabled = self.enabled;
+        let response = self.button_with(icon, mark, enabled, false);
+        if enabled {
             response.on_hover_text(tip)
         } else {
             response
         }
+    }
+
+    /// `button`, answering or dimmed (`enabled`) whatever the row is, its veil kept bright when
+    /// `lit` (the one picked); its tooltip is the caller's (a dimmed one can say why).
+    pub fn button_with(&mut self, icon: egui::ImageSource<'static>, mark: &str, enabled: bool, lit: bool) -> Response {
+        let (rect, response) = self.ui.allocate_exact_size(Vec2::splat(BUTTON), if enabled { Sense::click() } else { Sense::hover() });
+        let hover = self.ui.ctx().animate_bool_with_time(response.id, lit || (enabled && response.hovered()), HOVER_S);
+        frosted(self.ui.painter(), rect, RADIUS, hover);
+        let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(BUTTON * (0.48 + 0.05 * hover)));
+        egui::Image::new(icon).fit_to_exact_size(Vec2::splat(64.0)).tint(Color32::from_white_alpha(if enabled { 255 } else { 110 })).paint_at(self.ui, icon_rect);
+        self.stop(mark, rect);
+        response
     }
 
     /// A place of the row's own the game's buttons can be on, painted in `ui` by the caller (a
@@ -132,7 +140,11 @@ pub fn frosted_shapes(rect: Rect, radius: f32, hover: f32) -> Vec<egui::Shape> {
 
 /// The ring round where the game's buttons are, over everything of the HUD's.
 pub fn ring(ctx: &egui::Context, rect: Rect) {
-    let p = ctx.layer_painter(egui::LayerId::new(Order::Tooltip, Id::new("hud-ring")));
+    ring_on(&ctx.layer_painter(egui::LayerId::new(Order::Tooltip, Id::new("hud-ring"))), rect);
+}
+
+/// The ring round `rect`, painted with `p` (clipped as it is: a row sliding out takes it along).
+pub fn ring_on(p: &egui::Painter, rect: Rect) {
     p.rect_stroke(rect.expand(4.0), RADIUS + 4.0, Stroke::new(2.0, Color32::WHITE), egui::StrokeKind::Outside);
 }
 

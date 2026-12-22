@@ -176,7 +176,7 @@ floor set's laying and its recipe.
 - `cargo run -p engine-world --bin bake-maps` lays the set floors and holes' railings of
   buildings in maps saved before the editor kept them in the map file (`--temporary`:
   `temporary/` too), and writes only the maps that change.
-- The volume kit's meshes (the Blocks tool's pieces, `content/data/modules` with `"layer":
+- The volume kit's meshes (the Build tool's pieces, `content/data/modules` with `"layer":
   "volume"`): `blender --background --factory-startup --python-exit-code 1 --python
   tools/blender/make_block_kit.py -- [PROJECT] [--only ID ...]` builds each from its
   `occupancy` in its node's cube (the faces between its filled and empty blocks, on the cube's

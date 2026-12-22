@@ -142,19 +142,35 @@ the project the desktop game was started in;
 
 <!-- checked: 772c451+work | crates/game/src/mapedit.rs -->
 
-## Blocks
+## Build
 
-**Blocks** (key 9) builds with blocks, a cell and a level at a time, and the editor lays the walls, corners, roofs and stairs round them for you. It has two modes, **Add** and **Remove**.
+**Build** (key 5, or 9) is the one place to build: with blocks, a cell and a level at a time, and the editor lays the walls, corners, roofs and stairs round them for you. It replaces the old Blocks tool. Esc, when nothing is being drawn, goes back to Select, and the place you picked is remembered for the next time.
 
-- **Add:** point at the face of a block or of the ground. A ghost shows where the block will go: a see-through block in the game's toon look, hidden by what stands in front of it; click and the block goes against it. On a top it goes up, on a side it goes out. Drag to lay a run of blocks: the ghost shows the whole run before you let go. The ghost comes at once and is gone in 0.15 s once the pointer leaves. Remove's ghost is the blocks about to go, in amber, and the Ground tool's Floors brush shows its tile the same way (the tiles about to go, with "None").
-- **Remove:** click a block to take it out. Drag to take out each block the pointer crosses, at the height it is on. Clicking the ground does nothing.
-- **Red:** the ghost turns red where the tool can't work. Blocks go in open space only: not on water, a ramp, a building or the Abyss, not where a prop, a character, a floor or a jump stands in the way, and not past the map's levels. The status line says which, as you point and when you click. A refused click changes nothing and makes no undo step; in a run, the red cells are skipped and the rest is laid. **Amber** on a block to add is a hint, not a refusal: it would hang more than a cell past what holds it up ("this hangs 2 cells; a post or a deck under it?"), and the click puts it all the same.
-- **One click or one drag is one undo step.** Undo puts the blocks and their pieces back exactly. A drag works on the blocks as they were when it began, so a run along a top stays on that top.
+**The toolbar.** While you build, a row of icon buttons slides in at the bottom centre of the map (it slides away when you leave Build). Each has a tooltip with its key. From left to right:
+
+| Place | Key | What it does |
+|---|---|---|
+| Walls | W | Add blocks (below). The default. |
+| Floor | F | Lay the flooring picked in the panel on cells, as the Ground tool's Floors tab does. On the ground only: floors higher up arrive with their own card. |
+| Doors and windows | D | **Arrives with its own card.** The button is dimmed, and its key only says so in the status line. |
+| Roof | R | Click a roof piece for the next shape that fits there, and keep it. Shift+click lets the solver choose again. |
+| Erase | X | Take blocks out (below). |
+
+After them come **level up**, the working level (a click on it goes back to 0) and **level down**; PageUp and PageDown do the same, and so does the wheel over the map with Ctrl held (it steps the level instead of zooming). The letters don't work while you walk the character, and they change nothing in the other tools. Key 5 and key 9 both open Build.
+
+**The side panel** holds only what you rarely need: the solve settings, **Re-roll**, **Re-roll detail**, the warning when pieces can't be laid, the flooring picker while Floor is picked, and a folded **Old-style building** section.
+
+**Old-style building.** Maps made with the old Build tool load, draw and walk as before, and nothing in their files changed. Edit them through Select: pick the building and press **Edit** in its inspector, which opens the footprint-and-floors editor (the toolbar hides until you Confirm or Cancel it). A new old-style building starts from **New building** in the folded section. Such a footprint can't go on cells that hold blocks.
+
+- **Walls (W):** point at the face of a block or of the ground. A ghost shows where the block will go: a see-through block in the game's toon look, hidden by what stands in front of it; during a gesture it shows everything the gesture will do before you let go. It comes at once and is gone in 0.15 s once the pointer leaves. Erase's ghost is the blocks about to go, in amber, and the Ground tool's Floors brush shows its tile the same way (the tiles about to go, with "None"). What you do depends on where you press. Pressed on the ground, or on block tops lying on the working level's plane, a drag makes a rectangle footprint one slab thick on that plane (cells that can't take a block are skipped, and the status line says why). Pressed on a block's top off the working level, a click puts one block on it, and a drag up raises that top and the tops joined to it by whole slabs (the working level follows to the new top). Pressed on a side or an underside, a click puts a block against it, and a drag lays a run along the pointer's path. Nothing changes until you let go; Esc drops a gesture under way. Hold Alt to pin the pieces round the blocks instead.
+- **Erase (X):** click a block to take it out. Drag to take out each block the pointer crosses, at the height it is on. Clicking the ground does nothing.
+- **Red:** the ghost turns red where the tool can't work. Blocks go in open space only: not on water, a ramp, a building or the Abyss, not where a prop, a character, a floor or a jump stands in the way, and not past the map's levels. The status line says which, as you point and when you click. A refused click changes nothing and makes no undo step; in a gesture, the red cells are skipped and the rest is laid. **Amber** on a block to add is a hint, not a refusal: it would hang more than a cell past what holds it up ("this hangs 2 cells; a post or a deck under it?"), and the click puts it all the same.
+- **One click or one drag is one undo step.** Undo puts the blocks and their pieces back exactly. A gesture is done when you let go, all at once: one undo step, and one window of pieces laid round everything it changed. A gesture that changes nothing makes no undo step. To add a course on a row, step the level up first (PageUp, or Ctrl+wheel over the map) and drag on the tops.
 - **What gets laid:** after each change only the pieces in a small area round it are laid again from the kit, and everything farther away stays as it was. The new pieces show at once. The map saves them with the blocks (`docs/maps.md`, **Volume layer: blocks and their pieces**).
 - **When the pieces can't be laid:** the old ones stay, their spots are marked in red, and the panel says how many. **Re-roll** lays the marked spots again with another seed (one undo step). The red marks are never saved. The starter kit can't fail, so this only shows up with a stricter kit (`docs/modules.md`).
-- **Detail:** railings and other small pieces follow your blocks and strokes: after a change they are laid again in a small area round it, inside the same undo step. **Re-roll detail** (under the Blocks and Strokes panels) lays every detail piece again another way and moves no block, stroke or wall; it is its own undo step (`docs/maps.md`, **Detail layer**).
+- **Detail:** railings and other small pieces follow your blocks and strokes: after a change they are laid again in a small area round it, inside the same undo step. **Re-roll detail** (under the Build and Strokes panels) lays every detail piece again another way and moves no block, stroke or wall; it is its own undo step (`docs/maps.md`, **Detail layer**).
 
-<!-- checked: 039ad9c+work | crates/game/src/mapedit/blocks.rs, crates/game/src/mapedit/ghost.rs, crates/game/src/mapedit.rs, crates/world/src/lib.rs, crates/world/src/volume/window.rs -->
+<!-- checked: 3469d9c+work | crates/game/src/mapedit/blocks.rs, crates/game/src/mapedit/ghost.rs, crates/game/src/mapedit/toolbar.rs, crates/game/src/mapedit/build.rs, crates/game/src/mapedit.rs, crates/world/src/lib.rs, crates/world/src/volume/window.rs -->
 
 ## Strokes
 
@@ -196,7 +212,7 @@ The checks drive it with the page commands `vfxplace:<id>@x,z[~w,d]`, `vfxmove:<
 
 ## Trees, Build and Walk
 
-**Trees** paints tree areas and edits their settings; **Build** draws a building's
+**Trees** paints tree areas and edits their settings; the old-style **Build** (the folded "Old-style building" section of the Build panel, or a building's Edit in Select; see **Build** above) draws a building's
 footprint, then designs it floor by floor: the floors above are cut away and the rest of the
 map is darkened, and nothing lands outside the building. *Structure* is flooring, walls and
 roof (a flat roof for a rectangle, if you want one), doors and windows (drag along an outside

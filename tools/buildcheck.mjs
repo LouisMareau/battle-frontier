@@ -77,6 +77,7 @@ try {
 
   // 1. the footprint: an L
   await browser.key('5');
+  await press('uiOldBuilding'); // a footprint-and-floors building: the Build panel's Old-style building
   await expect('the Build tool', 'tool', 'build');
   await browser.drag([await at(21.5, 0, 17.5), await at(22.5, 0, 17.5), await at(23.5, 0, 17.5)]);
   await browser.drag([await at(21.5, 0, 18.5), await at(22.5, 0, 18.5), await at(23.5, 0, 18.5)]);

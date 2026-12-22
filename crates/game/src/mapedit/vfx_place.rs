@@ -735,12 +735,14 @@ mod tests {
         assert_eq!(hook("vfxplaced"), "3");
     }
 
-    /// The eleventh tool has no digit key: it's clicked, and its tooltip names none.
+    /// The last tool has no digit key: it's clicked, and its tooltip names none; Build has two.
     #[test]
     fn the_effects_tool_is_clicked_not_keyed() {
-        assert_eq!(Tool::ALL.len(), 11);
-        assert_eq!((Tool::ALL[10].0, Tool::ALL[10].0.key()), (Tool::Effects, "effects"));
-        assert_eq!(super::super::tool_tip(3, "Put a prop"), "3 · Put a prop");
-        assert_eq!(super::super::tool_tip(11, "Put systems"), "Put systems");
+        assert_eq!(Tool::ALL.len(), 10);
+        assert_eq!((Tool::ALL[9].0, Tool::ALL[9].0.key()), (Tool::Effects, "effects"));
+        assert_eq!(super::super::tool_tip(Tool::Place, "Put a prop"), "3 · Put a prop");
+        assert_eq!(super::super::tool_tip(Tool::Build, "Build"), "5 or 9 · Build");
+        assert_eq!(super::super::tool_tip(Tool::Strokes, "Draw"), "0 · Draw");
+        assert_eq!(super::super::tool_tip(Tool::Effects, "Put systems"), "Put systems");
     }
 }

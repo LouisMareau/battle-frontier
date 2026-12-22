@@ -81,6 +81,7 @@ try {
 
   // 1. the footprint, a door on the south wall
   await browser.key('5');
+  await press('uiOldBuilding'); // a footprint-and-floors building: the Build panel's Old-style building
   for (const z of [16.5, 17.5, 18.5, 19.5]) {
     await browser.drag([await at(21.5, 0, z), await at(22.5, 0, z), await at(23.5, 0, z)]);
   }

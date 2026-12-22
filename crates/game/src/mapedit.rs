@@ -1,11 +1,13 @@
 //! The map editor: a map seen from above at an angle (as the game will show it), the level
 //! being worked on, and tools to paint the ground, place props, lay out tree areas and
-//! build buildings (`build.rs`).
+//! build with blocks (`blocks.rs`, its toolbar in `toolbar.rs`) or old-style buildings
+//! (`build.rs`).
 //! Maps are content records (content/data/maps/<id>.json): saved to disk on the desktop,
 //! downloaded in the browser.
 //!
 //! Mouse: left uses the tool, right-drag pans, middle-drag turns the view, the wheel zooms.
-//! Keys: 1-6 tools, PageUp/PageDown (or + and -) the level, Q/E turn (Shift: 90°), Delete,
+//! Keys: the ten digits the tools (5 and 9 both Build; Effects has none), W F D R X the Build
+//! toolbar's places, PageUp/PageDown (or + and -) the level, Q/E turn (Shift: 90°), Delete,
 //! Ctrl+Z / Ctrl+Y, Ctrl+S, G the grid, arrows pan, Home recentres. Walk (`walk.rs`) puts a
 //! character on the map to try it on foot.
 
@@ -45,6 +47,7 @@ mod terrains;
 mod templates;
 mod timeline;
 mod timeline_vfx;
+mod toolbar;
 mod trample;
 mod underwater;
 mod vfx;
@@ -113,6 +116,9 @@ const PIXEL_DISTANCE: f32 = 16.0;
 const SEE_THROUGH: f32 = 4.0;
 /// How many cells' worth of the map the undo steps may hold in all (each step is a copy).
 const UNDO_CELLS: usize = 40_000_000;
+/// How many points of a touchpad's Ctrl+wheel make a level step (a line's worth, as egui
+/// scrolls a line on the desktop).
+const WHEEL_LEVEL: f32 = 40.0;
 
 /// Room made for a copy of a map before it's made: the memory grown at once by about what
 /// it takes. Made a piece at a time, a big map's copy (its thousands of buildings' and props'
@@ -139,22 +145,34 @@ enum Tool {
     Zones,
     Events,
     Dig,
-    Blocks,
     Strokes,
     Effects,
 }
 
+/// The digit keys and the tools they pick: Build has two, 5 and 9 (where the Blocks tool was).
+const DIGITS: [(egui::Key, Tool); 10] = [
+    (egui::Key::Num1, Tool::Select),
+    (egui::Key::Num2, Tool::Ground),
+    (egui::Key::Num3, Tool::Place),
+    (egui::Key::Num4, Tool::Trees),
+    (egui::Key::Num5, Tool::Build),
+    (egui::Key::Num6, Tool::Zones),
+    (egui::Key::Num7, Tool::Events),
+    (egui::Key::Num8, Tool::Dig),
+    (egui::Key::Num9, Tool::Build),
+    (egui::Key::Num0, Tool::Strokes),
+];
+
 impl Tool {
-    const ALL: [(Tool, &'static str, &'static str); 11] = [
+    const ALL: [(Tool, &'static str, &'static str); 10] = [
         (Tool::Select, "Select", "Pick a prop to move (drag), turn (Q/E), scale or delete it."),
         (Tool::Ground, "Ground", "Paint terrain; the borders draw themselves. With \"set the level\", painted cells rise or sink to the level you chose."),
         (Tool::Place, "Place", "Put a prop from the database at the chosen level. Shift: off the grid."),
         (Tool::Trees, "Trees", "Paint tree areas: hard edges the player can't cross, filled with trees from a few settings."),
-        (Tool::Build, "Build", "Draw a building's footprint, then its floors, doors, windows, inside, walls and roof, and confirm it."),
+        (Tool::Build, "Build", "Build with blocks: Walls puts one against the face under the pointer; drag on the ground for a footprint, up from a top to raise it, from a side for a run. Erase takes them out. As you let go, the pieces round them (walls, corners, roofs, stairs) are laid from the kit. Esc: back to Select. An old-style building: its section in the panel, or Select's Edit."),
         (Tool::Zones, "Zones", "Paint the areas creatures roam, say who lives there by time of day, and drag links from treelines to zones."),
         (Tool::Events, "Events", "Put actors on the map (people, creatures, things with ways of their own) and events on cells, each with a script: dialog, choices, moves, the camera, sounds, flags, warps, battles."),
         (Tool::Dig, "Dig", "Take out the block of ground under the pointer: a top lowers the cell a level, a cliff face or a hollow's wall opens a hollow. Drag: one block from each cell crossed."),
-        (Tool::Blocks, "Blocks", "Build with blocks: Add puts one against the face under the pointer, Remove takes one out; drag for a run. The pieces round them (walls, corners, roofs, stairs) are laid from the kit."),
         (Tool::Strokes, "Strokes", "Draw paths, rivers, walls and fences as lines of points snapped to the cells; edit or delete them. The ground and the pieces round each change are laid again."),
         (Tool::Effects, "Effects", "Put particle systems on the map: click for a point system, drag a rect for an area one; pick, move, resize or delete them, and set their parameters. No key: click it."),
     ];
@@ -169,7 +187,6 @@ impl Tool {
             Tool::Zones => "zones",
             Tool::Events => "events",
             Tool::Dig => "dig",
-            Tool::Blocks => "blocks",
             Tool::Strokes => "strokes",
             Tool::Effects => "effects",
         }
@@ -257,6 +274,8 @@ pub struct MapEditor {
     tool: Tool,
     /// the level tools work on
     level: content::Level,
+    /// a touchpad's Ctrl+wheel points not yet a level step (`wheel_level`)
+    wheel_rest: f32,
     /// 0: one cell, 1: 3x3, 2: 5x5...
     brush: i32,
     terrain: String,
@@ -272,7 +291,7 @@ pub struct MapEditor {
     jump: jumps::JumpTool,
     /// the Dig tool: the block under the pointer and its stroke
     dig: dig::DigTool,
-    /// the Blocks tool: Add or Remove, the face under the pointer, the pieces marked unsolved
+    /// the Build tool's blocks: the place picked (Walls, Erase…) and Pin, the face under the pointer, the pieces marked unsolved
     blocks: blocks::BlockTool,
     /// the Strokes tool: the stroke being drawn or picked, and the cells marked unsolved
     strokes: strokes::StrokeTool,
@@ -792,12 +811,13 @@ fn group<R>(ui: &mut egui::Ui, name: &str, add: impl FnOnce(&mut egui::Ui) -> R)
     r.inner
 }
 
-/// A tool's tooltip: its digit key and what it does (one past the ten digits: what it does).
-fn tool_tip(n: usize, help: &str) -> String {
-    if n <= 10 {
-        format!("{n} · {help}")
-    } else {
+/// A tool's tooltip: its digit keys ("5 or 9" for Build) and what it does; a tool with none (Effects): what it does.
+fn tool_tip(tool: Tool, help: &str) -> String {
+    let keys: Vec<&str> = DIGITS.iter().filter(|d| d.1 == tool).map(|d| d.0.name()).collect();
+    if keys.is_empty() {
         help.to_string()
+    } else {
+        format!("{} · {help}", keys.join(" or "))
     }
 }
 
@@ -962,6 +982,7 @@ impl MapEditor {
             lamps: false,
             tool: Tool::Ground,
             level: 0,
+            wheel_rest: 0.0,
             brush: 0,
             terrain,
             set_level: true,
@@ -1489,6 +1510,8 @@ impl MapEditor {
     fn keep_selection(&mut self) {
         self.spawner.reset();
         self.floorer.unsolved.clear();
+        // a blocks' gesture under way was made on the map as it was: it goes, undone
+        self.blocks.gesture = None;
         self.mark_unfit();
         self.strokes.grab = None;
         self.strokes.selected = self.strokes.selected.filter(|&i| i < self.map.strokes.len());
@@ -1890,6 +1913,28 @@ impl MapEditor {
         l.clamp(self.min_level as i32, self.max_level as i32) as content::Level
     }
 
+    /// Ctrl+wheel over the view (the wheel alone zooms): the level a step a notch, up as the
+    /// wheel rolls away, as PageUp and PageDown step it. A line or a page of the wheel, or a
+    /// mouse's big step of points, is a notch; a touchpad's small steps add up to one every
+    /// `WHEEL_LEVEL` points.
+    fn wheel_level(&mut self, unit: egui::MouseWheelUnit, dy: f32) {
+        let steps = match unit {
+            // (egui's own line between a wheel's notch and a touchpad's glide)
+            egui::MouseWheelUnit::Point if dy.abs() < 8.0 => {
+                self.wheel_rest += dy;
+                let n = (self.wheel_rest / WHEEL_LEVEL).trunc();
+                self.wheel_rest -= n * WHEEL_LEVEL;
+                n as i32
+            }
+            _ if dy > 0.0 => 1,
+            _ if dy < 0.0 => -1,
+            _ => 0,
+        };
+        for _ in 0..steps.unsigned_abs() {
+            self.level = self.step_level(steps > 0);
+        }
+    }
+
     fn paint_area(&mut self, centre: (i32, i32), remove: bool) {
         if !remove && self.area.is_none() {
             self.new_area();
@@ -2287,6 +2332,8 @@ impl MapEditor {
             let frame = self.frame(now, rect);
             ui.painter().add(eframe::egui_wgpu::Callback::new_paint_callback(rect, crate::app::SceneCallback { frame }));
         });
+        // the Build tool's toolbar, over the view's foot
+        self.build_toolbar(&ctx);
         // a panel being dragged: the targets on the view's sides, and where it lands
         self.dock.settle(&ctx, self.viewport);
         self.welcome_modal(&ctx);
@@ -2618,8 +2665,7 @@ impl MapEditor {
         for row in Tool::ALL.chunks(3) {
             ui.horizontal(|ui| {
                 for (tool, name, help) in row {
-                    let n = Tool::ALL.iter().position(|t| t.0 == *tool).unwrap_or(0) + 1;
-                    let r = ui.add_sized([72.0, 22.0], egui::Button::selectable(self.tool == *tool, *name)).on_hover_text(tool_tip(n, help));
+                    let r = ui.add_sized([72.0, 22.0], egui::Button::selectable(self.tool == *tool, *name)).on_hover_text(tool_tip(*tool, help));
                     if r.clicked() {
                         self.tool = *tool;
                     }
@@ -2700,7 +2746,6 @@ impl MapEditor {
             Tool::Zones => self.zones_panel(ui),
             Tool::Events => self.events_panel(ui),
             Tool::Dig => self.dig_panel(ui),
-            Tool::Blocks => self.blocks_panel(ui),
             Tool::Strokes => self.strokes_panel(ui),
             Tool::Effects => self.vfx_place_panel(ui),
         }
@@ -3209,7 +3254,7 @@ impl MapEditor {
             self.save();
             return;
         }
-        for (k, t) in [(egui::Key::Num1, Tool::Select), (egui::Key::Num2, Tool::Ground), (egui::Key::Num3, Tool::Place), (egui::Key::Num4, Tool::Trees), (egui::Key::Num5, Tool::Build), (egui::Key::Num6, Tool::Zones), (egui::Key::Num7, Tool::Events), (egui::Key::Num8, Tool::Dig), (egui::Key::Num9, Tool::Blocks), (egui::Key::Num0, Tool::Strokes)] {
+        for (k, t) in DIGITS {
             if pressed(k) {
                 self.tool = t;
             }
@@ -3254,6 +3299,13 @@ impl MapEditor {
                 }
             } else if self.tool == Tool::Effects && self.vfx_place.sel.is_some() {
                 self.vfx_place.sel = None;
+            } else if self.on_blocks() && self.blocks.gesture.is_some() {
+                // the gesture under way dropped: nothing was changed yet
+                self.blocks.gesture = None;
+                self.status = "Blocks: dropped, nothing changed".into();
+            } else if self.tool == Tool::Build && self.draft.is_none() && !self.stroke {
+                // out of the build mode, when no gesture is under way
+                self.tool = Tool::Select;
             } else {
                 self.selected = None;
             }
@@ -3299,6 +3351,9 @@ impl MapEditor {
         if self.walker.is_some() {
             return;
         }
+        // the Build toolbar's letters: never while walking (they're the stand-in's, and the
+        // game's buttons)
+        self.toolbar_keys(pressed);
         let (right, forward) = self.cam.ground_axes();
         let speed = self.cam.distance * 0.02;
         for (k, d) in [(egui::Key::ArrowLeft, -right), (egui::Key::ArrowRight, right), (egui::Key::ArrowUp, forward), (egui::Key::ArrowDown, -forward)] {
@@ -3325,9 +3380,24 @@ impl MapEditor {
         let carried = egui::DragAndDrop::payload::<String>(ui.ctx());
         let dropping = carried.is_some() && response.contains_pointer();
         let hovered = response.hovered() || response.dragged() || dropping;
-        // the view
+        // the view (with Ctrl the wheel steps the level instead: egui makes it a zoom, so
+        // `scroll` has none of it, and it's read from the wheel's own events)
         if response.hovered() && scroll != 0.0 {
             self.cam.distance = (self.cam.distance * (-scroll * 0.0015).exp()).clamp(5.0, 220.0);
+        }
+        if response.hovered() {
+            let wheel: Vec<(egui::MouseWheelUnit, f32)> = ui.input(|i| {
+                i.events
+                    .iter()
+                    .filter_map(|e| match e {
+                        egui::Event::MouseWheel { unit, delta, modifiers, .. } if modifiers.command => Some((*unit, delta.y)),
+                        _ => None,
+                    })
+                    .collect()
+            });
+            for (unit, dy) in wheel {
+                self.wheel_level(unit, dy);
+            }
         }
         if response.dragged_by(PointerButton::Secondary) {
             let (right, forward) = self.cam.ground_axes();
@@ -3342,7 +3412,7 @@ impl MapEditor {
         if self.tool != Tool::Dig {
             self.dig.hit = None;
         }
-        if self.tool != Tool::Blocks || !hovered {
+        if !self.on_blocks() || !hovered {
             self.blocks.hit = None;
         }
         if self.tool != Tool::Effects || !hovered {
@@ -3400,9 +3470,12 @@ impl MapEditor {
             if self.stroke && self.tool == Tool::Dig {
                 self.dig_stroke_ends();
             }
-            if self.stroke && self.tool == Tool::Blocks {
+            // the blocks' gesture is done as it's let go (an old-style footprint's stroke is
+            // the draft's); one left by a tool picked meanwhile goes undone
+            if self.stroke && self.on_blocks() {
                 self.blocks_stroke_ends();
             }
+            (self.blocks.gesture, self.blocks.alt) = (None, false);
             if self.stroke && self.tool == Tool::Ground {
                 self.ground_stroke_ends();
             }
@@ -3505,8 +3578,25 @@ impl MapEditor {
                     }
                 }
             }
-            Tool::Build => {
+            Tool::Build if self.draft.is_some() => {
                 self.build_view(origin, dir, mods.alt, primary_pressed && response.hovered(), primary_down, primary_released, response.hovered());
+            }
+            Tool::Build => {
+                if primary_pressed && response.hovered() {
+                    // Alt held as a stroke begins: Walls pins (or unpins) instead of adding
+                    self.blocks.alt = mods.alt;
+                }
+                if self.on_blocks() {
+                    self.blocks_input(origin, dir, response.hovered(), primary_pressed, primary_down);
+                } else if self.blocks.place == blocks::BuildPlace::Floor {
+                    self.floor_input(response.hovered(), primary_pressed, primary_down);
+                } else if self.blocks.place == blocks::BuildPlace::Roof {
+                    // the face under the pointer, for the Roof ghost
+                    self.blocks.hit = blocks::pick(&self.map, self.level_height, origin, dir).filter(|h| response.hovered() && self.map.inside(h.at.0, h.at.1));
+                    if primary_pressed && response.hovered() {
+                        self.roof_click(origin, dir, mods.shift);
+                    }
+                }
             }
             Tool::Zones => {
                 self.zones_view(mods.alt, primary_pressed && response.hovered(), primary_down, primary_released, response.hovered());
@@ -3516,9 +3606,6 @@ impl MapEditor {
             }
             Tool::Dig => {
                 self.dig_input(origin, dir, response.hovered(), primary_pressed, primary_down);
-            }
-            Tool::Blocks => {
-                self.blocks_input(origin, dir, response.hovered(), primary_pressed, primary_down);
             }
             Tool::Strokes => {
                 self.strokes_input(origin, dir, response.hovered(), primary_pressed, response.double_clicked());
@@ -3691,6 +3778,7 @@ impl MapEditor {
         match self.tool {
             Tool::Ground if self.ramp.on => self.ramp_shapes(&mut shapes),
             Tool::Ground if self.floorer.on => self.floor_shapes(&mut shapes),
+            Tool::Build if self.draft.is_none() && self.blocks.place == blocks::BuildPlace::Floor => self.floor_shapes(&mut shapes),
             Tool::Ground if self.jump.on => self.jump_shapes(&mut shapes),
             Tool::Ground | Tool::Trees => {
                 // on the cell under the pointer, on its own ground
@@ -3727,9 +3815,9 @@ impl MapEditor {
                     shapes.push(rect_at(at[0] as f32, self.level as f32 * lh + 0.04, at[1] as f32, w as f32, d as f32, [1.0, 1.0, 1.0, 0.4]));
                 }
             }
-            Tool::Build => self.build_shapes(&mut shapes, &mut overlays),
+            Tool::Build if self.draft.is_some() => self.build_shapes(&mut shapes, &mut overlays),
+            Tool::Build => self.blocks_shapes(&mut overlays),
             Tool::Dig => self.dig_shapes(&mut overlays),
-            Tool::Blocks => self.blocks_shapes(&mut overlays),
             Tool::Strokes => self.strokes_shapes(&mut overlays),
             Tool::Effects => self.vfx_place_shapes(&mut overlays),
             Tool::Select | Tool::Zones | Tool::Events => {}
@@ -4376,7 +4464,7 @@ mod tests {
 
     /// The same hooks in the editor (not playing) still do their work: the stroke is drawn
     /// with its pieces, a stroke drawn with the curves off waits for them to be on again,
-    /// Re-roll answers as the Blocks tool does, the windows open.
+    /// Re-roll answers as the Build panel's does, the windows open.
     #[test]
     fn the_editor_takes_map_edit_hooks() {
         let mut ed = block_house(false);
