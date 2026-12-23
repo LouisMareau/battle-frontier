@@ -140,3 +140,7 @@ By making a contribution to this project, I certify that:
     maintained indefinitely and may be redistributed consistent with
     this project or the open source license(s) involved.
 ```
+
+## The README
+
+Keep `README.md` short and easy to read: what the project is, one line per important feature, how to run it, and links. Details go in `docs/`.
