@@ -154,7 +154,7 @@ These tests describe the kit in `content/data/modules/`, its recipes and the map
 
 A module that nothing in these cases uses may leave the house and the golden lines as they are; the counts still change. Never raise a number to make a failure go away without knowing what you added. The solver tests `crates/world/tests/setback.rs` and `jetty.rs` count the set-back and jetty pieces on their massings and expect them nowhere else, so a new piece carrying `setback` or `jetty` changes what they expect too; and `node tools/blockcheck.mjs` (its step 7) reads the same sample map file (8 corners and 24 runs of set-back, 46 jetty pieces with one of each corner kind) before it opens it in the site.
 
-<!-- checked: 2f00851+work | crates/content/src/module.rs, crates/world/src/laid.rs, crates/world/src/volume.rs, crates/world/tests/golden.rs, crates/world/tests/recipe_map.rs, crates/world/tests/setbacks_jetties_map.rs, crates/world/tests/module_rename.rs, crates/world/tests/setback.rs, crates/world/tests/jetty.rs, crates/game/src/mapedit/blocks.rs, tools/blockcheck.mjs -->
+<!-- checked: 2139b73+work | crates/content/src/module.rs, crates/world/src/laid.rs, crates/world/src/volume.rs, crates/world/tests/golden.rs, crates/world/tests/recipe_map.rs, crates/world/tests/setbacks_jetties_map.rs, crates/world/tests/module_rename.rs, crates/world/tests/setback.rs, crates/world/tests/jetty.rs, crates/game/src/mapedit/blocks.rs, tools/blockcheck.mjs -->
 
 ## When something goes wrong
 

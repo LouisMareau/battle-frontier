@@ -58,11 +58,12 @@ try {
   await editor();
 
   // 1. as it first comes
-  check('as it first comes: the Toolbox left, the Inspector right, the Assets along the bottom, the rest closed', (await data('layout')) === 'toolbox=left inspector=right assets=bottom world=- timeline=- requests=- post=- abilities=- builds=-', await data('layout'));
-  const marks = ['uiToolbox', 'uiInspector', 'uiAssets', 'uiWorld', 'uiTimeline', 'uiRequests', 'uiPost', 'uiAbilities', 'uiBuilds'];
+  check('as it first comes: the Toolbox left, the Inspector right, the Assets along the bottom, the rest closed', (await data('layout')) === 'toolbox=left inspector=right assets=bottom world=- timeline=- requests=- post=- abilities=- builds=- json=- vfx=-', await data('layout'));
+  const marks = ['uiToolbox', 'uiInspector', 'uiAssets', 'uiWorld', 'uiTimeline', 'uiRequests', 'uiPost', 'uiAbilities', 'uiBuilds', 'uiJson', 'uiVfx'];
   const xs = [];
   for (const m of marks) xs.push((await at(m))[0]);
-  check('  a toggle each, at the top bar\'s right end, in that order', xs.every((x, i) => x > 700 && (i === 0 || x > xs[i - 1])), `${xs}`);
+  // eleven toggles fill the bar's right half and more: the row ends at its right end
+  check('  a toggle each, at the top bar\'s right end, in that order', xs.at(-1) > 1100 && xs.every((x, i) => x > 0 && (i === 0 || x > xs[i - 1])), `${xs}`);
   const [, top, , bottom] = (await data('viewrect')).split(',').map(Number);
   check('  the view between them', bottom - top > 300, await data('viewrect'));
   await shot('1-first');
@@ -73,8 +74,8 @@ try {
   await browser.key('1');
   check('the map itself fits the Inspector', (await data('inspectorfits')) === '1', await data('inspectorfits'));
   for (const [what, x, z, y, want] of [
-    ['the signpost', 21.5, 25.5, 0.1, 'prop:'],
-    ['the flag pole', 16.5, 12.5, 0.1, 'prop:'],
+    ['the signpost', 18.5, 25.5, 0.1, 'prop:'],
+    ['the leafy tree', 27.5, 15.5, 0.1, 'prop:'],
     ['the well', 11.6, 5.6, 0.1, 'prop:'],
     ['a lamp post', 14.5, 4.5, 0.1, 'prop:'],
     ['the cottage', 11, 10.5, 1, 'building:'],

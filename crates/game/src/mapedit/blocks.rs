@@ -59,8 +59,8 @@ impl Hit {
     }
 }
 
-/// What the Build tool's clicks on the map do: its places. Walls and Erase are the blocks' Add
-/// and Remove; the others arrive in later steps.
+/// What the Build tool's clicks on the map do: its places, one per toolbar button (W F D R X).
+/// Walls and Erase are the blocks' Add and Remove.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum BuildPlace {
     #[default]

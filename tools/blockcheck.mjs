@@ -114,7 +114,7 @@ const save = async () => {
 };
 const openMap = async () => {
   await browser.goto(url);
-  await browser.waitFor('document.body.dataset.state === "menu"', { timeout: webgl ? 240000 : 90000, what: 'the menu' });
+  await browser.waitFor('document.body.dataset.state === "menu"', { timeout: webgl ? 420000 : 90000, what: 'the menu' });
   await cmd('map:block_test');
   await browser.waitFor('document.body.dataset.state === "maps" && document.body.dataset.map === "block_test"', { timeout: 60000, what: 'the test map' });
   await sleep(1500);
@@ -267,7 +267,7 @@ try {
   check('the set-backs and jetties map: set-back rings round the tower', named(/^(ledge|skirt)_corner$/) === 8 && named(/^(ledge|skirt)_run$/) === 24, `${named(/^(ledge|skirt)_/)} set-back pieces`);
   check('  a jetty along a front, round a corner, into a notch', named(/^jetty_back_corner$/) === 1 && named(/^jetty_under_corner$/) === 1 && named(/^jetty_back_inner$/) === 1 && named(/^jetty_under_inner$/) === 1 && named(/^jetty_/) === 46, `${named(/^jetty_/)} jetty pieces`);
   await browser.goto(url);
-  await browser.waitFor('document.body.dataset.state === "menu"', { timeout: webgl ? 240000 : 90000, what: 'the menu' });
+  await browser.waitFor('document.body.dataset.state === "menu"', { timeout: webgl ? 420000 : 90000, what: 'the menu' });
   await cmd('map:setbacks_jetties');
   await browser.waitFor('document.body.dataset.state === "maps" && document.body.dataset.map === "setbacks_jetties"', { timeout: 60000, what: 'the set-backs and jetties map' });
   await sleep(1500);

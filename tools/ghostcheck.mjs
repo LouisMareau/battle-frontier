@@ -1,19 +1,19 @@
 // The ghost of the build tools in the built site's map editor, on a made-up 16 x 12 map served
 // in the bundle with a water cell, an Abyss cell, a barrel and a cell raised to the world's top
 // level (the world's max_level lowered to 2), seen from the south. Through the `ghost` and
-// `ghostalpha` hooks and the status line: the Blocks tool (9) over the ground shows a Walls
+// `ghostalpha` hooks and the status line: Build's Walls (key 9) over the ground shows a Walls
 // ghost of the cell beside the face, nothing refused; over the water, the Abyss, the barrel's
 // cell and the raised cell's top (past the levels) the cell is refused, the status line saying
 // why in the editor's words; a click there changes no block and makes no undo step (Ctrl+Z
 // afterwards takes back the step before it); a drag held over a row shows the whole run before
-// it's let go and the same cells are blocks after; Remove shows an Erase ghost of the block; the
+// it's let go and the same cells are blocks after; Erase shows a ghost of the block; the
 // pointer off the view fades the ghost out within 300 ms. Pixels at the ghost's point, against
 // the same view with the pointer away: bluer over the ground, redder over a refused cell, and no
 // light-blue square on an Erase ghost's face. The Ground tool's Floors brush shows a Floor ghost
 // of its cells, refused only off the map. A headless frame that comes out blank (as WebGL 2 can
 // on some machines) skips the pixel checks, saying so; the hook checks still run. The Roof
-// ghost has no entry point in the editor yet (the toolbar's Roof place calls it): skipped,
-// saying so. With --webgl, the page without WebGPU (WebGL 2; set ANGLE=vulkan where D3D11 sits
+// ghost is not tried here: it needs laid pieces, and tools/buildmodecheck.mjs tries it over a
+// set-back. With --webgl, the page without WebGPU (WebGL 2; set ANGLE=vulkan where D3D11 sits
 // at the menu). Screenshots to screenshots/ghost-*.png (ghost-webgl-*.png). Exits 1 when
 // something fails.
 //     node tools/ghostcheck.mjs [--webgl]
@@ -149,10 +149,9 @@ try {
   await key('9');
   const backend = await data('backend');
   check(webgl ? 'on WebGL 2' : 'on WebGPU', webgl ? !/webgpu/i.test(backend) : /webgpu/i.test(backend), backend);
-  // the Blocks tool (key 9), or the build mode's Walls once the toolbar has folded it in
-  if ((await data('tool')) !== 'blocks' && (await data('uiBuildWalls'))) await press('uiBuildWalls');
-  check('the Blocks tool', ['blocks', 'build'].includes(await data('tool')), await data('tool'));
-  if (await data('uiBlocksAdd')) await press('uiBlocksAdd');
+  // Build (key 9, Build's alias), its Walls place
+  if (await data('uiBuildWalls')) await press('uiBuildWalls');
+  check('Build, Walls', (await data('tool')) === 'build' && (await data('buildplace')) === 'walls', `${await data('tool')} · ${await data('buildplace')}`);
   await cmd('view:8,6,16,0,50');
   await sleep(800);
 
@@ -228,10 +227,10 @@ try {
   check('  redo brings the row back', (await blocks()) === afterDrag, await blocks());
 
   // 5. Erase: the block under the pointer, amber, no light-blue square on its face
-  await press(await data('uiBuildErase') ? 'uiBuildErase' : 'uiBlocksRemove');
+  await press('uiBuildErase');
   await top(6, 9, 1);
   g = await ghost();
-  check('Remove: erase|6,9,0||', g.raw.startsWith('erase|6,9,0||'), g.raw);
+  check('Erase: erase|6,9,0||', g.raw.startsWith('erase|6,9,0||'), g.raw);
   const faceAt = await screen(6.5, levelHeight, 9.5);
   const eraseFrame = await frame('5-erase');
   await away();
@@ -243,7 +242,6 @@ try {
   }
 
   // 6. the pointer off the view: gone within 300 ms
-  if (await data('uiBlocksAdd')) await press('uiBlocksAdd');
   await top(7, 7, 0);
   check('hovering: alpha 1', (await data('ghostalpha')) === '1.00', await data('ghostalpha'));
   await away();
@@ -276,8 +274,8 @@ try {
   check('  a 3 x 3 brush on the edge: nine cells, the three off the map refused', g.cells[0] === `7,${H - 1},0` && g.cells.length === 9 && off.length === 3 && g.refused.length === 3 && off.every((c) => g.refused.includes(c)), g.raw);
   await shot('7-floor-edge');
 
-  // 8. the Roof ghost: no place in the editor asks for it yet
-  skip('roof|... over a laid piece', 'no tool calls the Roof ghost until the toolbar\'s Roof place (F-302); its unit test covers it');
+  // 8. the Roof ghost: needs laid pieces, tried by buildmodecheck over a set-back
+  skip('roof|... over a laid piece', 'tools/buildmodecheck.mjs tries it over a set-back; its unit test covers it too');
 } catch (e) {
   check('the run', false, e.message);
 } finally {

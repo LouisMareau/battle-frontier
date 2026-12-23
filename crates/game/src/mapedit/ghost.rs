@@ -43,7 +43,10 @@ pub(super) const GHOST_BLUE: [f32; 3] = [0.45, 0.85, 1.0];
 /// Erase: blocks to go, as Dig's outline.
 pub(super) const GHOST_AMBER: [f32; 3] = [1.0, 0.8, 0.4];
 /// A cell the click refuses.
-pub(super) const GHOST_RED: [f32; 3] = [1.0, 0.35, 0.3];
+pub(super) const GHOST_RED: [f32; 3] = [0.9, 0.06, 0.05];
+/// How see-through a refused Walls or Erase box is, fully shown: less than the others, so its
+/// red still reads as red over the grass once toon-lit (at `GHOST_ALPHA` it mixed to a tan).
+pub(super) const REFUSED_ALPHA: f32 = 0.8;
 /// How far a ghost's box stands out of its cell and slab, so it wraps a block there (Erase, or
 /// one a drag has just put) rather than fighting it for the same faces.
 const GHOST_PAD: f32 = 0.03;
@@ -360,7 +363,7 @@ impl MapEditor {
         let d = &self.blocks.drawn;
         let g = d.ghost.as_ref().filter(|g| !g.cells.is_empty() && d.alpha > 0.0)?;
         let mut s = match g.kind {
-            GhostKind::Walls | GhostKind::Erase => Scene { plain: self.ghost_boxes(g, GHOST_ALPHA * d.alpha), ..Default::default() },
+            GhostKind::Walls | GhostKind::Erase => Scene { plain: self.ghost_boxes(g, d.alpha), ..Default::default() },
             GhostKind::Floor | GhostKind::Roof => self.ghost_pieces(g, PIECE_ALPHA * d.alpha),
             GhostKind::Openings => self.opening_ghost_scene(g, PIECE_ALPHA * d.alpha),
         };
@@ -467,17 +470,20 @@ impl MapEditor {
         out
     }
 
-    /// The boxes of a Walls or Erase ghost, see-through at `a`.
-    fn ghost_boxes(&self, g: &Ghost, a: f32) -> Mesh {
+    /// The boxes of a Walls or Erase ghost, see-through at `GHOST_ALPHA` (`REFUSED_ALPHA` where
+    /// refused) times `fade`.
+    fn ghost_boxes(&self, g: &Ghost, fade: f32) -> Mesh {
         let lh = self.level_height;
         let mut m = Mesh::default();
         for &(x, z, s) in &g.cells {
+            let refused = g.refused.iter().any(|(c, _)| *c == (x, z, s));
             let rgb = match g.kind {
-                _ if g.refused.iter().any(|(c, _)| *c == (x, z, s)) => GHOST_RED,
+                _ if refused => GHOST_RED,
                 GhostKind::Erase => GHOST_AMBER,
                 _ if g.amber.iter().any(|(c, _)| *c == (x, z, s)) => GHOST_AMBER,
                 _ => GHOST_BLUE,
             };
+            let a = if refused { REFUSED_ALPHA } else { GHOST_ALPHA } * fade;
             let lo = Vec3::new(x as f32, s as f32 * lh, z as f32);
             world::buildings::aabb(&mut m, lo - Vec3::splat(GHOST_PAD), lo + Vec3::new(1.0, lh, 1.0) + Vec3::splat(GHOST_PAD), [rgb[0], rgb[1], rgb[2], a]);
         }
@@ -724,8 +730,10 @@ mod tests {
         for (k, c) in g.cells.iter().enumerate() {
             let refused = g.refused.iter().any(|(r, _)| r == c);
             assert_eq!(rgb(k), if refused { GHOST_RED } else { GHOST_BLUE }, "{c:?}");
+            // a refused box less see-through, so its red reads over the grass
+            assert!(verts[k * 24..(k + 1) * 24].iter().all(|v| v.color[3] == if refused { REFUSED_ALPHA } else { GHOST_ALPHA } && v.toon == 1.0), "{c:?}");
         }
-        assert!(verts.iter().all(|v| v.color[3] == GHOST_ALPHA && v.toon == 1.0));
+        assert!(!g.refused.is_empty() && g.refused.len() < g.cells.len(), "the run mixes refused and fine cells");
         // the pointer's box: cell 11, 1 and slab 0, from the ground up one level, a little out
         let lh = ed.level_height;
         assert!(verts[..24].iter().all(|v| v.pos[1] == -GHOST_PAD || v.pos[1] == lh + GHOST_PAD), "{:?}", verts[0].pos);
