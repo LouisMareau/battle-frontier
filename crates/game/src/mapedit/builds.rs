@@ -21,9 +21,10 @@ pub(super) struct Builds {
 
 #[cfg(target_arch = "wasm32")]
 impl Builds {
-    /// The panel (`st`: as the layout has it): a note.
+    /// The panel (`st`: as the layout has it): a note. Its hook for the checks is `buildsdesk`
+    /// (`note` while it's open), never the Build tool's `build`.
     pub fn window(&mut self, ui: &mut egui::Ui, st: &mut PaneState) -> Option<String> {
-        crate::platform::set_hook("build", if self.open { "note" } else { "" });
+        crate::platform::set_hook("buildsdesk", if self.open { "note" } else { "" });
         if self.open {
             st.open = true;
             dock::show(ui, st, Pane::Builds, "Builds", |ui| {
@@ -41,10 +42,11 @@ impl Builds {
 #[cfg(not(target_arch = "wasm32"))]
 impl Builds {
     /// The panel (`st`: as the layout has it), when it's open; what the status line says as a
-    /// build starts or ends (open or not).
+    /// build starts or ends (open or not). Its hook for the checks is `buildsdesk` (how the
+    /// build stands: `Desk::hook`), never the Build tool's `build`.
     pub fn window(&mut self, ui: &mut egui::Ui, st: &mut PaneState) -> Option<String> {
         let mut said = self.desk.watch();
-        crate::platform::set_hook("build", &self.desk.hook());
+        crate::platform::set_hook("buildsdesk", &self.desk.hook());
         if self.open {
             st.open = true;
             let d = &mut self.desk;
@@ -1820,6 +1822,43 @@ mod tests {
             shooter.shoot(&ctx, out.unwrap().shapes, [1400, 900], &path).unwrap();
             println!("{}", path.display());
         }
+    }
+
+    /// The panel's hook is its own (`buildsdesk`), never the Build tool's `build`: the editor
+    /// draws its panels before its frame writes the old-style building's step (mapedit.rs), so
+    /// under a shared name the step would win every frame and the panel's state never be read.
+    #[test]
+    fn the_builds_panels_hook_is_its_own() {
+        let root = whole(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."));
+        let ctx = egui::Context::default();
+        crate::title::install_fonts(&ctx);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0));
+        let settings = Settings { folder: under(&root, "build/local/desktop").display().to_string(), ..Default::default() };
+        let hooks = || [crate::platform::hook("build"), crate::platform::hook("buildsdesk")];
+        // one frame of the panel alone, as the editor draws it before the step's write
+        let frame = |builds: &mut super::Builds| {
+            crate::platform::clear_hooks();
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| {
+                let mut st = super::Pane::Builds.first();
+                builds.window(ui, &mut st);
+            });
+            out.textures_delta.clear();
+        };
+        let lines = ["> cargo build -p engine-game --release", "   Compiling engine-core v0.1.0"];
+        let mut builds = super::Builds { open: true, ..Default::default() };
+        builds.desk.settings = settings.clone();
+        builds.desk.showing(&root, Stage::Compiling(187, 402), &lines);
+        frame(&mut builds);
+        assert_eq!(hooks(), [None, Some("compiling 187/402".to_string())], "a build going on: under the panel's own name, nothing under the Build tool's");
+        // then the frame writes the old-style building's step (mapedit.rs, after the panels)
+        crate::platform::set_hook("build", "design");
+        assert_eq!(hooks(), [Some("design".to_string()), Some("compiling 187/402".to_string())], "both readable at the frame's end");
+        // no build yet: the panel's hook is there, empty
+        let mut builds = super::Builds { open: true, ..Default::default() };
+        builds.desk.settings = settings;
+        builds.desk.ready(&root);
+        frame(&mut builds);
+        assert_eq!(hooks(), [None, Some(String::new())], "no build yet: empty, still never under the step's name");
     }
 
     /// The site for real (`cargo test -p engine-game -- --ignored real_site`): Trunk's files

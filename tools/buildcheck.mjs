@@ -87,6 +87,14 @@ try {
   await shot('1-footprint');
   await press('uiNext');
   await expect('designing it', 'build', 'design');
+  // the Builds panel open beside it writes its own hook, not the building's step
+  await press('uiBuilds');
+  await sleep(400);
+  await expect('the Builds panel open beside it: its own hook', 'buildsdesk', 'note');
+  await expect("the building's step still readable", 'build', 'design');
+  await press('uiBuilds'); // closed again: the next clicks on the view aren't under its window
+  await sleep(400);
+  await expect('the Builds panel closed', 'buildsdesk', '');
 
   // 2. a double door on the south wall, a window on the west
   await browser.drag([await at(22.5, 0, 19.0), await at(23.0, 0, 19.0), await at(23.5, 0, 19.0)]);
