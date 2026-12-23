@@ -10,15 +10,18 @@
 //! lays (amber on those a no-flooring brush takes up); Roof shows the next piece that fits the
 //! node under the pointer (`roof_next`). It's drawn see-through in the renderer's fade pass
 //! (toon-lit, depth-tested: `extra_batches`): Walls and Erase a box a cell and slab, blue for
-//! Walls, amber for Erase; Floor and Roof the pieces themselves; red where refused. A Walls block
-//! that would hang more than a cell past the nearest held one of its slab (`hang`) is amber, and
-//! put all the same: a hint, not a refusal, the status line saying how far. It appears at
-//! once and fades out over `GHOST_FADE_S` once gone; the fade's mesh is made again only when the
-//! ghost or its alpha changed. The status line says the pointer's refusal while hovering, and the
-//! checks read it (`ghost`, `ghostalpha`). Doors and windows shows the door or window a click
-//! puts (or the drag moves) at the pointer (`OpeningTool::aim`), with its hole cut out of copies
-//! of the two or three wall pieces round it, so the map's own pieces are cut only once it's put;
-//! red, and said in the status line (`openings_says`), where `WorldMap::can_open` refuses it.
+//! Walls, amber for Erase (stronger, with an opaque amber frame on its edges, so it reads over
+//! white walls); Floor the tiles themselves; Roof the next piece's shape in ghost blue, not its
+//! own colours (over the piece laid there, in the same colours, it wouldn't show); red where
+//! refused. A Walls block that would hang more than a cell past the nearest held one of its slab
+//! (`hang`) is amber, and put all the same: a hint, not a refusal, the status line saying how far.
+//! It appears at once and fades out over `GHOST_FADE_S` once gone; the fade's mesh is made again
+//! only when the ghost or its alpha changed. The status line says the pointer's refusal while
+//! hovering, and the checks read it (`ghost`, `ghostalpha`). Doors and windows shows the door or
+//! window a click puts (or the drag moves) at the pointer (`OpeningTool::aim`), with its hole cut
+//! out of copies of the two or three wall pieces round it, so the map's own pieces are cut only
+//! once it's put; red, and said in the status line (`openings_says`), where `WorldMap::can_open`
+//! refuses it.
 
 use content::{Level, WallOpening};
 use glam::Vec3;
@@ -32,10 +35,14 @@ use super::{MapEditor, Tool};
 /// How long a ghost takes to fade out once the pointer, the tool or the place leaves it (under
 /// the editor's 0.3 s for its tweens); it appears at once.
 pub(super) const GHOST_FADE_S: f64 = 0.15;
-/// How see-through a Walls or Erase ghost is, fully shown.
+/// How see-through a Walls ghost is, fully shown.
 pub(super) const GHOST_ALPHA: f32 = 0.45;
-/// How see-through a Floor or Roof ghost (the piece itself) is, fully shown.
+/// How see-through a Floor ghost (the tile itself) or a Doors and windows one is, fully shown.
 pub(super) const PIECE_ALPHA: f32 = 0.5;
+/// How see-through a Roof ghost (the next piece in ghost blue) is, fully shown: less than a
+/// Floor one, as ghost blue over the kit's white walls is a pale tint (at `PIECE_ALPHA` it read
+/// as a faint grey box).
+pub(super) const ROOF_ALPHA: f32 = 0.65;
 /// Why Roof can't change the piece on a node.
 pub(super) const NO_OTHER_PIECE: &str = "no other piece fits here";
 /// Walls: blocks to come.
@@ -47,9 +54,27 @@ pub(super) const GHOST_RED: [f32; 3] = [0.9, 0.06, 0.05];
 /// How see-through a refused Walls or Erase box is, fully shown: less than the others, so its
 /// red still reads as red over the grass once toon-lit (at `GHOST_ALPHA` it mixed to a tan).
 pub(super) const REFUSED_ALPHA: f32 = 0.8;
+/// How see-through an Erase box is, fully shown: less than a Walls one, so its amber reads over
+/// the kit's white walls (at `GHOST_ALPHA` it was a faint yellow square).
+pub(super) const ERASE_ALPHA: f32 = 0.6;
 /// How far a ghost's box stands out of its cell and slab, so it wraps a block there (Erase, or
 /// one a drag has just put) rather than fighting it for the same faces.
 const GHOST_PAD: f32 = 0.03;
+/// How thick the bars of an Erase box's edge frame are, in cells: as wide as Dig's outline.
+const FRAME_BAR: f32 = 0.08;
+
+/// The 12 edges of the box `lo`..`hi` as thin bars `FRAME_BAR` thick, centred on them.
+fn edge_frame(m: &mut Mesh, lo: Vec3, hi: Vec3, c: [f32; 4]) {
+    let h = FRAME_BAR / 2.0;
+    for along in 0..3 {
+        let (b, d) = ((along + 1) % 3, (along + 2) % 3);
+        for (pb, pd) in [(lo[b], lo[d]), (hi[b], lo[d]), (lo[b], hi[d]), (hi[b], hi[d])] {
+            let (mut a0, mut a1) = (lo - Vec3::splat(h), hi + Vec3::splat(h));
+            (a0[b], a1[b], a0[d], a1[d]) = (pb - h, pb + h, pd - h, pd + h);
+            world::buildings::aabb(m, a0, a1, c);
+        }
+    }
+}
 
 /// The ghost as drawn: what's shown and how much (fading out once it's gone).
 #[derive(Default)]
@@ -356,15 +381,17 @@ impl MapEditor {
     }
 
     /// The drawn ghost, toon-lit at its alpha: Walls and Erase a box a cell and slab, its
-    /// colour by kind; Floor and Roof the pieces themselves (amber where flooring is taken up),
-    /// with a thin box on a refused floor cell; Doors and windows the cut wall round the door or
-    /// window and what its hole holds; red where refused. None when nothing's drawn.
+    /// colour by kind, Erase's with an edge frame; Floor the tiles themselves (amber where
+    /// flooring is taken up), with a thin box on a refused floor cell; Roof the next piece's
+    /// shape in ghost blue; Doors and windows the cut wall round the door or window and what its
+    /// hole holds; red where refused. None when nothing's drawn.
     pub(super) fn ghost_scene(&self) -> Option<Scene> {
         let d = &self.blocks.drawn;
         let g = d.ghost.as_ref().filter(|g| !g.cells.is_empty() && d.alpha > 0.0)?;
         let mut s = match g.kind {
             GhostKind::Walls | GhostKind::Erase => Scene { plain: self.ghost_boxes(g, d.alpha), ..Default::default() },
-            GhostKind::Floor | GhostKind::Roof => self.ghost_pieces(g, PIECE_ALPHA * d.alpha),
+            GhostKind::Floor => self.ghost_pieces(g, PIECE_ALPHA * d.alpha),
+            GhostKind::Roof => self.ghost_pieces(g, ROOF_ALPHA * d.alpha),
             GhostKind::Openings => self.opening_ghost_scene(g, PIECE_ALPHA * d.alpha),
         };
         s.make_toon();
@@ -416,7 +443,8 @@ impl MapEditor {
         out
     }
 
-    /// The pieces of a Floor or Roof ghost, see-through at `a`.
+    /// The pieces of a Floor or Roof ghost, see-through at `a`: Floor's tiles in their own
+    /// colours, Roof's piece one flat ghost-blue shape (its textures dropped).
     fn ghost_pieces(&self, g: &Ghost, a: f32) -> Scene {
         let lh = self.level_height;
         let red = |c: &(i32, i32, Level)| g.refused.iter().any(|(r, _)| r == c);
@@ -432,19 +460,25 @@ impl MapEditor {
                 },
                 _ => {
                     let centre = Vec3::new(x as f32, (l as f32 + 1.0) * lh, z as f32);
-                    match self.models.get(&world::laid::model_key(id)) {
+                    let (shape, put) = match self.models.get(&world::laid::model_key(id)) {
                         Some(m) => (m.scene.clone(), place(centre)),
                         // no model: boxes for the blocks it fills, as the map draws it
                         None => {
                             let node = world::volume::DualNode { at: [x, z], slab: l };
-                            let rgb = if red(cell) { GHOST_RED } else { GHOST_BLUE };
-                            let mut boxes = world::laid::boxes(world::volume::code(&self.map, node), centre, lh);
-                            for v in &mut boxes.vertices {
-                                v.color = [rgb[0], rgb[1], rgb[2], a];
-                            }
-                            (Scene { plain: boxes, ..Default::default() }, glam::Mat4::IDENTITY)
+                            (Scene { plain: world::laid::boxes(world::volume::code(&self.map, node), centre, lh), ..Default::default() }, glam::Mat4::IDENTITY)
                         }
+                    };
+                    // one flat see-through shape in ghost blue (red where refused), its facets
+                    // still toon-shaded: in its own colours over the piece laid there it wouldn't show
+                    let rgb = if red(cell) { GHOST_RED } else { GHOST_BLUE };
+                    let mut flat = Mesh::default();
+                    for m in std::iter::once(&shape.plain).chain(shape.textured.values()) {
+                        flat.append(m, glam::Mat4::IDENTITY);
                     }
+                    for v in &mut flat.vertices {
+                        (v.color, v.uv) = ([rgb[0], rgb[1], rgb[2], a], [0.0; 2]);
+                    }
+                    (Scene { plain: flat, ..Default::default() }, put)
                 }
             };
             let tint = if red(cell) {
@@ -470,8 +504,9 @@ impl MapEditor {
         out
     }
 
-    /// The boxes of a Walls or Erase ghost, see-through at `GHOST_ALPHA` (`REFUSED_ALPHA` where
-    /// refused) times `fade`.
+    /// The boxes of a Walls or Erase ghost, see-through at `GHOST_ALPHA` (Erase `ERASE_ALPHA`,
+    /// `REFUSED_ALPHA` where refused) times `fade`. An Erase box has a frame on its 12 edges too,
+    /// in its colour and opaque but for the fade, so it reads over the kit's white walls.
     fn ghost_boxes(&self, g: &Ghost, fade: f32) -> Mesh {
         let lh = self.level_height;
         let mut m = Mesh::default();
@@ -483,9 +518,17 @@ impl MapEditor {
                 _ if g.amber.iter().any(|(c, _)| *c == (x, z, s)) => GHOST_AMBER,
                 _ => GHOST_BLUE,
             };
-            let a = if refused { REFUSED_ALPHA } else { GHOST_ALPHA } * fade;
+            let a = match g.kind {
+                _ if refused => REFUSED_ALPHA,
+                GhostKind::Erase => ERASE_ALPHA,
+                _ => GHOST_ALPHA,
+            } * fade;
             let lo = Vec3::new(x as f32, s as f32 * lh, z as f32);
-            world::buildings::aabb(&mut m, lo - Vec3::splat(GHOST_PAD), lo + Vec3::new(1.0, lh, 1.0) + Vec3::splat(GHOST_PAD), [rgb[0], rgb[1], rgb[2], a]);
+            let (lo, hi) = (lo - Vec3::splat(GHOST_PAD), lo + Vec3::new(1.0, lh, 1.0) + Vec3::splat(GHOST_PAD));
+            world::buildings::aabb(&mut m, lo, hi, [rgb[0], rgb[1], rgb[2], a]);
+            if g.kind == GhostKind::Erase {
+                edge_frame(&mut m, lo, hi, [rgb[0], rgb[1], rgb[2], fade]);
+            }
         }
         m
     }
@@ -706,9 +749,10 @@ mod tests {
         assert_eq!(ed.status, "");
     }
 
-    /// The ghost's fade batch: a box of 24 corners a cell, blue where fine and red where
-    /// refused (amber for Erase), toon-lit at alpha 0.45; none without a hit. It's made again
-    /// only when it changed, and fades out over 0.15 s once the pointer's gone. No flat quad.
+    /// The ghost's fade batch: a box of 24 corners a cell, blue where fine and red where refused,
+    /// toon-lit at alpha 0.45 (Erase amber at 0.6 with an opaque edge frame); none without a hit.
+    /// It's made again only when it changed, and fades out over 0.15 s once the pointer's gone. No
+    /// flat quad.
     #[test]
     fn the_ghost_is_drawn_in_the_fade_pass_and_fades_out() {
         let mut ed = field();
@@ -747,14 +791,26 @@ mod tests {
         ed.blocks_shapes(&mut shapes);
         assert!(shapes.is_empty());
         stroke(&mut ed, &[]);
-        // Erase over the stack: amber
+        // Erase over the stack: an amber box at ERASE_ALPHA and a frame of 12 bars on its edges,
+        // amber too (faces shaded: by hue) and opaque
         ed.blocks.place = BuildPlace::Erase;
         let (o, d) = down(5, 5);
         ed.blocks_input(o, d, true, false, false);
         ed.ghost_tick(30.0);
         let (_, verts, _) = ghost(&ed).unwrap();
-        assert_eq!(verts.len(), 24);
+        assert_eq!(verts.len(), 24 + 12 * 24);
         assert_eq!([verts[0].color[0], verts[0].color[1], verts[0].color[2]], GHOST_AMBER);
+        let amber = |c: [f32; 4]| (c[1] / c[0] - GHOST_AMBER[1]).abs() < 1e-4 && (c[2] / c[0] - GHOST_AMBER[2]).abs() < 1e-4;
+        assert!(verts.iter().all(|v| amber(v.color) && v.toon == 1.0), "amber by hue");
+        assert!(verts[..24].iter().all(|v| v.color[3] == ERASE_ALPHA), "the fill");
+        assert!(verts[24..].iter().all(|v| v.color[3] == 1.0), "the frame");
+        // the frame's bars sit on the box's edges: each on two of its faces' planes at once
+        let (lo, hi) = (Vec3::from(verts[..24].iter().fold([f32::MAX; 3], |m, v| [m[0].min(v.pos[0]), m[1].min(v.pos[1]), m[2].min(v.pos[2])])), Vec3::from(verts[..24].iter().fold([f32::MIN; 3], |m, v| [m[0].max(v.pos[0]), m[1].max(v.pos[1]), m[2].max(v.pos[2])])));
+        for bar in verts[24..].chunks(24) {
+            let mid = bar.iter().fold(Vec3::ZERO, |s, v| s + Vec3::from(v.pos)) / 24.0;
+            let on = (0..3).filter(|&k| (mid[k] - lo[k]).abs() < 1e-4 || (mid[k] - hi[k]).abs() < 1e-4).count();
+            assert_eq!(on, 2, "a bar on an edge: {mid:?} in {lo:?}..{hi:?}");
+        }
         // the pointer leaves: it fades out over 0.15 s, its mesh made again each frame till gone
         ed.blocks.hit = None;
         ed.ghost_tick(100.0);
@@ -764,7 +820,8 @@ mod tests {
         assert!(ed.extra_changed);
         assert!((ed.blocks.drawn.alpha - 0.5).abs() < 1e-6);
         let (_, verts, _) = ghost(&ed).unwrap();
-        assert!((verts[0].color[3] - GHOST_ALPHA * 0.5).abs() < 1e-6);
+        assert!((verts[0].color[3] - ERASE_ALPHA * 0.5).abs() < 1e-6);
+        assert!(verts[24..].iter().all(|v| (v.color[3] - 0.5).abs() < 1e-6), "the frame fades with it");
         crate::platform::clear_hooks();
         ed.blocks_hooks();
         assert_eq!((crate::platform::hook("ghost").as_deref(), crate::platform::hook("ghostalpha").as_deref()), (Some(""), Some("0.50")));
@@ -1012,5 +1069,68 @@ mod tests {
         // off a block (the ground): no node, no ghost
         ed.blocks.hit = Some(Hit { at: (1, 1, 0), block: false, face: [0, 1, 0] });
         assert_eq!(ed.ghost_for(GhostKind::Roof), None);
+    }
+
+    /// Roof: the ghost is the next piece as one flat see-through shape in ghost blue (red where no
+    /// other piece fits), not in its own colours, which over the piece laid there wouldn't show:
+    /// all of it under the plain ghost key, uv cleared, at `ROOF_ALPHA`. So with the piece's
+    /// model (its textured meshes too) as with the boxes drawn without one.
+    #[test]
+    fn the_roof_ghost_is_one_flat_ghost_blue_shape() {
+        let mut ed = editor(game_content());
+        let kit = world::volume::kit(&ed.content).unwrap();
+        let count = |code: u8| kit.variants().iter().enumerate().filter(|&(v, k)| k.occupancy == code && !kit.recipe_only(v as u32)).count();
+        let node = world::volume::DualNode { at: [5, 5], slab: 0 };
+        let toward = |c: i32, n: i32| if c < n { n as f32 - 0.1 } else { n as f32 + 0.1 };
+        // the pointer on a block's top of the low slab, near the node's corner
+        let aim = |ed: &mut MapEditor, code: u8| {
+            holding(ed, node, code);
+            ed.map.modules.clear();
+            let (bx, bz, _) = node.blocks().into_iter().enumerate().find(|&(bit, _)| code >> bit & 1 == 1 && bit < 4).map(|(_, b)| b).unwrap();
+            ed.blocks.hit = Some(Hit { at: (bx, bz, 0), block: true, face: [0, 1, 0] });
+            ed.last_ray = Some((Vec3::new(toward(bx, 5), 30.0, toward(bz, 5)), Vec3::NEG_Y));
+        };
+        let ghost = |ed: &MapEditor| {
+            let fade = ed.extra_batches(ed.now).1;
+            let ghost: Vec<_> = fade.into_iter().filter(|(k, _, _)| k.starts_with(render::scene::GHOST)).collect();
+            assert!(!ghost.is_empty(), "a roof ghost is drawn");
+            assert!(ghost.iter().all(|(k, _, _)| k == render::scene::GHOST), "{:?}", ghost.iter().map(|(k, _, _)| k).collect::<Vec<_>>());
+            ghost.into_iter().flat_map(|(_, v, _)| v).collect::<Vec<_>>()
+        };
+        let flat = |verts: &[render::map::MapVertex], rgb: [f32; 3]| verts.iter().all(|v| v.color[..3] == rgb && v.uv == [0.0; 2] && v.color[3] == ROOF_ALPHA && v.toon == 1.0);
+        ed.tool = Tool::Build;
+        ed.blocks.place = BuildPlace::Roof;
+        let many = (1..255u8).filter(|c| c & 0xf != 0).max_by_key(|&c| count(c)).unwrap();
+        assert!(count(many) > 1, "some shape has more than one piece");
+        aim(&mut ed, many);
+        let g = ed.ghost_for(GhostKind::Roof).unwrap();
+        assert!(g.refused.is_empty(), "{g:?}");
+        let piece = g.pieces[0].1.clone();
+        // the test content has no model for it: the boxes, blue
+        ed.ghost_tick(0.0);
+        let verts = ghost(&ed);
+        assert!(flat(&verts, GHOST_BLUE), "{:?}", verts[0]);
+        // with its model: a plain part in its own colour and a textured part, both blue and flat
+        let mut model = world::gltf_in::Model::default();
+        world::buildings::aabb(&mut model.scene.plain, Vec3::ZERO, Vec3::ONE, [0.9, 0.6, 0.5, 1.0]);
+        let mut skin = Mesh::default();
+        world::buildings::aabb(&mut skin, Vec3::splat(0.1), Vec3::splat(0.9), [1.0; 4]);
+        for v in &mut skin.vertices {
+            v.uv = [0.25, 0.75];
+        }
+        model.scene.textured.insert("plaster".into(), skin);
+        let n = model.scene.plain.vertices.len() + model.scene.textured["plaster"].vertices.len();
+        ed.models.insert(world::laid::model_key(&piece), model);
+        ed.ghost_tick(1.0);
+        let verts = ghost(&ed);
+        assert_eq!(verts.len(), n, "the model's own parts, not the boxes");
+        assert!(flat(&verts, GHOST_BLUE), "{:?}", verts[0]);
+        // a shape with one piece only: red, the same flat shape
+        let one = (1..255u8).find(|&c| count(c) == 1 && c & 0xf != 0).unwrap();
+        aim(&mut ed, one);
+        ed.ghost_tick(2.0);
+        let g = ed.blocks.drawn.ghost.clone().unwrap();
+        assert_eq!(g.reason, Some(NO_OTHER_PIECE));
+        assert!(flat(&ghost(&ed), GHOST_RED));
     }
 }

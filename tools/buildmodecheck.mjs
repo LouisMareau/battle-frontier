@@ -8,14 +8,18 @@
 // rim pieces laid along the front. Each ghost through the `ghost` hook (four `|` fields): Walls
 // over the ground, red over the pond with the status line's reason (a click there no block and
 // no undo step), Floor, Roof over a set-back piece, Erase over a block, Doors and windows over a
-// wall. A glass door and a small window clicked off the grid on the jetty's ground storey, a
-// window put with Shift (snapped: a quarter cell along, up to the kind's sill or the window beside it). Saved as format 6
-// with the blocks, the pieces and the openings; the content check passes it. A block erased,
-// undone (the file the same bytes), redone and undone again. Opened again: the same blocks,
-// pieces and openings, the same bytes saved. Esc goes back to Select. With --webgl, the page
-// without WebGPU (WebGL 2). Screenshots of the toolbar, each ghost, the refused ghost, the
-// set-back, the jetty and the openings to build/buildmode-shots/ (buildmode-shots-webgl/),
-// scratch for picking the docs' pictures. Exits 1 when something fails.
+// wall. Pixels at the Roof and Erase ghosts' points, against the same view with the pointer away:
+// the Roof ghost bluer (ghost blue over the laid piece), the Erase ghost moved and amber (red and
+// green leading blue); a headless frame that comes out blank (as WebGL 2 can on some machines)
+// skips those, saying so. A glass door and a small window clicked off the grid on the jetty's
+// ground storey, a window put with Shift (snapped: a quarter cell along, up to the kind's sill
+// or the window beside it). Saved as format 6 with the blocks, the pieces and the openings; the
+// content check passes it. A block erased, undone (the file the same bytes), redone and undone
+// again. Opened again: the same blocks, pieces and openings, the same bytes saved. Esc goes back to
+// Select. With --webgl, the page without WebGPU (WebGL 2). Screenshots of the toolbar, each ghost
+// (the Roof and Erase ones with their views bare), the refused ghost, the set-back, the jetty and
+// the openings to build/buildmode-shots/ (buildmode-shots-webgl/), scratch for picking the docs'
+// pictures. Exits 1 when something fails.
 //     node tools/buildmodecheck.mjs [--webgl]
 import { spawnSync } from 'node:child_process';
 import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -124,6 +128,34 @@ const away = async () => {
   await sleep(600);
 };
 const shot = (name) => browser.screenshot(join(shots, `${name}.png`));
+// the page as pixels, saved as a shot too
+const frame = (name) => browser.pixels(join(shots, `${name}.png`));
+// a box of pixels round a point: its mean colour, how far its blue leads the others, how far its
+// red and green both lead its blue
+const patch = (img, [cx, cy], r = 4) => {
+  const sum = [0, 0, 0];
+  let n = 0;
+  for (let y = Math.round(cy) - r; y <= Math.round(cy) + r; y++) {
+    for (let x = Math.round(cx) - r; x <= Math.round(cx) + r; x++) {
+      const i = (y * img.width + x) * 4;
+      for (let k = 0; k < 3; k++) sum[k] += img.rgba[i + k];
+      n++;
+    }
+  }
+  const [red, g, b] = sum.map((s) => s / n);
+  return { rgb: [red, g, b], blue: b - (red + g) / 2, amber: Math.min(red, g) - b };
+};
+// how far a patch moved from another: its channels' differences summed
+const moved = (a, b) => b.rgb.reduce((s, v, k) => s + Math.abs(v - a.rgb[k]), 0);
+const colour = (p) => `rgb ${p.rgb.map((v) => v.toFixed(0)).join(',')}`;
+// a frame with nothing in it: every pixel of the view the same
+const blank = (img) => {
+  const first = img.rgba.readUInt32LE(0);
+  for (let i = 0; i < img.rgba.length; i += 4 * 97) if (img.rgba.readUInt32LE(i) !== first) return false;
+  return true;
+};
+const skip = (what, why) => console.log(`skip ${what}: ${why}`);
+const noPicture = 'the frame with the pointer away came out blank (one colour): this backend gives no headless picture here';
 const blocks = async () => new Set((await data('blocks')).split(';').filter(Boolean));
 const same = (a, b) => a.size === b.size && [...a].every((v) => b.has(v));
 const show = (s) => [...s].sort().join(' ');
@@ -280,17 +312,34 @@ try {
   await cmd('view:6,8,20,0,55');
   await sleep(600);
   // the lower storey's top in front of the upper storey's foot: the set-back node 4, 6 on slab 1
-  await hover(4.3, 2 * levelHeight, 6.2);
+  const roofAt = await hover(4.3, 2 * levelHeight, 6.2);
   g = await ghost();
   check('Roof over a set-back piece: the roof ghost at its node', g.kind === 'roof' && g.cells[0] === '4,6,1', g.raw);
-  await shot('06-roof-ghost');
+  const roofFrame = await frame('06-roof-ghost');
+  // the same view with the pointer away, to sample against: ghost blue over the laid piece
+  await away();
+  const roofBare = await frame('06-roof-bare');
+  if (blank(roofBare)) skip('the Roof ghost\'s pixels', noPicture);
+  else {
+    const [a, b] = [patch(roofBare, roofAt), patch(roofFrame, roofAt)];
+    check('  the pixel at the ghost is bluer than without it, and moved', b.blue > a.blue + 8 && moved(a, b) >= 20, `${colour(b)} with, ${colour(a)} without: blue ${(b.blue - a.blue).toFixed(1)} (over 8), moved ${moved(a, b).toFixed(0)} (20 at least)`);
+  }
   await key('x');
   await cmd('view:4.5,6,20,0,55');
   await sleep(600);
-  await top(4, 4, 4);
+  const eraseAt = await top(4, 4, 4);
   g = await ghost();
   check('Erase over the tower\'s top: erase|4,4,3', g.raw.startsWith('erase|4,4,3||'), g.raw);
-  await shot('07-erase-ghost');
+  const eraseFrame = await frame('07-erase-ghost');
+  // the same view with the pointer away: the amber box over the block's top (the faint box of
+  // before, at 0.45 with no frame, moved these roof tiles' patch by about 50)
+  await away();
+  const eraseBare = await frame('07-erase-bare');
+  if (blank(eraseBare)) skip('the Erase ghost\'s pixels', noPicture);
+  else {
+    const [a, b] = [patch(eraseBare, eraseAt), patch(eraseFrame, eraseAt)];
+    check('  the pixel at the ghost moved, and is amber: red and green lead blue', moved(a, b) >= 60 && b.amber >= 20, `${colour(b)} with, ${colour(a)} without: moved ${moved(a, b).toFixed(0)} (60 at least), red and green over blue ${b.amber.toFixed(0)} (20 at least)`);
+  }
 
   // 6. doors and windows on the jetty's ground storey's south face (z 12), off the grid
   await key('d');
