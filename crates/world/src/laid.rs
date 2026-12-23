@@ -2,7 +2,9 @@
 //! model at its node, mirrored then turned as laid. Drawing never solves: what's laid is drawn,
 //! and the `wfc` header's version is a marker nobody reads here. Where there's no model to draw
 //! (a module whose id no module has any more, or whose model isn't loaded), plain boxes stand
-//! for the blocks it fills, so a stale map is drawn plainly rather than not at all.
+//! for the blocks it fills, so a stale map is drawn plainly rather than not at all. Every piece
+//! laid, whatever its layer (volume, stroke, detail), models and boxes alike, is drawn toon, as
+//! every prop and building is (the editor's ghosts build their own scenes).
 //!
 //! The node `[x, z]` is the corner shared by cells `x - 1` and `x` along x, `z - 1` and `z`
 //! along z; a module laid there fills the cube from its blocks' middles to their middles: one
@@ -130,7 +132,7 @@ pub fn node_cell(map: &WorldMap, at: [i32; 2]) -> (i32, i32) {
 
 /// The modules laid in a region (`[x0, z0, x1, z1]` of cells, by `node_cell`), drawn; a volume
 /// piece an opening's box reaches is drawn with the box cut out of it, and each opening whose
-/// cell is in the region is drawn in its hole (`hole_scene`).
+/// cell is in the region is drawn in its hole (`hole_scene`); all of it toon.
 pub fn modules_region(map: &WorldMap, content: &Content, level_height: f32, models: &Models, region: [i32; 4]) -> Scene {
     let mut out = Scene::default();
     let inside = |(x, z): (i32, i32)| x >= region[0] && z >= region[1] && x < region[2] && z < region[3];
@@ -166,6 +168,7 @@ pub fn modules_region(map: &WorldMap, content: &Content, level_height: f32, mode
     for h in holes.iter().filter(|h| inside((h.cell[0], h.cell[1]))) {
         out.append(&hole_scene(h, content, models), Mat4::IDENTITY);
     }
+    out.make_toon();
     out
 }
 
@@ -419,7 +422,8 @@ fn cross(a: &Vertex, ga: f32, b: &Vertex, gb: f32) -> Vertex {
 
 /// What's drawn in a hole: its reveal (the four sides, timber, `REVEAL` deep, and the dark back
 /// that closes it) and its door or window prop standing on the face as the old buildings put
-/// theirs (`buildings.rs`), stretched to the opening's own size; all toon. A door through its
+/// theirs (`buildings.rs`), stretched to the opening's own size; all toon, as the pieces round
+/// it are (`modules_region`). A door through its
 /// wall (`Hole::through`) has its sides run the whole block to its far face, and no back: the
 /// way through is open.
 pub fn hole_scene(h: &Hole, content: &Content, models: &Models) -> Scene {
@@ -1085,6 +1089,28 @@ mod tests {
         assert_eq!(positions(&modules(&w, &content, lh, &models)), positions(&plain));
         w.wall_openings = vec![content::WallOpening { kind: "no_such_prop".into(), ..window(2, 0) }];
         assert_eq!(positions(&modules(&w, &content, lh, &models)), positions(&plain));
+    }
+
+    /// Every piece laid is drawn toon, as every prop and building is: the kit's model pieces,
+    /// the plain boxes of a piece whose id no module has, the pieces a window cuts and the
+    /// window in its hole, plain and textured meshes alike.
+    #[test]
+    fn every_laid_piece_is_toon() {
+        let (content, lh, root) = kit();
+        let mut models = Models::new();
+        models.insert(model_key("house_wall"), kit_model(&content, &root, "house_wall"));
+        let mut w = kit_wall(window(2, 0));
+        // a stale piece at the wall's west end, drawn as boxes for the blocks of cell (1, 2)
+        w.modules.push(put("wall_gone", [1, 2], 0, 0, false));
+        assert_eq!(look(&w, &content, &w.modules[w.modules.len() - 1], &models), Look::Boxes(0b1000_1000));
+        let drawn = modules(&w, &content, lh, &models);
+        let all: Vec<&Vertex> = drawn.plain.vertices.iter().chain(drawn.textured.values().flat_map(|m| m.vertices.iter())).collect();
+        let off: Vec<_> = all.iter().filter(|v| v.toon != 1.0).collect();
+        assert!(off.is_empty(), "{} of {} vertices not toon, e.g. {:?}", off.len(), all.len(), off.first());
+        // the boxes are there (west of the walls' nodes), and a model piece the window misses
+        // (the node at x 4: its cube x 3.5 to 4.5, clear of the hole and the boxes)
+        assert!(drawn.plain.vertices.iter().any(|v| v.color == PLAIN && v.pos[0] < 1.5 + 1e-4));
+        assert!(all.iter().any(|v| v.pos[0] > 3.5 + 1e-3));
     }
 
     /// The hole on each side: its box on the face's line from `OUT` out to `REACH` in, its

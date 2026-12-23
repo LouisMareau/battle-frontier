@@ -11,7 +11,9 @@
 // byte for byte; undo again takes back the step (a click) and then the whole second course (a
 // drag), redo brings both again. The saved house opened again shows the same blocks and pieces
 // and saves the same bytes. The committed set-backs and jetties map opens with every piece it
-// lays shown and drawn. With --webgl, the page without WebGPU (WebGL 2).
+// lays shown and drawn, with the toon look: from the look's defaults with the clouds' shadows
+// off, the lines on put ink round its tower and round its jetty (seen from the other side) that
+// the lines off take away, the look left unsaved. With --webgl, the page without WebGPU (WebGL 2).
 // Screenshots to screenshots/blocks-*.png (blocks-webgl-*.png). Exits 1 when something fails.
 //     node tools/blockcheck.mjs [--webgl]
 import { spawnSync } from 'node:child_process';
@@ -96,7 +98,56 @@ const stroke = async (cells, level) => {
   await sleep(600);
   return held;
 };
-const shot = (name) => browser.screenshot(join(shots, `blocks-${webgl ? 'webgl-' : ''}${name}.png`));
+const shotFile = (name) => join(shots, `blocks-${webgl ? 'webgl-' : ''}${name}.png`);
+const shot = (name) => browser.screenshot(shotFile(name));
+// the screenshot's pixels too: { width, height, rgba }
+const pixels = async (name) => {
+  await sleep(700);
+  return browser.pixels(shotFile(name));
+};
+// every pixel of a screenshot inside boxes (cx, cy, r), once each where boxes overlap: `f` gets
+// its offset in the rgba bytes (as tools/postcheck.mjs counts them)
+const inBoxes = (pic, boxes, f) => {
+  const counted = new Uint8Array(pic.width * pic.height);
+  for (const [cx, cy, r] of boxes) {
+    for (let y = Math.max(0, cy - r); y < Math.min(pic.height, cy + r); y++) {
+      for (let x = Math.max(0, cx - r); x < Math.min(pic.width, cx + r); x++) {
+        const i = y * pic.width + x;
+        if (counted[i]) continue;
+        counted[i] = 1;
+        f(i * 4);
+      }
+    }
+  }
+};
+// ink: pixels of about the toon look's ink colour from its defaults (#2b2633) in a box
+const INK = [0x2b, 0x26, 0x33];
+const inkIn = (pic, box) => {
+  let n = 0;
+  inBoxes(pic, [box], (i) => {
+    if (INK.every((v, k) => Math.abs(pic.rgba[i + k] - v) < 22)) n++;
+  });
+  return n;
+};
+// how many more ink pixels the lines on put in the tower's and the jetty's box than off, at
+// least: about midway from none, as before the laid pieces were toon (0 either way in both), to
+// the tower's 413 when this was set (the jetty's 650; the same on WebGPU and WebGL 2)
+const INKED = 200;
+// whether a box of a screenshot shows anything: inside the picture, and its pixels' brightness
+// spread (their standard deviation) past a few levels, as tools/postcheck.mjs's `seen`
+const seen = (pic, [cx, cy, r]) => {
+  if (cx - r < 0 || cy - r < 0 || cx + r > pic.width || cy + r > pic.height) return { ok: false, detail: `off the picture at ${cx},${cy}` };
+  let n = 0, sum = 0, squares = 0;
+  inBoxes(pic, [[cx, cy, r]], (i) => {
+    const l = 0.299 * pic.rgba[i] + 0.587 * pic.rgba[i + 1] + 0.114 * pic.rgba[i + 2];
+    n++;
+    sum += l;
+    squares += l * l;
+  });
+  const mean = sum / n;
+  const spread = Math.sqrt(Math.max(0, squares / n - mean * mean));
+  return { ok: spread >= 4, detail: spread >= 4 ? `spread ${spread.toFixed(1)}` : `one flat colour (spread ${spread.toFixed(1)})` };
+};
 const blocks = async () => new Set((await data('blocks')).split(';').filter(Boolean));
 const same = (a, b) => a.size === b.size && [...a].every((v) => b.has(v));
 const show = (s) => [...s].sort().join(' ');
@@ -276,6 +327,36 @@ try {
   await cmd('view:12,12,30,25,50');
   await sleep(1500);
   await shot('4-setbacks-jetties');
+  // its pieces drawn with the toon look: from the look's defaults with the clouds' shadows off
+  // (they drift: the pixels counted would move with them), the lines on put ink round the tower
+  // (from this view) and round the jetty in the L's notch (from the other side: the jetties
+  // stand out north and west, their backs to this view) that the lines off take away. The look
+  // is left unsaved.
+  await press('uiPost');
+  await press('uiPostDefaults');
+  const [cx, cy, , ch] = (await data('uiPostCloudsRect')).split(',').map(Number);
+  await browser.click(cx + 2, cy + ch / 2);
+  await sleep(250);
+  check("  the clouds' shadows off for the ink", Number(await data('clouds')) === 0, await data('clouds'));
+  await press('uiPost');
+  const tower = [...(await screen(8, 1.5, 6.5)), 100];
+  const towerOn = await pixels('5-lines-tower');
+  await cmd('view:12,12,30,205,50');
+  await sleep(1500);
+  const jetty = [...(await screen(16, 2, 16)), 100];
+  const jettyOn = await pixels('6-lines-jetty');
+  // a box of one flat colour counts no ink whatever the look: the counts below would say nothing
+  const sight = [['the tower', towerOn, tower], ['the jetty', jettyOn, jetty]].map(([name, pic, box]) => ({ name, ...seen(pic, box) }));
+  check("  the tower and the jetty in the camera's sight", sight.every((s) => s.ok), sight.map((s) => `${s.name}: ${s.detail}`).join(', '));
+  await press('uiPost');
+  await press('uiPostInk');
+  await press('uiPost');
+  const jettyOff = await pixels('7-lines-off-jetty');
+  await cmd('view:12,12,30,25,50');
+  await sleep(1500);
+  const towerOff = await pixels('8-lines-off-tower');
+  const inked = [['the tower', inkIn(towerOff, tower), inkIn(towerOn, tower)], ['the jetty', inkIn(jettyOff, jetty), inkIn(jettyOn, jetty)]];
+  check('  ink round the tower and the jetty with the lines on, gone with them off', inked.every(([, off, on]) => on > off + INKED), inked.map(([name, off, on]) => `${name} ${off} -> ${on}`).join(', '));
   if (browser.errors.length) {
     failed++;
     console.log('PAGE ERRORS:\n' + browser.errors.join('\n'));
