@@ -160,6 +160,10 @@ pub struct WorldMap {
     /// the ground under paths and rivers as it was before them (`Map::under`, `strokes`),
     /// sorted by `Under::key`
     pub under: Vec<content::Under>,
+    /// the doors and windows put at a point on a wall face (`Map::wall_openings`), in map
+    /// cells, sorted by `WallOpening::key`; a block put or taken out takes those whose wall it
+    /// covers or removes (`prune_openings`)
+    pub wall_openings: Vec<content::WallOpening>,
     pub wfc: BTreeMap<String, content::Wfc>,
     /// 0: none, else 1 + the index in `zones`
     pub zone: Vec<u8>,
@@ -172,6 +176,9 @@ pub struct WorldMap {
     pub vfx: Vec<MapVfx>,
     /// the props that are doors (openings you can walk through), from `know_doors`
     pub door_props: Vec<String>,
+    /// the door props' own sizes in sixteenths of a cell (`WallOpening::size`), from
+    /// `know_doors`: what a door on a wall face (`wall_openings`) opens the way by
+    pub door_sizes: Vec<(String, (i32, i32))>,
     /// the volume modules one walks up (`Module::stairs`) and the blocks each fills, from
     /// `know_doors`
     pub stair_modules: Vec<(String, u8)>,
@@ -205,6 +212,7 @@ impl WorldMap {
             strokes: vec![],
             modules: vec![],
             under: vec![],
+            wall_openings: vec![],
             wfc: BTreeMap::new(),
             zone: vec![0; width * height],
             zones: vec![],
@@ -214,6 +222,7 @@ impl WorldMap {
             ambience: vec![],
             vfx: vec![],
             door_props: vec![],
+            door_sizes: vec![],
             stair_modules: vec![],
             legend: BTreeMap::new(),
             chunk: 0,
@@ -248,6 +257,7 @@ impl WorldMap {
             strokes: cells.strokes,
             modules: cells.modules,
             under: cells.under,
+            wall_openings: cells.wall_openings,
             wfc: m.wfc.clone(),
             zone: cells.zone,
             zones: m.zones.clone(),
@@ -257,6 +267,7 @@ impl WorldMap {
             ambience: m.ambience.clone(),
             vfx: m.vfx.clone(),
             door_props: vec![],
+            door_sizes: vec![],
             stair_modules: vec![],
             legend: m.legend.clone(),
             chunk: m.chunk,
@@ -332,6 +343,7 @@ impl WorldMap {
             strokes: self.strokes.clone(),
             modules,
             under: self.under.clone(),
+            wall_openings: self.wall_openings.clone(),
         };
         if self.chunk > 0 {
             header.with_chunks(&cells)
@@ -340,10 +352,11 @@ impl WorldMap {
         }
     }
 
-    /// Learns which props are doors (for `wall_between`) and which modules are stairs (for
-    /// `stairs_between`).
+    /// Learns which props are doors (for `wall_between`, and their sizes for `door_through`)
+    /// and which modules are stairs (for `stairs_between`).
     pub fn know_doors(&mut self, content: &Content) {
         self.door_props = content.props.iter().filter(|p| p.category == "door").map(|p| p.id.clone()).collect();
+        self.door_sizes = content.props.iter().filter(|p| p.category == "door").map(|p| (p.id.clone(), content::WallOpening::default().size(Some(p)))).collect();
         self.stair_modules = content
             .modules
             .iter()
@@ -417,6 +430,9 @@ impl WorldMap {
         self.blocks.retain(|b| b.at[0] < width as i32 && b.at[1] < height as i32);
         self.modules.retain(|m| m.at[0] <= width as i32 && m.at[1] <= height as i32);
         self.under.retain(|u| u.at[0] < width as i32 && u.at[1] < height as i32);
+        // a door or window on a cell the map no longer holds goes (one whose box reaches past
+        // the new edge goes with `prune_openings`, which the editor calls after this)
+        self.wall_openings.retain(|o| o.at[0] < width as i32 && o.at[1] < height as i32);
     }
 
     /// Where one lands jumping from a cell the way `d` (a cell at a time), if a jump goes from
@@ -754,11 +770,16 @@ impl WorldMap {
         levels.dedup();
         let filled = |s: Level| self.solid(x, z, s) || self.block_at(x, z, s).is_some();
         let highest = blocks.iter().map(|b| b.slab).max().unwrap_or(Level::MIN).max(top.unwrap_or(0));
-        let floors = levels
+        let mut floors = levels
             .into_iter()
             .filter(|&l| filled(l.saturating_sub(1)) && !filled(l))
             .map(|level| Footing { level, room: (level..=highest).find(|&s| filled(s)).map(|s| s - level) })
             .collect::<Vec<_>>();
+        // a door through a wall block: a floor in it, on what's under it
+        if !self.wall_openings.is_empty() {
+            floors.extend(blocks.iter().filter(|b| filled(b.slab.saturating_sub(1))).filter_map(|b| Some(Footing { level: b.slab, room: Some(self.door_through(x, z, b.slab)?) })));
+            floors.sort_by_key(|f| f.level);
+        }
         Floors::Built(floors.into_iter())
     }
 
@@ -998,6 +1019,8 @@ impl WorldMap {
         self.can_add(x, z, s, min_level, max_level, content)?;
         let Err(i) = self.block_index(x, z, s) else { return Err(NoBlock::Taken) };
         self.blocks.insert(i, block.clone());
+        // a wall it covers takes its doors and windows with it
+        self.prune_openings(content);
         Ok(block)
     }
 
@@ -1018,7 +1041,117 @@ impl WorldMap {
     pub fn remove_block(&mut self, x: i32, z: i32, s: Level, content: &Content) -> Result<content::Block, NoBlock> {
         self.can_remove(x, z, s, content)?;
         let i = self.block_index(x, z, s).map_err(|_| NoBlock::Empty)?;
-        Ok(self.blocks.remove(i))
+        let block = self.blocks.remove(i);
+        // its walls' doors and windows go with it
+        self.prune_openings(content);
+        Ok(block)
+    }
+
+    /// Is the face of the block at slab `s` of cell `c` looking toward `d` a wall one can put
+    /// a door or a window on: a block there, and in front of it open space (no block, no
+    /// ground; past the map's edge is open)?
+    pub fn open_face(&self, c: [i32; 2], s: i32, d: [i32; 2]) -> bool {
+        let Ok(s) = Level::try_from(s) else { return false };
+        let front = (c[0] + d[0], c[1] + d[1]);
+        self.block_at(c[0], c[1], s).is_some() && (!self.inside(front.0, front.1) || (self.block_at(front.0, front.1, s).is_none() && !self.solid(front.0, front.1, s)))
+    }
+
+    /// Could this door or window be on the map (the one at `except` in `wall_openings` left
+    /// out, as when it's moved)? Its kind a door or window prop with a look, a side, a size,
+    /// its bottom not under its slab's floor, the face it names an open one (`open_face`) and
+    /// every other face its box covers too, and no other opening on that wall overlapping it;
+    /// the same rules the content check reads (`Content::check_openings`). Changes nothing.
+    pub fn can_open(&self, o: &content::WallOpening, except: Option<usize>, content: &Content) -> Result<(), NoOpening> {
+        let kind = content.props.get(&o.kind).filter(|p| (p.category == "door" || p.category == "window") && (p.model.is_some() || !p.parts.is_empty()));
+        let kind = kind.ok_or(NoOpening::Kind)?;
+        let (side, d) = o.side_index().zip(o.toward()).ok_or(NoOpening::Side)?;
+        let size = o.size(Some(kind));
+        if size.0 <= 0 || size.1 <= 0 || size.0 > 16 * 64 || size.1 > 16 * 64 {
+            return Err(NoOpening::Size);
+        }
+        if o.v < 0 {
+            return Err(NoOpening::UnderFloor);
+        }
+        if !self.open_face(o.at, o.slab as i32, d) {
+            return Err(NoOpening::NoWall);
+        }
+        if o.faces(size).into_iter().any(|(c, s)| !self.open_face(c, s, d)) {
+            return Err(NoOpening::Leaves);
+        }
+        let (line, along, up) = o.span(size).ok_or(NoOpening::Side)?;
+        let overlaps = self.wall_openings.iter().enumerate().filter(|(i, other)| Some(*i) != except && other.side_index() == Some(side)).any(|(_, other)| {
+            let osize = other.size(content.props.get(&other.kind));
+            other.span(osize).is_some_and(|(l, a, u)| l == line && along[0] < a[1] && a[0] < along[1] && up[0] < u[1] && u[0] < up[1])
+        });
+        if overlaps {
+            return Err(NoOpening::Overlaps);
+        }
+        Ok(())
+    }
+
+    /// Puts a door or window on a wall face, kept in `wall_openings`' order (`WallOpening::key`):
+    /// where it went, or nothing changes when `can_open` refuses.
+    pub fn put_opening(&mut self, o: content::WallOpening, content: &Content) -> Result<usize, NoOpening> {
+        self.can_open(&o, None, content)?;
+        let i = self.wall_openings.partition_point(|p| p.key() <= o.key());
+        self.wall_openings.insert(i, o);
+        Ok(i)
+    }
+
+    /// Moves the door or window at `i` in `wall_openings` to `to`, kept in order: where it went,
+    /// or nothing changes when `can_open` refuses (it is left out of the overlap test).
+    pub fn move_opening(&mut self, i: usize, to: content::WallOpening, content: &Content) -> Result<usize, NoOpening> {
+        if i >= self.wall_openings.len() {
+            return Err(NoOpening::Gone);
+        }
+        self.can_open(&to, Some(i), content)?;
+        self.wall_openings.remove(i);
+        let j = self.wall_openings.partition_point(|p| p.key() <= to.key());
+        self.wall_openings.insert(j, to);
+        Ok(j)
+    }
+
+    /// Takes out the doors and windows whose wall is gone: a face their box covers no longer a
+    /// block's open one (`open_face`), the block taken out, one put in front, the ground raised
+    /// in front of it or the map made smaller. Called by `add_block` and `remove_block`, and by
+    /// the editor after it raises ground (`set_level`) or resizes the map (`resize`), so they
+    /// go in the same undo step; gives those taken.
+    pub fn prune_openings(&mut self, content: &Content) -> Vec<content::WallOpening> {
+        if self.wall_openings.is_empty() {
+            return vec![];
+        }
+        let (kept, gone): (Vec<_>, Vec<_>) = std::mem::take(&mut self.wall_openings).into_iter().partition(|o| {
+            let Some(d) = o.toward() else { return true };
+            let size = o.size(content.props.get(&o.kind));
+            self.open_face(o.at, o.slab as i32, d) && o.faces(size).into_iter().all(|(c, s)| self.open_face(c, s, d))
+        });
+        self.wall_openings = kept;
+        gone
+    }
+
+    /// The room a door on a wall face opens through the block at slab `s` of a cell, in slabs:
+    /// a door (`door_props`) on each of its two opposite faces, standing on its slab's floor (a
+    /// quarter cell above it at most) across the middle of the face, the lower of the two's
+    /// tops rounded up. A window opens no way, nor a door on one face only (a niche). The cell
+    /// then has a floor at `s` (`footings`), level with the cells either side.
+    pub fn door_through(&self, x: i32, z: i32, s: Level) -> Option<Level> {
+        if self.wall_openings.is_empty() || self.door_sizes.is_empty() || self.block_at(x, z, s).is_none() {
+            return None;
+        }
+        let floor = 16 * s as i32;
+        let door_on = |side: &str| -> Option<i32> {
+            // the face's middle along the map's axis, in 32nds
+            let mid = 32 * if matches!(side, "n" | "s") { x } else { z } + 16;
+            self.wall_openings.iter().filter(|o| o.side == side).find_map(|o| {
+                let own = self.door_sizes.iter().find(|(id, _)| *id == o.kind)?.1;
+                let size = (if o.w > 0 { o.w as i32 } else { own.0 }, if o.h > 0 { o.h as i32 } else { own.1 });
+                let (_, along, up) = o.span(size)?;
+                let on = o.faces(size).contains(&([x, z], s as i32)) && along[0] <= mid && mid <= along[1] && (floor..=floor + 4).contains(&up[0]);
+                on.then_some(up[1])
+            })
+        };
+        let top = [("n", "s"), ("e", "w")].into_iter().find_map(|(a, b)| Some(door_on(a)?.min(door_on(b)?)))?;
+        Level::try_from((top - floor + 15).div_euclid(16)).ok()
     }
 
     /// How high floor `floor` of a cell is halfway along its side towards (dx, dz), in levels:
@@ -1026,8 +1159,8 @@ impl WorldMap {
     /// its foot; the top is `edge_level`'s. None if the cell has no such floor.
     pub fn edge_level_on(&self, x: i32, z: i32, (dx, dz): (i32, i32), floor: Level) -> Option<f32> {
         let top = self.ground_at(x, z)?;
-        // a block's top is flat
-        if self.block_at(x, z, floor.saturating_sub(1)).is_some() {
+        // a block's top is flat, and so is the floor a door opens through a block
+        if self.block_at(x, z, floor.saturating_sub(1)).is_some() || self.door_through(x, z, floor).is_some() {
             return Some(floor as f32);
         }
         if top == floor {
@@ -1233,6 +1366,43 @@ impl NoBlock {
             NoBlock::InTheWay => "something is in the way",
             NoBlock::Empty => "no block there",
             NoBlock::StoodOn => "something stands on it",
+        }
+    }
+}
+
+/// Why a door or a window can't go where it's asked (`WorldMap::can_open`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoOpening {
+    /// its kind is no door or window prop with a look (a model or shapes)
+    Kind,
+    /// its side isn't n, e, s or w
+    Side,
+    /// no size, or more than 64 cells either way
+    Size,
+    /// its bottom is under its slab's floor
+    UnderFloor,
+    /// the face it names isn't a block's with open space in front
+    NoWall,
+    /// its box leaves the wall: past a corner, the run's end or the storey's top
+    Leaves,
+    /// it overlaps another door or window on that wall
+    Overlaps,
+    /// the one to move isn't there any more
+    Gone,
+}
+
+impl NoOpening {
+    /// Why, in the editor's words.
+    pub fn why(self) -> &'static str {
+        match self {
+            NoOpening::Kind => "that kind has no door or window model",
+            NoOpening::Side => "that's no wall's side",
+            NoOpening::Size => "it has no size",
+            NoOpening::UnderFloor => "its bottom is under the floor",
+            NoOpening::NoWall => "no open wall there",
+            NoOpening::Leaves => "it leaves the wall (past a corner or the storey's top)",
+            NoOpening::Overlaps => "it overlaps another door or window",
+            NoOpening::Gone => "it isn't there any more",
         }
     }
 }

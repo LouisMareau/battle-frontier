@@ -364,7 +364,7 @@ fn a_later_format_is_refused_and_format_4_is_read() {
         ..m.clone()
     })
     .unwrap();
-    assert_eq!(c.add(Space::Content, "maps/hillside.json", later).unwrap_err(), "maps/hillside.json: this map was made by a newer editor (format 6; this one reads up to 5)");
+    assert_eq!(c.add(Space::Content, "maps/hillside.json", later).unwrap_err(), "maps/hillside.json: this map was made by a newer editor (format 7; this one reads up to 6)");
     let mut cells = m.cells(&[]);
     give_lists(&mut cells);
     let saved = Map {

@@ -44,8 +44,8 @@ impl BuildPlace {
             (BuildPlace::Walls, None) => "Walls: click a face to add a block; drag on the ground (or on tops at the working level) for a footprint, up from other tops to raise them, from a side for a run. Alt: pin the pieces round a block".into(),
             (BuildPlace::Floor, None) => "Floor: paint the flooring picked in the Build panel on the cells; a set lays itself to fit. On the ground: floors higher up arrive with their own card".into(),
             (BuildPlace::Roof, None) => "Roof: click a roof piece for the next shape that fits there, and keep it; Shift+click lets the solver choose again. More roof shapes arrive with the kit's own card".into(),
-            (BuildPlace::Erase, None) => "Erase: click a block to take it out; drag to take out every block crossed, at the height the pointer is on".into(),
-            (_, None) => self.name().into(),
+            (BuildPlace::Openings, None) => "Doors and windows: click a wall to put the one picked in the Build panel, anywhere along it; drag one to move it. Shift: snap to quarter cells, the wall's middle, the sill, a neighbour".into(),
+            (BuildPlace::Erase, None) => "Erase: click a door or window, or a block, to take it out; drag to take out every block crossed, at the height the pointer is on".into(),
         };
         format!("{} · {what}", self.key_name())
     }
@@ -204,7 +204,7 @@ mod tests {
         }
         assert_eq!(state(&ed), was);
         ed.draft = None;
-        // in the Build tool: Floor, Roof, Erase and Walls picked; Doors and windows said
+        // in the Build tool: each picked
         key(&mut ed, &ctx, Key::F);
         assert_eq!(ed.blocks.place, BuildPlace::Floor);
         key(&mut ed, &ctx, Key::R);
@@ -212,8 +212,7 @@ mod tests {
         key(&mut ed, &ctx, Key::X);
         assert_eq!(ed.blocks.place, BuildPlace::Erase);
         key(&mut ed, &ctx, Key::D);
-        assert_eq!(ed.blocks.place, BuildPlace::Erase, "not here yet");
-        assert_eq!(ed.status, "Build: Doors and windows: arriving with the openings card");
+        assert_eq!(ed.blocks.place, BuildPlace::Openings);
         ed.blocks.pin = true;
         key(&mut ed, &ctx, Key::W);
         assert_eq!((ed.blocks.place, ed.blocks.pin, ed.tool, ed.level), (BuildPlace::Walls, false, Tool::Build, 0));
@@ -230,14 +229,13 @@ mod tests {
         assert!(BuildPlace::Floor.tip().starts_with("F · Floor: paint the flooring") && BuildPlace::Floor.tip().ends_with("arrive with their own card"));
         assert!(BuildPlace::Roof.tip().starts_with("R · Roof: click a roof piece") && BuildPlace::Roof.tip().ends_with("arrive with the kit's own card"));
         assert!(BuildPlace::Erase.tip().starts_with("X · Erase: "));
-        assert_eq!(BuildPlace::Openings.tip(), "D · Doors and windows: arriving with the openings card");
+        assert!(BuildPlace::Openings.tip().starts_with("D · Doors and windows: click a wall"));
         assert_eq!(KEYS.map(|k| k.1), BuildPlace::ALL, "in the toolbar's order");
     }
 
     /// The toolbar slides up over the view's bottom centre when Build is picked: its seven
     /// buttons and the level marked, Walls ringed; a click on Erase or Roof picks it, on Up and
-    /// Down steps the level, on the level goes back to 0, on Doors and windows only says when
-    /// it arrives. It
+    /// Down steps the level, on the level goes back to 0, on Doors and windows picks it. It
     /// slides away with another tool, or an old-style building open.
     #[test]
     fn the_toolbar_slides_in_and_its_buttons_work() {
@@ -286,7 +284,7 @@ mod tests {
         click(&mut ed, "uiBuildErase");
         assert_eq!(ed.blocks.place, BuildPlace::Erase);
         click(&mut ed, "uiBuildOpenings");
-        assert_eq!(ed.blocks.place, BuildPlace::Erase, "dimmed: not picked");
+        assert_eq!(ed.blocks.place, BuildPlace::Openings);
         click(&mut ed, "uiBuildRoof");
         assert_eq!(ed.blocks.place, BuildPlace::Roof);
         click(&mut ed, "uiBuildUp");

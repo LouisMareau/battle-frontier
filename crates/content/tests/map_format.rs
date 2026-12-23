@@ -123,7 +123,7 @@ fn a_map_of_a_later_format_is_refused_and_formats_2_and_3_are_read() {
     let mut c = Content::default();
     let later = serde_json::to_value(Map { format: MAP_FORMAT + 1, ..m.clone() }).unwrap();
     let err = c.add(Space::Content, "maps/hillside.json", later).unwrap_err();
-    assert!(err.contains("newer editor") && err.contains("format 6; this one reads up to 5"), "{err}");
+    assert!(err.contains("newer editor") && err.contains("format 7; this one reads up to 6"), "{err}");
     assert!(c.maps.get("hillside").is_none(), "not read with its cells dropped");
     let dug = Map { format: VOID_FORMAT, voids: vec![void(2, 1, 1, 3)], ..m.clone() };
     c.add(Space::Content, "maps/hillside.json", serde_json::to_value(&dug).unwrap()).unwrap();
@@ -160,7 +160,7 @@ fn bad_voids_are_said_and_good_ones_are_not() {
         (vec![void(6, 1, 0, 1)], MAP_FORMAT, "off the map"),
         (vec![void(2, 1, 1, 3), void(2, 0, 1, 3)], MAP_FORMAT, "aren't in order"),
         (vec![void(2, 1, 1, 3)], 0, "so its format is 2"),
-        (vec![], MAP_FORMAT + 1, "format 6: this editor reads up to 5"),
+        (vec![], MAP_FORMAT + 1, "format 7: this editor reads up to 6"),
     ];
     for (voids, format, word) in cases {
         let bad = Map { format, voids, ..m.clone() };

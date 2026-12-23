@@ -15,9 +15,12 @@
 //! put all the same: a hint, not a refusal, the status line saying how far. It appears at
 //! once and fades out over `GHOST_FADE_S` once gone; the fade's mesh is made again only when the
 //! ghost or its alpha changed. The status line says the pointer's refusal while hovering, and the
-//! checks read it (`ghost`, `ghostalpha`).
+//! checks read it (`ghost`, `ghostalpha`). Doors and windows shows the door or window a click
+//! puts (or the drag moves) at the pointer (`OpeningTool::aim`), with its hole cut out of copies
+//! of the two or three wall pieces round it, so the map's own pieces are cut only once it's put;
+//! red, and said in the status line (`openings_says`), where `WorldMap::can_open` refuses it.
 
-use content::Level;
+use content::{Level, WallOpening};
 use glam::Vec3;
 use world::mesh::{Mesh, Scene};
 use world::NoBlock;
@@ -66,6 +69,8 @@ pub(super) enum GhostKind {
     Roof,
     /// blocks taken out
     Erase,
+    /// a door or window put on a wall face (or moved)
+    Openings,
 }
 
 impl GhostKind {
@@ -76,6 +81,7 @@ impl GhostKind {
             GhostKind::Floor => "floor",
             GhostKind::Roof => "roof",
             GhostKind::Erase => "erase",
+            GhostKind::Openings => "openings",
         }
     }
 }
@@ -99,6 +105,9 @@ pub(super) struct Ghost {
     /// the nearest held one of their slab, and how far (`hang`; none: nothing holds them there);
     /// shown amber, and put all the same
     pub amber: Vec<((i32, i32, Level), Option<u32>)>,
+    /// Doors and windows: the door or window a click puts or the drag moves, where it goes (its
+    /// face cell and slab are `cells`' one)
+    pub opening: Option<WallOpening>,
 }
 
 /// A piece a ghost shows on a cell: the cell, the prop or module id, its turn and flip.
@@ -151,6 +160,19 @@ fn hang(map: &world::WorldMap, (x, z, s): (i32, i32, Level), cells: &[(i32, i32,
     }
 }
 
+/// The triangles of `m` that lie along a wall facing `out` (their normal within about 25° of
+/// it, either way): where a Doors and windows ghost shows its cut.
+fn along_wall(m: &Mesh, out: Vec3) -> Mesh {
+    let mut keep = Mesh { vertices: m.vertices.clone(), indices: vec![] };
+    for t in m.indices.as_chunks::<3>().0 {
+        let [a, b, c] = t.map(|i| Vec3::from(m.vertices[i as usize].pos));
+        if (b - a).cross(c - a).normalize_or_zero().dot(out).abs() > 0.9 {
+            keep.indices.extend_from_slice(t);
+        }
+    }
+    keep
+}
+
 impl MapEditor {
     /// The ghost of `kind` at the pointer (and all the gesture under way plans), or none when
     /// the pointer isn't on the map and no gesture is under way.
@@ -160,6 +182,7 @@ impl MapEditor {
             GhostKind::Erase => true,
             GhostKind::Floor => return self.floor_ghost(),
             GhostKind::Roof => return self.roof_ghost(),
+            GhostKind::Openings => return self.openings_ghost(),
         };
         // a gesture changes nothing till it's let go, so the map as it is is what it's asked of
         let was = &self.map;
@@ -194,7 +217,18 @@ impl MapEditor {
             let put: Vec<_> = cells.iter().copied().filter(|c| !refused.iter().any(|(r, _)| r == c)).collect();
             amber = put.iter().map(|&c| (c, hang(was, c, &put))).filter(|(_, n)| !matches!(n, Some(0 | 1))).collect();
         }
-        Some(Ghost { kind, cells, refused, reason, pieces: vec![], taken: vec![], amber })
+        Some(Ghost { kind, cells, refused, reason, pieces: vec![], taken: vec![], amber, opening: None })
+    }
+
+    /// The Doors and windows ghost: the door or window a click puts (or the drag under way
+    /// moves) where the pointer is (`OpeningTool::aim`), on the face cell and slab it's named
+    /// by; red with `NoOpening`'s why where `can_open` refuses it. None off any wall.
+    fn openings_ghost(&self) -> Option<Ghost> {
+        let (o, ok) = self.blocks.opening.aim.clone()?;
+        let cell = (o.at[0], o.at[1], o.slab);
+        let refused: Vec<_> = ok.err().map(|no| (cell, Refusal::Says(no.why()))).into_iter().collect();
+        let reason = refused.first().map(|(_, r)| r.why());
+        Some(Ghost { kind: GhostKind::Openings, cells: vec![cell], refused, reason, pieces: vec![], taken: vec![], amber: vec![], opening: Some(o) })
     }
 
     /// The Floors brush's ghost: the brush's cells round the one under the pointer and where
@@ -211,7 +245,7 @@ impl MapEditor {
             None => Some((f.brush.clone(), f.turn, f.flip)),
         };
         let (turn, flip) = tile.as_ref().map_or((0, false), |t| (t.1, t.2));
-        let mut g = Ghost { kind: GhostKind::Floor, cells: vec![], refused: vec![], reason: None, pieces: vec![], taken: vec![], amber: vec![] };
+        let mut g = Ghost { kind: GhostKind::Floor, cells: vec![], refused: vec![], reason: None, pieces: vec![], taken: vec![], amber: vec![], opening: None };
         let b = self.brush;
         for c in (-b..=b).flat_map(|dz| (-b..=b).map(move |dx| (centre.0 + dx, centre.1 + dz))) {
             for ((x, z), turn, flip) in f.mirror.places(None, c, turn, flip) {
@@ -247,7 +281,7 @@ impl MapEditor {
         let node = self.roof_target()?;
         let kit = self.volume_kit()?;
         let cell = (node.at[0], node.at[1], node.slab);
-        let mut g = Ghost { kind: GhostKind::Roof, cells: vec![cell], refused: vec![], reason: None, pieces: vec![], taken: vec![], amber: vec![] };
+        let mut g = Ghost { kind: GhostKind::Roof, cells: vec![cell], refused: vec![], reason: None, pieces: vec![], taken: vec![], amber: vec![], opening: None };
         if let Some((id, turn, flip)) = roof_next(&kit, &self.map, node) {
             g.pieces.push((cell, id, turn, flip));
         }
@@ -258,15 +292,15 @@ impl MapEditor {
         Some(g)
     }
 
-    /// What the Build tool's place shows: Walls and Pin are Walls, Erase is Erase, Floor and
-    /// Roof their own; none for Doors and windows (arriving with its own card).
+    /// What the Build tool's place shows: Walls and Pin are Walls, Erase is Erase, Floor, Roof
+    /// and Doors and windows their own.
     pub(super) fn blocks_place(&self) -> Option<GhostKind> {
         match self.blocks.place {
             BuildPlace::Walls => Some(GhostKind::Walls),
             BuildPlace::Erase => Some(GhostKind::Erase),
             BuildPlace::Floor => Some(GhostKind::Floor),
             BuildPlace::Roof => Some(GhostKind::Roof),
-            BuildPlace::Openings => None,
+            BuildPlace::Openings => Some(GhostKind::Openings),
         }
     }
 
@@ -320,16 +354,63 @@ impl MapEditor {
 
     /// The drawn ghost, toon-lit at its alpha: Walls and Erase a box a cell and slab, its
     /// colour by kind; Floor and Roof the pieces themselves (amber where flooring is taken up),
-    /// with a thin box on a refused floor cell; red where refused. None when nothing's drawn.
-    fn ghost_scene(&self) -> Option<Scene> {
+    /// with a thin box on a refused floor cell; Doors and windows the cut wall round the door or
+    /// window and what its hole holds; red where refused. None when nothing's drawn.
+    pub(super) fn ghost_scene(&self) -> Option<Scene> {
         let d = &self.blocks.drawn;
         let g = d.ghost.as_ref().filter(|g| !g.cells.is_empty() && d.alpha > 0.0)?;
         let mut s = match g.kind {
             GhostKind::Walls | GhostKind::Erase => Scene { plain: self.ghost_boxes(g, GHOST_ALPHA * d.alpha), ..Default::default() },
             GhostKind::Floor | GhostKind::Roof => self.ghost_pieces(g, PIECE_ALPHA * d.alpha),
+            GhostKind::Openings => self.opening_ghost_scene(g, PIECE_ALPHA * d.alpha),
         };
         s.make_toon();
         Some(s)
+    }
+
+    /// A Doors and windows ghost, see-through at `a`: the volume pieces round the opening (those
+    /// whose cube its box reaches: two or three along the wall, a slab or two high) with its
+    /// hole cut out of their copies only, the map's own pieces left as they are till it's put;
+    /// of those copies only the faces along its wall, `GHOST_PAD` out of the real ones so they
+    /// don't fight them, blue (red where refused), so the cut reads as the clear rectangle in
+    /// them; and what the hole holds (`laid::hole_scene`: the reveal and the door or window
+    /// standing on the face), in its own colours (red where refused).
+    fn opening_ghost_scene(&self, g: &Ghost, a: f32) -> Scene {
+        let lh = self.level_height;
+        let Some(hole) = g.opening.as_ref().and_then(|o| world::laid::Hole::of(o, &self.content, lh)) else { return Scene::default() };
+        let red = !g.refused.is_empty();
+        let mut near = Scene::default();
+        for p in self.map.modules.iter().filter(|p| p.layer == content::ModuleLayer::Volume && hole.meets(world::laid::piece_cube(p, lh))) {
+            let centre = world::laid::node_centre(p, lh);
+            match world::laid::look(&self.map, &self.content, p, &self.models) {
+                world::laid::Look::Model => {
+                    if let Some(m) = self.models.get(&world::laid::model_key(&p.module)) {
+                        near.append(&m.scene, world::mesh::tile_placement(centre, p.turn % 4, p.flip));
+                    }
+                }
+                world::laid::Look::Boxes(code) => near.plain.append(&world::laid::boxes(code, centre, lh), glam::Mat4::IDENTITY),
+                world::laid::Look::Nothing => {}
+            }
+        }
+        let cut = world::laid::clip_scene(&near, &[&hole]);
+        let rgb = if red { GHOST_RED } else { GHOST_BLUE };
+        let mut wall = Mesh::default();
+        for m in std::iter::once(&cut.plain).chain(cut.textured.values()) {
+            wall.append(&along_wall(m, hole.out), glam::Mat4::from_translation(hole.out * GHOST_PAD));
+        }
+        for v in &mut wall.vertices {
+            (v.color, v.uv) = ([rgb[0], rgb[1], rgb[2], a], [0.0; 2]);
+        }
+        let mut out = Scene { plain: wall, ..Default::default() };
+        let mut held = world::laid::hole_scene(&hole, &self.content, &self.models);
+        for v in held.plain.vertices.iter_mut().chain(held.textured.values_mut().flat_map(|m| m.vertices.iter_mut())) {
+            if red {
+                v.color[..3].copy_from_slice(&GHOST_RED);
+            }
+            v.color[3] = a;
+        }
+        out.append(&held, glam::Mat4::IDENTITY);
+        out
     }
 
     /// The pieces of a Floor or Roof ghost, see-through at `a`.

@@ -1,8 +1,7 @@
 // The Build tool's toolbar in the built site's map editor, on blockcheck's made-up flat map served
 // in the bundle. Keys 5 and 9 both open Build; the toolbar slides in (`buildbar`: sliding, then
-// open within 300 ms) at the foot of the view with its eight marks left to right; W F R X pick
-// their place (`buildplace`), D (Doors and windows, arriving with its own card) leaves it as it was
-// and says so; Up, Down, PageUp and PageDown step the working level, a click on the level goes back
+// open within 300 ms) at the foot of the view with its eight marks left to right; W F D R X pick
+// their place (`buildplace`); Up, Down, PageUp and PageDown step the working level, a click on the level goes back
 // to 0. One gesture, one undo step: a Walls click on the ground puts a block, a Walls drag on the
 // ground a footprint of six, an Erase drag takes three out, an Erase click on the ground is refused
 // and makes no step; undo takes them back one gesture at a time, a fourth undo changes nothing,
@@ -147,19 +146,17 @@ try {
   await sleep(1200);
   await shot('1-toolbar');
 
-  // 3. each key its place; D (arriving) leaves it as it was
-  for (const [k, want] of [['f', 'floor'], ['r', 'roof'], ['x', 'erase']]) {
+  // 3. each key its place
+  for (const [k, want] of [['f', 'floor'], ['d', 'openings'], ['r', 'roof'], ['x', 'erase']]) {
     await key(k);
     check(`key ${k.toUpperCase()}: ${want}`, (await data('buildplace')) === want, await data('buildplace'));
   }
-  await key('d');
-  check('key D: Erase kept, Doors and windows arriving', (await data('buildplace')) === 'erase' && /Doors and windows: arriving/.test(await data('status')), `${await data('buildplace')} · ${await data('status')}`);
   await key('w');
   check('key W: walls', (await data('buildplace')) === 'walls', await data('buildplace'));
   await press('uiBuildErase');
   check('the Erase button: erase', (await data('buildplace')) === 'erase', await data('buildplace'));
   await press('uiBuildOpenings');
-  check('the dimmed Doors and windows button: Erase kept', (await data('buildplace')) === 'erase', await data('buildplace'));
+  check('the Doors and windows button: openings', (await data('buildplace')) === 'openings', await data('buildplace'));
   await press('uiBuildWalls');
   check('the Walls button: walls', (await data('buildplace')) === 'walls', await data('buildplace'));
 

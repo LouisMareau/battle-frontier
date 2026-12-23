@@ -28,6 +28,7 @@ mod floors;
 mod ghost;
 mod growth;
 mod meadow;
+mod openings;
 mod json;
 mod jumps;
 mod models;
@@ -1512,6 +1513,7 @@ impl MapEditor {
         self.floorer.unsolved.clear();
         // a blocks' gesture under way was made on the map as it was: it goes, undone
         self.blocks.gesture = None;
+        (self.blocks.opening.drag, self.blocks.opening.erase, self.blocks.opening.aim) = (None, None, None);
         self.mark_unfit();
         self.strokes.grab = None;
         self.strokes.selected = self.strokes.selected.filter(|&i| i < self.map.strokes.len());
@@ -1858,6 +1860,10 @@ impl MapEditor {
         }
         if fresh {
             self.need_ground = true;
+        }
+        // ground raised in front of a wall takes its doors and windows, in the stroke's step
+        if self.stroke_ground && !self.map.prune_openings(&self.content).is_empty() {
+            self.need_buildings = true;
         }
         // the ocean floor is ground below 0, painted as any other and never refused: with no
         // water beside it, a word (and no water added)
@@ -2395,6 +2401,7 @@ impl MapEditor {
         crate::platform::set_hook("dighit", &self.dig.hit.map(|(x, z, s)| format!("{x},{z},{s}")).unwrap_or_default());
         crate::platform::set_hook("voids", &self.map.voids.iter().map(|v| format!("{},{},{},{}", v.at[0], v.at[1], v.from, v.to)).collect::<Vec<_>>().join(";"));
         self.blocks_hooks();
+        self.openings_hooks();
         self.strokes_hooks();
         self.solve_hooks();
         self.ramp_hooks();
@@ -3187,6 +3194,7 @@ impl MapEditor {
                 self.checkpoint();
                 let fill = self.terrain.clone();
                 self.map.resize(self.width_edit as usize, self.height_edit as usize, &fill);
+                self.map.prune_openings(&self.content);
                 // past ROWS_MAX a side, chunk files it is
                 if self.map.chunk == 0 && (self.map.width > content::ROWS_MAX as usize || self.map.height > content::ROWS_MAX as usize) {
                     self.map.chunk = CHUNK;
@@ -3303,6 +3311,10 @@ impl MapEditor {
                 // the gesture under way dropped: nothing was changed yet
                 self.blocks.gesture = None;
                 self.status = "Blocks: dropped, nothing changed".into();
+            } else if self.tool == Tool::Build && self.stroke && self.blocks.place == blocks::BuildPlace::Openings {
+                // a door or window being put or dragged: dropped, nothing changed yet
+                (self.blocks.opening.drag, self.blocks.opening.aim, self.stroke) = (None, None, false);
+                self.status = "Doors and windows: dropped, nothing changed".into();
             } else if self.tool == Tool::Build && self.draft.is_none() && !self.stroke {
                 // out of the build mode, when no gesture is under way
                 self.tool = Tool::Select;
@@ -3463,6 +3475,9 @@ impl MapEditor {
                 }
             }
         }
+        // Doors and windows without the pointer this frame (off the view, another tool or place):
+        // no ghost left aiming, and what the status line was told taken back
+        self.openings_unseen();
         if primary_released {
             if self.floorer.painting {
                 self.floor_stroke_ends();
@@ -3475,7 +3490,10 @@ impl MapEditor {
             if self.stroke && self.on_blocks() {
                 self.blocks_stroke_ends();
             }
-            (self.blocks.gesture, self.blocks.alt) = (None, false);
+            if self.stroke && self.tool == Tool::Build && self.draft.is_none() && self.blocks.place == blocks::BuildPlace::Openings {
+                self.openings_stroke_ends();
+            }
+            (self.blocks.gesture, self.blocks.alt, self.blocks.opening.drag, self.blocks.opening.erase) = (None, false, None, None);
             if self.stroke && self.tool == Tool::Ground {
                 self.ground_stroke_ends();
             }
@@ -3588,6 +3606,8 @@ impl MapEditor {
                 }
                 if self.on_blocks() {
                     self.blocks_input(origin, dir, response.hovered(), primary_pressed, primary_down);
+                } else if self.blocks.place == blocks::BuildPlace::Openings {
+                    self.openings_input(origin, dir, response.hovered(), primary_pressed, mods.shift);
                 } else if self.blocks.place == blocks::BuildPlace::Floor {
                     self.floor_input(response.hovered(), primary_pressed, primary_down);
                 } else if self.blocks.place == blocks::BuildPlace::Roof {

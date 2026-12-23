@@ -395,6 +395,12 @@ pub fn check_chunk(m: &Map, c: &Chunk, (cx, cz): (i32, i32), world: &Settings) -
     for v in c.voids.iter().filter(|v| !(0..n as i32).contains(&v[0]) || !(0..n as i32).contains(&v[1])) {
         out.push(format!("{at}: chunk {name}: the void at {}, {} is outside its square of {n} cells: it's dropped", v[0], v[1]));
     }
+    for o in c.wall_openings.iter().filter(|o| !(0..n as i32).contains(&o.at[0]) || !(0..n as i32).contains(&o.at[1])) {
+        out.push(format!("{at}: chunk {name}: the wall opening at {}, {} is outside its square of {n} cells: it's dropped", o.at[0], o.at[1]));
+    }
+    if !c.wall_openings.is_sorted_by_key(WallOpening::key) {
+        out.push(format!("{at}: chunk {name}: the wall openings aren't in order (row by row, then slab, side n e s w, along and up): a save puts them in order"));
+    }
     if c.voids.iter().any(|v| Level::try_from(v[2]).is_err() || Level::try_from(v[3]).is_err()) {
         out.push(format!("{at}: chunk {name}: a void's levels are past what a level holds: it's dropped"));
     }
@@ -1348,6 +1354,83 @@ impl Content {
     /// levels (never the Abyss: a stroke can't change it) and its voids under it, apart and
     /// within the levels; and some path or river stroke on the map to have put it there.
     /// (Which cells a stroke covers is the rasteriser's, in `world`: its tests tie the two.)
+    /// The doors and windows on wall faces (`Map::wall_openings`, a chunked map's from its
+    /// chunks), in map cells: each one's kind a door or window prop, its side one of n, e, s, w,
+    /// a size, its bottom not under its slab's floor, the face it names and every face its box
+    /// covers a block's with open space in front (no block, no ground; past the map's edge is
+    /// open), and no two overlapping on one wall.
+    pub fn check_openings(&self, at: &str, m: &Map, cells: &Cells) -> Vec<String> {
+        let (w, h) = (m.width as i32, m.height as i32);
+        let on_map = |c: [i32; 2]| c[0] >= 0 && c[1] >= 0 && c[0] < w && c[1] < h;
+        let block = |c: [i32; 2], slab: i32| Level::try_from(slab).is_ok_and(|s| cells.blocks.binary_search_by_key(&(c[1], c[0], s), Block::key).is_ok());
+        // what stands in front of a face: nothing (open space, as `check_solved` reads it), a
+        // block or the ground
+        let in_front = |c: [i32; 2], slab: i32| -> Option<&'static str> {
+            if !on_map(c) {
+                return None;
+            }
+            if block(c, slab) {
+                return Some("a block");
+            }
+            let top = cells.level.get((c[1] * w + c[0]) as usize).copied().unwrap_or(ABYSS);
+            let first = cells.voids.partition_point(|v| (v.at[1], v.at[0]) < (c[1], c[0]));
+            let dug = cells.voids[first..].iter().take_while(|v| v.at == c).any(|v| v.from as i32 <= slab && slab < v.to as i32);
+            (top != ABYSS && slab < top as i32 && !dug).then_some("the ground")
+        };
+        let mut out = vec![];
+        // each wall (side, line) and the boxes on it: the opening's name, its span along and up
+        type OnWall = (String, [i32; 2], [i32; 2]);
+        let mut walls: BTreeMap<(usize, i32), Vec<OnWall>> = BTreeMap::new();
+        for o in &cells.wall_openings {
+            let name = format!("wall openings: the \"{}\" at {}, {} slab {} side \"{}\" u {}", o.kind, o.at[0], o.at[1], o.slab, o.side, o.u);
+            let kind = self.props.get(&o.kind);
+            match kind {
+                None => out.push(format!("{at}: {name}: no such prop")),
+                Some(p) if p.category != "door" && p.category != "window" => out.push(format!("{at}: {name}: the prop is a \"{}\", not a door or a window", p.category)),
+                Some(_) => {}
+            }
+            let (Some(side), Some([dx, dz])) = (o.side_index(), o.toward()) else {
+                out.push(format!("{at}: {name}: no such side (n, e, s or w)"));
+                continue;
+            };
+            let size = o.size(kind);
+            if size.0 <= 0 || size.1 <= 0 {
+                out.push(format!("{at}: {name}: no size (its own w and h, else its kind's footprint and height)"));
+                continue;
+            }
+            if size.0 > 16 * 64 || size.1 > 16 * 64 {
+                out.push(format!("{at}: {name}: {} x {} sixteenths: at most 64 cells each way", size.0, size.1));
+                continue;
+            }
+            if o.v < 0 {
+                out.push(format!("{at}: {name}: v {}: its bottom is under the slab's floor", o.v));
+            }
+            // the face it names, then the others its box covers
+            let named = (o.at, o.slab as i32);
+            for (i, (c, slab)) in std::iter::once(named).chain(o.faces(size).into_iter().filter(|f| *f != named)).enumerate() {
+                let face = if i == 0 { "its face".to_string() } else { format!("its box leaves the wall at {}, {} slab {slab}", c[0], c[1]) };
+                if !on_map(c) || !block(c, slab) {
+                    out.push(format!("{at}: {name}: {face}: no block there"));
+                } else if let Some(what) = in_front([c[0] + dx, c[1] + dz], slab) {
+                    out.push(format!("{at}: {name}: {face}: {what} in front of it"));
+                }
+            }
+            if let Some((line, along, up)) = o.span(size) {
+                walls.entry((side, line)).or_default().push((name, along, up));
+            }
+        }
+        for boxes in walls.values() {
+            for (i, (name, along, up)) in boxes.iter().enumerate() {
+                for (other, a, u) in &boxes[..i] {
+                    if along[0] < a[1] && a[0] < along[1] && up[0] < u[1] && u[0] < up[1] {
+                        out.push(format!("{at}: {name}: it overlaps {}", other.trim_start_matches("wall openings: ")));
+                    }
+                }
+            }
+        }
+        out
+    }
+
     fn check_under(&self, at: &str, cells: &Cells, world: &Settings) -> Vec<String> {
         let (lo, hi) = (world.min_level as i32, world.max_level as i32);
         let mut out = vec![];
@@ -1486,6 +1569,21 @@ impl Content {
             }
             out.extend(under_order(&m.under, (m.width as i32, m.height as i32)).into_iter().map(|p| format!("{at}: {p}")));
             out.extend(self.check_under(&at, &m.cells(&[]), world));
+        }
+        if m.chunked() && !m.wall_openings.is_empty() {
+            out.push(format!("{at}: chunked, so its wall openings go in the chunk files: remove them"));
+        }
+        if !m.chunked() && !m.wall_openings.is_empty() {
+            if m.format < OPENING_FORMAT {
+                out.push(format!("{at}: it has wall openings, so its format is {OPENING_FORMAT} (an older editor would drop them)"));
+            }
+            for o in m.wall_openings.iter().filter(|o| o.at[0] < 0 || o.at[1] < 0 || o.at[0] >= m.width as i32 || o.at[1] >= m.height as i32) {
+                out.push(format!("{at}: the wall opening at {}, {} is off the map", o.at[0], o.at[1]));
+            }
+            if !m.wall_openings.is_sorted_by_key(WallOpening::key) {
+                out.push(format!("{at}: the wall openings aren't in order (row by row, then slab, side n e s w, along and up): a save puts them in order"));
+            }
+            out.extend(self.check_openings(&at, m, &m.cells(&[])));
         }
         if !m.chunked() && !m.voids.is_empty() {
             if m.format < VOID_FORMAT {
@@ -2071,6 +2169,7 @@ pub mod disk {
             // blocks, strokes, modules in some chunk
             let mut solved = [false; 3];
             let mut undercut = false;
+            let mut opened = false;
             for entry in list.flatten() {
                 let name = entry.file_name().to_string_lossy().to_string();
                 if !name.ends_with(".json") {
@@ -2096,6 +2195,10 @@ pub mod disk {
                 solved[1] |= !c.strokes.is_empty();
                 solved[2] |= !c.modules.is_empty();
                 undercut |= !c.under.is_empty();
+                opened |= !c.wall_openings.is_empty();
+            }
+            if opened && m.format < OPENING_FORMAT {
+                out.push(format!("{at}: it has wall openings, so its format is {OPENING_FORMAT} (an older editor would drop them)"));
             }
             if undercut && m.format < CURVE_FORMAT {
                 out.push(format!("{at}: it has ground under strokes, so its format is {CURVE_FORMAT} (an older editor would drop it)"));
@@ -2114,6 +2217,9 @@ pub mod disk {
                 }
                 out.extend(content.check_voids(&at, m, &cells, &world));
                 out.extend(content.check_under(&at, &cells, &world));
+                if opened {
+                    out.extend(content.check_openings(&at, m, &cells));
+                }
                 out.extend(content.check_ramps(&at, m, &cells, &world));
                 out.extend(content.check_jumps(&at, m, &cells));
                 out.extend(content.check_abyss(&at, m, &cells, &world));

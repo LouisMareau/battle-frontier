@@ -113,10 +113,7 @@ impl BuildPlace {
 
     /// Why it can't be picked yet, if it can't.
     pub(super) fn arriving(self) -> Option<&'static str> {
-        match self {
-            BuildPlace::Openings => Some("Arriving with the openings card"),
-            _ => None,
-        }
+        None
     }
 }
 
@@ -144,6 +141,8 @@ pub(super) struct BlockTool {
     pub said: Option<String>,
     /// the ghost as drawn, fading out once gone (`ghost_tick`)
     pub drawn: super::ghost::Drawn,
+    /// Doors and windows: the kind picked, what a click puts, the one dragged or erased
+    pub opening: super::openings::OpeningTool,
     /// the volume kit of the content it was made from
     kit: Option<(Weak<Content>, Arc<Kit>)>,
 }
@@ -314,6 +313,9 @@ impl MapEditor {
         if self.blocks.place == BuildPlace::Floor {
             self.floor_panel(ui);
         }
+        if self.blocks.place == BuildPlace::Openings {
+            self.openings_panel(ui);
+        }
         self.old_style_section(ui);
         if !self.blocks.unsolved.is_empty() {
             let n = self.blocks.unsolved.len();
@@ -428,6 +430,11 @@ impl MapEditor {
         self.blocks.hit = pick(&self.map, self.level_height, origin, dir).filter(|h| self.map.inside(h.at.0, h.at.1));
         self.ghost_says();
         if pressed && hovered {
+            // Erase over a door or window takes it, not the block behind it
+            if self.blocks.erase() && self.erase_opening_at(origin, dir) {
+                (self.blocks.gesture, self.stroke) = (None, true);
+                return;
+            }
             self.blocks.gesture = self.gesture_at(origin, dir);
             self.stroke = self.blocks.gesture.is_some();
         }
@@ -701,6 +708,10 @@ impl MapEditor {
     /// level up to it.
     pub(super) fn blocks_stroke_ends(&mut self) {
         self.blocks.alt = false;
+        if let Some(i) = self.blocks.opening.erase.take() {
+            self.erase_opening(i);
+            return;
+        }
         let Some(g) = self.blocks.gesture.take() else { return };
         let plan = self.planned_by(&g);
         let what = |cells: &[(i32, i32, Level)]| match cells {

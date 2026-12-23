@@ -506,6 +506,8 @@ impl MapEditor {
                 }
             }
         }
+        // ground raised in front of a wall takes its doors and windows
+        self.map.prune_openings(&self.content);
         self.need_buildings = true;
     }
 

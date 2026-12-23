@@ -2200,7 +2200,8 @@ pub struct Map {
     pub chunk: u16,
     /// the form the map is saved in: none (or 1) as ever, `VOID_FORMAT` (2) once it has voids,
     /// `RAIL_FORMAT` (3) once a building has its railings laid, `WFC_FORMAT` (4) once it has
-    /// blocks, strokes, laid modules or a `wfc` header; a map of a later format is refused
+    /// blocks, strokes, laid modules or a `wfc` header, `CURVE_FORMAT` (5) with ground under
+    /// strokes, `OPENING_FORMAT` (6) with wall openings; a map of a later format is refused
     /// rather than read with its cells dropped
     #[serde(skip_serializing_if = "is_default")]
     pub format: u8,
@@ -2251,6 +2252,10 @@ pub struct Map {
     /// chunked maps keep theirs in the chunks
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub under: Vec<Under>,
+    /// the doors and windows put at a point on a wall face of the volume layer (see
+    /// `WallOpening`), sorted by `WallOpening::key`; chunked maps keep theirs in the chunks
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub wall_openings: Vec<WallOpening>,
     /// each layer's solve (by layer name): its seed, and the solver's version it was laid with
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub wfc: BTreeMap<String, Wfc>,
@@ -2387,9 +2392,10 @@ impl Default for Ambience {
 
 /// The latest form of a map's file this build reads and writes: 2 added `voids`, 3 the
 /// buildings' laid railings (`Floor::railings`), 4 the solver's lists (`blocks`, `strokes`,
-/// `modules`, `wfc`), 5 the ground under the strokes (`under`). A map is saved in the oldest
-/// form that holds it: without any, as before, with no `format`.
-pub const MAP_FORMAT: u8 = CURVE_FORMAT;
+/// `modules`, `wfc`), 5 the ground under the strokes (`under`), 6 the doors and windows on wall
+/// faces (`wall_openings`). A map is saved in the oldest form that holds it: without any, as
+/// before, with no `format`.
+pub const MAP_FORMAT: u8 = OPENING_FORMAT;
 
 /// The form that added `voids`.
 pub const VOID_FORMAT: u8 = 2;
@@ -2404,6 +2410,10 @@ pub const WFC_FORMAT: u8 = 4;
 /// The form that added `under` (the ground under paths and rivers): a build that reads 4
 /// would drop it on its next save, and deleting a stroke could no longer give the ground back.
 pub const CURVE_FORMAT: u8 = 5;
+
+/// The form that added `wall_openings` (doors and windows at a point on a wall face): a build
+/// that reads 5 would open such a map and drop them on its next save.
+pub const OPENING_FORMAT: u8 = 6;
 
 /// Chunk files: how many cells a side.
 pub const CHUNK: u16 = 64;
@@ -2451,6 +2461,10 @@ pub struct Chunk {
     /// square; row by row
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub under: Vec<Under>,
+    /// the doors and windows on the faces of the square's cells' blocks (see `WallOpening`),
+    /// `at` within the square; in their order
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub wall_openings: Vec<WallOpening>,
 }
 
 impl Chunk {
@@ -2476,6 +2490,7 @@ impl Chunk {
             && self.strokes.is_empty()
             && self.modules.is_empty()
             && self.under.is_empty()
+            && self.wall_openings.is_empty()
     }
 }
 
@@ -2496,14 +2511,19 @@ pub struct Cells {
     pub modules: Vec<ModulePut>,
     /// the ground under the strokes, in map cells, sorted by `Under::key`
     pub under: Vec<Under>,
+    /// the doors and windows on wall faces, in map cells, sorted by `WallOpening::key`
+    pub wall_openings: Vec<WallOpening>,
 }
 
 impl Cells {
     /// The form of the file these cells need: none (as ever) without voids or the solver's
     /// lists, `VOID_FORMAT` with voids, `WFC_FORMAT` with any of the lists, `CURVE_FORMAT`
-    /// with ground under strokes (the map's own may need a later one: `Map::format_for`).
+    /// with ground under strokes, `OPENING_FORMAT` with wall openings (the map's own may need
+    /// a later one: `Map::format_for`).
     pub fn format(&self) -> u8 {
-        if !self.under.is_empty() || self.strokes.iter().any(|s| !s.anchors.is_empty()) {
+        if !self.wall_openings.is_empty() {
+            OPENING_FORMAT
+        } else if !self.under.is_empty() || self.strokes.iter().any(|s| !s.anchors.is_empty()) {
             CURVE_FORMAT
         } else if !(self.blocks.is_empty() && self.strokes.is_empty() && self.modules.is_empty()) {
             WFC_FORMAT
@@ -2535,6 +2555,14 @@ impl Cells {
         under.sort_by_key(Under::key);
         under.dedup_by_key(|u| u.key());
         under
+    }
+
+    /// The wall openings as a save keeps them: in their order (two at one point are both kept,
+    /// for the check to say).
+    pub fn sorted_openings(&self) -> Vec<WallOpening> {
+        let mut openings = self.wall_openings.clone();
+        openings.sort_by_key(WallOpening::key);
+        openings
     }
 }
 
@@ -2615,10 +2643,17 @@ impl Map {
                         out.under.push(Under { at: [mx, mz], ..u.clone() });
                     }
                 }
+                for o in &c.wall_openings {
+                    let (mx, mz) = (at.0 as i32 + o.at[0], at.1 as i32 + o.at[1]);
+                    if (0..n as i32).contains(&o.at[0]) && (0..n as i32).contains(&o.at[1]) && on_map(mx, mz) {
+                        out.wall_openings.push(WallOpening { at: [mx, mz], ..o.clone() });
+                    }
+                }
             }
         } else {
             out.voids = self.voids.iter().filter(|v| on_map(v.at[0], v.at[1])).copied().collect();
             out.under = self.under.iter().filter(|u| on_map(u.at[0], u.at[1])).cloned().collect();
+            out.wall_openings = self.wall_openings.iter().filter(|o| on_map(o.at[0], o.at[1])).cloned().collect();
             out.blocks = self.blocks.iter().filter(|b| on_map(b.at[0], b.at[1])).cloned().collect();
             out.modules = self.modules.iter().filter(|m| on_lattice(m.at[0], m.at[1], m.per_cell())).cloned().collect();
             out.strokes = self.strokes.clone();
@@ -2658,6 +2693,7 @@ impl Map {
         out.voids.sort_by_key(Void::key);
         (out.blocks, out.strokes, out.modules) = out.sorted_lists();
         out.under = out.sorted_under();
+        out.wall_openings = out.sorted_openings();
         out
     }
 
@@ -2738,6 +2774,7 @@ impl Map {
             strokes,
             modules,
             under: cells.sorted_under(),
+            wall_openings: cells.sorted_openings(),
             terrain: rows(&|i| chars.get(&cells.terrain[i]).copied().unwrap_or('?')),
             levels: rows(&|i| level_char(cells.level[i])),
             areas: if cells.area.iter().any(|&a| a > 0) { rows(&|i| if cells.area[i] == 0 { '.' } else { marks.get(cells.area[i] as usize - 1).copied().unwrap_or('?') }) } else { vec![] },
@@ -2763,6 +2800,7 @@ impl Map {
             strokes: vec![],
             modules: vec![],
             under: vec![],
+            wall_openings: vec![],
             areas: vec![],
             zone_cells: vec![],
             ..self.clone()
@@ -2771,6 +2809,7 @@ impl Map {
         voids.sort_by_key(Void::key);
         let (blocks, strokes, modules) = cells.sorted_lists();
         let under = cells.sorted_under();
+        let openings = cells.sorted_openings();
         let (w, h) = (self.width as usize, self.height as usize);
         let n = size as usize;
         let (gx, gz) = header.chunk_grid();
@@ -2810,6 +2849,11 @@ impl Map {
                         .iter()
                         .filter(|u| (x0 as i32..x1 as i32).contains(&u.at[0]) && (z0 as i32..z1 as i32).contains(&u.at[1]))
                         .map(|u| Under { at: [u.at[0] - x0 as i32, u.at[1] - z0 as i32], ..u.clone() })
+                        .collect(),
+                    wall_openings: openings
+                        .iter()
+                        .filter(|o| (x0 as i32..x1 as i32).contains(&o.at[0]) && (z0 as i32..z1 as i32).contains(&o.at[1]))
+                        .map(|o| WallOpening { at: [o.at[0] - x0 as i32, o.at[1] - z0 as i32], ..o.clone() })
                         .collect(),
                 };
                 if !c.is_blank() {
@@ -3269,6 +3313,101 @@ impl Block {
     /// The order blocks are kept in: by cell, row by row, then up; one block a place.
     pub fn key(&self) -> (i32, i32, Level) {
         (self.at[1], self.at[0], self.slab)
+    }
+}
+
+/// A door or a window put at a point on a wall face of the volume layer (`Map::wall_openings`),
+/// not on a cell: the face of the block at cell `at` and slab `slab` that looks toward `side`
+/// ("n", "e", "s" or "w") into open space, and on it the opening's box. `u` is where its centre
+/// is along the face, from the face's left end seen from outside, and `v` where its bottom is
+/// above the slab's floor; `w` and `h` are its size (0, left out: its kind's, see `size`); all
+/// four in sixteenths of a cell (a level is one cell high). The box may carry on past the
+/// face's ends along a straight wall and up into the slabs above, as long as every face it
+/// covers is a block's exposed one. `kind` is the id of a prop of category "door" or "window".
+/// Nothing in it is a cell index for the opening itself, so the same record can later stand
+/// on a round wall.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WallOpening {
+    pub kind: String,
+    pub at: [i32; 2],
+    pub side: String,
+    pub slab: Level,
+    pub u: i32,
+    pub v: i32,
+    #[serde(skip_serializing_if = "is_default")]
+    pub w: u16,
+    #[serde(skip_serializing_if = "is_default")]
+    pub h: u16,
+}
+
+impl WallOpening {
+    /// The sides a face looks toward, in the order openings are kept: north, east, south, west.
+    pub const SIDES: [&'static str; 4] = ["n", "e", "s", "w"];
+
+    /// Its side's place in `SIDES` (none: not a side).
+    pub fn side_index(&self) -> Option<usize> {
+        Self::SIDES.iter().position(|s| *s == self.side)
+    }
+
+    /// The step from its cell to the one its face looks into: x, z (none: not a side).
+    pub fn toward(&self) -> Option<[i32; 2]> {
+        Some([[0, -1], [1, 0], [0, 1], [-1, 0]][self.side_index()?])
+    }
+
+    /// The order openings are kept in: by cell, row by row, then slab, side (as `SIDES`) and
+    /// along the face, then up it.
+    pub fn key(&self) -> (i32, i32, Level, usize, i32, i32) {
+        (self.at[1], self.at[0], self.slab, self.side_index().unwrap_or(Self::SIDES.len()), self.u, self.v)
+    }
+
+    /// Its width and height in sixteenths of a cell: its own `w` and `h`, else its kind's (the
+    /// prop's footprint width less a tenth of a cell at each end, as the old buildings cut their
+    /// holes, which is 3 sixteenths in all, and its height; no such prop: 0).
+    pub fn size(&self, kind: Option<&Prop>) -> (i32, i32) {
+        let w = if self.w > 0 { self.w as i32 } else { kind.map_or(0, |p| (p.footprint[0] as i32 * 16 - 3).max(0)) };
+        let h = if self.h > 0 { self.h as i32 } else { kind.map_or(0, |p| (p.height * 16.0).round() as i32) };
+        (w, h)
+    }
+
+    /// Where its box of `size` is on the map: the line its face stands on (x for an east or
+    /// west face, z for a north or south one, in cells), its span along that line on the map's
+    /// own axis (in 32nds of a cell, so a centre and an odd width meet whole) and its span up
+    /// (in sixteenths of a cell above level 0); none: not a side.
+    pub fn span(&self, (w, h): (i32, i32)) -> Option<(i32, [i32; 2], [i32; 2])> {
+        let [x, z] = self.at;
+        // the face's line, and its left end seen from outside with `u` running away from it
+        let (line, centre) = match self.side.as_str() {
+            "n" => (z, 16 * (x + 1) - self.u),
+            "e" => (x + 1, 16 * (z + 1) - self.u),
+            "s" => (z + 1, 16 * x + self.u),
+            "w" => (x, 16 * z + self.u),
+            _ => return None,
+        };
+        let floor = 16 * self.slab as i32 + self.v;
+        Some((line, [2 * centre - w, 2 * centre + w], [floor, floor + h]))
+    }
+
+    /// The block faces its box of `size` covers, along the face then up: each block's cell and
+    /// slab (none: not a side, or an empty box).
+    pub fn faces(&self, size: (i32, i32)) -> Vec<([i32; 2], i32)> {
+        let Some((line, along, up)) = self.span(size) else { return vec![] };
+        if along[0] >= along[1] || up[0] >= up[1] {
+            return vec![];
+        }
+        let mut out = vec![];
+        for slab in up[0].div_euclid(16)..=(up[1] - 1).div_euclid(16) {
+            for k in along[0].div_euclid(32)..=(along[1] - 1).div_euclid(32) {
+                let cell = match self.side.as_str() {
+                    "n" => [k, line],
+                    "s" => [k, line - 1],
+                    "e" => [line - 1, k],
+                    _ => [line, k],
+                };
+                out.push((cell, slab));
+            }
+        }
+        out
     }
 }
 

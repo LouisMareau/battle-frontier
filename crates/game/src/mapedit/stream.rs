@@ -672,6 +672,21 @@ impl Feed<'_> {
             (p, loaded).hash(h);
             (p, loaded).hash(&mut all);
         }
+        // the doors and windows on wall faces: cut into the pieces round them, so in every
+        // square their box reaches (a cell more each way, where those pieces' nodes are kept),
+        // with their size and whether their model is in yet
+        for o in &self.map.wall_openings {
+            let Some(hole) = world::laid::Hole::of(o, self.content, self.level_height) else { continue };
+            let size = o.size(self.content.props.get(&o.kind));
+            let loaded = self.models.contains_key(&o.kind);
+            let (x0, x1) = (hole.lo.x.floor() as i32 - 1, hole.hi.x.floor() as i32 + 1);
+            let (z0, z1) = (hole.lo.z.floor() as i32 - 1, hole.hi.z.floor() as i32 + 1);
+            let squares: BTreeSet<(i32, i32)> = (x0..=x1).flat_map(|x| (z0..=z1).map(move |z| (x, z))).map(|(x, z)| square(x.clamp(0, self.map.width as i32 - 1), z.clamp(0, self.map.height as i32 - 1))).collect();
+            for s in squares {
+                (o, size, loaded).hash(by.entry(s).or_default());
+            }
+            (o, size, loaded).hash(&mut all);
+        }
         let changed = std::mem::replace(&mut gpu.lit_buildings, all.finish()) != all.finish();
         // (the buildings gone: forgotten)
         if gpu.building_digests.len() > 2 * self.map.buildings.len() + 16 {
