@@ -46,7 +46,7 @@ fn renamed_in_kit(c: &Content, old: &str, new: &str) -> Content {
     c
 }
 
-/// Renamed in the kit: the house's seven wall records name the new id, nothing else of the map
+/// Renamed in the kit: the house's nine wall records name the new id, nothing else of the map
 /// changes; a new id the kit hasn't, an old one it still has, and a map that doesn't lay the
 /// old id change nothing.
 #[test]
@@ -59,7 +59,7 @@ fn a_renamed_module_is_named_anew_and_nothing_else_moves() {
     assert_eq!(
         r,
         Renamed {
-            records: 7,
+            records: 9,
             layers: vec![ModuleLayer::Volume],
             neighbours: 0
         }
@@ -130,7 +130,7 @@ fn a_deleted_module_is_laid_again_on_both_layers() {
     }
     let strokes = places.iter().filter(|p| p.0 == ModuleLayer::Stroke).count();
     assert!(
-        strokes >= 2 && places.len() == 7 + strokes,
+        strokes >= 2 && places.len() == 9 + strokes,
         "{run}: {places:?}"
     );
 
@@ -178,13 +178,13 @@ fn a_deleted_module_is_laid_again_on_both_layers() {
 }
 
 /// Deleted from the kit itself: the house's walls have other pieces that fit beside their
-/// neighbours, so only their places change; the pillar's corners have none, so the window grows
+/// neighbours, so only their places change; the ground's corners have none, so the window grows
 /// round them and every place round them that changed is counted, the map whole either way.
 #[test]
 fn a_module_deleted_from_the_kit_widens_only_when_it_must_and_says_what_moved() {
     let game = content::disk::load(&project());
     let house = fenced_house(&game);
-    for (id, widens) in [("house_wall", false), ("pillar_corner", true)] {
+    for (id, widens) in [("house_wall", false), ("ground_corner", true)] {
         let mut c = game.clone();
         c.modules.remove(id).unwrap();
         let places: Vec<_> = house
@@ -301,11 +301,11 @@ fn bake_maps_renames_and_lays_again_only_the_maps_laying_the_id() {
 
     let first = bake(&root, &["--rename", "house_wall=house_side"]);
     assert!(
-        first.contains("maps/block_house.json: house_wall: 7 records (volume) named house_side")
+        first.contains("maps/block_house.json: house_wall: 9 records (volume) named house_side")
             && first
-                .contains("maps/recipe_roofs.json: house_wall: 4 records (volume) named house_side")
+                .contains("maps/recipe_roofs.json: house_wall: 6 records (volume) named house_side")
             && first.contains(
-                "maps/setbacks_jetties.json: house_wall: 108 records (volume) named house_side"
+                "maps/setbacks_jetties.json: house_wall: 140 records (volume) named house_side"
             )
             && first.contains("3 maps put right"),
         "{first}"
@@ -328,9 +328,9 @@ fn bake_maps_renames_and_lays_again_only_the_maps_laying_the_id() {
     std::fs::remove_file(data.join("modules/house_side.json")).unwrap();
     let third = bake(&root, &["--rename", "house_side="]);
     assert!(
-        third.contains("maps/block_house.json: house_side: 7 records (volume) laid again\n")
-            && third.contains("maps/recipe_roofs.json: house_side: 4 records (volume) laid again")
-            && third.contains("maps/setbacks_jetties.json: house_side: 108 records (volume) laid again")
+        third.contains("maps/block_house.json: house_side: 9 records (volume) laid again\n")
+            && third.contains("maps/recipe_roofs.json: house_side: 6 records (volume) laid again")
+            && third.contains("maps/setbacks_jetties.json: house_side: 140 records (volume) laid again")
             && third.contains("3 maps put right"),
         "{third}"
     );
@@ -351,11 +351,11 @@ fn bake_maps_renames_and_lays_again_only_the_maps_laying_the_id() {
 
     // a module none of whose kin fits beside its neighbours: the places round it that changed
     // are said
-    std::fs::remove_file(data.join("modules/pillar_corner.json")).unwrap();
-    let fourth = bake(&root, &["--rename", "pillar_corner="]);
+    std::fs::remove_file(data.join("modules/ground_corner.json")).unwrap();
+    let fourth = bake(&root, &["--rename", "ground_corner="]);
     assert!(
         fourth
-            .contains("maps/block_house.json: pillar_corner: 3 records (volume) laid again, and ")
+            .contains("maps/block_house.json: ground_corner: 4 records (volume) laid again, and ")
             && fourth.contains(" round them changed too"),
         "{fourth}"
     );

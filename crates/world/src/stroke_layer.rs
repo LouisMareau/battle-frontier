@@ -259,7 +259,7 @@ pub fn layer(map: &WorldMap, content: &Content, style: &str) -> Result<Option<La
             });
         }
     }
-    let whole = Whole { graph, compat: kit.compat().clone(), weights: kit.weights().to_vec(), pins, globals };
+    let whole = Whole { graph, compat: kit.compat().clone(), weights: kit.weights().to_vec(), pins, globals, fallback: kit.fallbacks().to_vec() };
     Ok(Some(Layer { style: style.into(), strokes, chains, kit, whole }))
 }
 

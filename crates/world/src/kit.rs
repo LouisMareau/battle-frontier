@@ -24,6 +24,9 @@ pub struct Kit {
     /// by variant: does it carry on a face a tag one of the game's recipes forces (`Kit::of`)?
     /// Such a variant is laid only where a recipe forces its tag (`volume::domain`)
     recipe_only: Vec<bool>,
+    /// the variants of `plain` modules, ascending: the solver's fall-back, drawn only where no
+    /// tagged variant is left (`Problem::fall_back`), so a run of one family stays one family
+    fallbacks: Vec<Variant>,
 }
 
 impl Kit {
@@ -74,6 +77,8 @@ impl Kit {
         }
         let compat = table.build()?;
         let weights = variants.iter().map(|v| v.weight).collect();
+        let plain = |id: &str| modules.iter().any(|m| m.layer == layer && m.id == id && m.plain);
+        let fallbacks = (0..n).filter(|&v| plain(&variants[v as usize].module)).collect();
         // a volume module's `count`, over its variants (the detail layer's are its own rules')
         let mut counted: Vec<&Module> = modules
             .iter()
@@ -96,6 +101,7 @@ impl Kit {
             weights,
             counts,
             recipe_only: vec![false; n as usize],
+            fallbacks,
         })
     }
 
@@ -186,10 +192,17 @@ impl Kit {
         self.recipe_only.get(v as usize).copied().unwrap_or(false)
     }
 
+    /// The variants of `plain` modules, the solver's fall-back (`Problem::fall_back`), ascending.
+    pub fn fallbacks(&self) -> &[Variant] {
+        &self.fallbacks
+    }
+
     /// A problem over `graph`, whose directions are the layer's faces (volume: north, east,
-    /// south, west, up, down).
+    /// south, west, up, down), the plain variants its fall-backs.
     pub fn problem(&self, graph: Graph) -> Result<Problem, BuildError> {
-        Problem::new(graph, self.compat.clone(), self.weights.clone())
+        let mut p = Problem::new(graph, self.compat.clone(), self.weights.clone())?;
+        p.fall_back(&self.fallbacks)?;
+        Ok(p)
     }
 
     /// What a map bakes for the solver's variant `v`: (module id, turn, flip).

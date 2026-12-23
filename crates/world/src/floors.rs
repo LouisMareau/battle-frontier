@@ -169,7 +169,7 @@ fn whole_of(content: &Content, set: &str, ways: &[Way], cells: &[(i32, i32)], fi
         let fits: Vec<u32> = (0..m).filter(|&w| (0..4).all(|s| binds[s].as_ref().is_none_or(|words| words.contains(&ways[w as usize].edges[s].as_str())))).collect();
         pins.push((i as u32, fits));
     }
-    Ok(Whole { graph: graph.build()?, compat: compat.build()?, weights: ways.iter().map(|w| w.weight).collect(), pins, globals: vec![] })
+    Ok(Whole { graph: graph.build()?, compat: compat.build()?, weights: ways.iter().map(|w| w.weight).collect(), pins, globals: vec![], fallback: vec![] })
 }
 
 /// `cells` laid with `set`'s tiles (each one once, in any order), `fixed` the cells laid

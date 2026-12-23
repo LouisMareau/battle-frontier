@@ -693,6 +693,32 @@ fn lone(weights: Vec<u32>) -> Solver {
     Solver::new(p, 1, Budgets::unlimited()).unwrap()
 }
 
+/// A fall-back (`Problem::fall_back`) is drawn only when nothing else is left in the node's
+/// domain, however heavy it is: a lone node never takes it while another variant is there.
+#[test]
+fn a_fall_back_is_drawn_only_when_nothing_else_is_left() {
+    let problem = |pins: &[u32]| {
+        let mut p = Problem::new(Graph::builder(1, 1).build().unwrap(), Compat::builder(3, 1).build().unwrap(), vec![MAX_VARIANT_WEIGHT, 1, 1]).unwrap();
+        p.fall_back(&[0]).unwrap();
+        if !pins.is_empty() {
+            p.pin(0, pins).unwrap();
+        }
+        p
+    };
+    let laid = |pins: &[u32], seed: u64| solve(problem(pins), seed, Budgets::unlimited()).unwrap().unwrap().variants[0];
+    let mut seen = [0; 3];
+    for seed in 0..64 {
+        seen[laid(&[], seed) as usize] += 1;
+        assert_eq!(laid(&[0, 2], seed), 2, "seed {seed}");
+        assert_eq!(laid(&[0], seed), 0, "seed {seed}");
+    }
+    assert_eq!(seen[0], 0);
+    assert!(seen[1] > 0 && seen[2] > 0, "{seen:?}");
+    assert_eq!(problem(&[]).fallbacks(), [0]);
+    let mut p = problem(&[]);
+    assert_eq!(p.fall_back(&[3]).err(), Some(BuildError::Variant(3)));
+}
+
 #[test]
 fn entropy_sums_hold_at_the_limits() {
     // (1) 4,096 variants all at the most weight: S, T, H as in u128, H = 12 bits exactly

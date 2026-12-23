@@ -24,6 +24,8 @@ pub struct Problem {
     /// root restrictions, by node
     pub(super) pins: BTreeMap<Node, Vec<u64>>,
     pub(super) props: Vec<Box<dyn Propagator>>,
+    /// by variant (empty: none): a fall-back, drawn only when nothing else is left (`fall_back`)
+    pub(super) fallback: Vec<bool>,
 }
 
 impl Problem {
@@ -46,7 +48,29 @@ impl Problem {
             return Err(BuildError::TooLarge);
         }
         let wl = weights.iter().map(|&w| w as u64 * log2_q16(w as u64) as u64).collect();
-        Ok(Problem { graph, compat, weights, wl, pins: BTreeMap::new(), props: vec![] })
+        Ok(Problem { graph, compat, weights, wl, pins: BTreeMap::new(), props: vec![], fallback: vec![] })
+    }
+
+    /// Makes these variants fall-backs: a decision draws among the rest of a node's domain by
+    /// weight, and among the fall-backs only when nothing else is left there. Propagation and
+    /// the pick order don't change, so a fall-back still stands wherever nothing else fits.
+    pub fn fall_back(&mut self, variants: &[Variant]) -> Result<(), BuildError> {
+        let m = self.compat.variants();
+        if let Some(&v) = variants.iter().find(|&&v| v >= m) {
+            return Err(BuildError::Variant(v));
+        }
+        if !variants.is_empty() {
+            self.fallback.resize(m as usize, false);
+        }
+        for &v in variants {
+            self.fallback[v as usize] = true;
+        }
+        Ok(())
+    }
+
+    /// The fall-back variants (`fall_back`), ascending.
+    pub fn fallbacks(&self) -> Vec<Variant> {
+        (0..self.fallback.len() as Variant).filter(|&v| self.fallback[v as usize]).collect()
     }
 
     /// Keeps `node` to these variants from the start (again: to what both allow). Restarts
@@ -518,12 +542,22 @@ impl Solver {
         None
     }
 
-    /// A decision step: one variant drawn by weight, the rest taken away.
+    /// A decision step: one variant drawn by weight, the rest taken away; a fall-back only when
+    /// nothing else is left (`Problem::fall_back`).
     fn decide(&mut self, x: Node) {
-        let (s, _) = self.core.sums(x);
+        let fallback = &self.problem.fallback;
+        let first = |v: &Variant| !fallback.get(*v as usize).copied().unwrap_or(false);
+        let (mut s, _) = self.core.sums(x);
+        let mut tier = false;
+        if !fallback.is_empty() {
+            let rest: u64 = bits::ones(self.core.domain(x)).filter(first).map(|v| self.problem.weights[v as usize] as u64).sum();
+            if rest > 0 {
+                (s, tier) = (rest, true);
+            }
+        }
         let mut r = self.dice.below(s);
         let mut variant = 0;
-        for v in bits::ones(self.core.domain(x)) {
+        for v in bits::ones(self.core.domain(x)).filter(|v| !tier || first(v)) {
             let w = self.problem.weights[v as usize] as u64;
             if r < w {
                 variant = v;

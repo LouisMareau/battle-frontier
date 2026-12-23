@@ -328,6 +328,7 @@ pub fn group(rules: &Rules, slots: &[Slot], required: &dyn Fn(&Slot) -> bool) ->
         weights: rules.weights(),
         pins: kept.iter().enumerate().map(|(i, (_, d))| (i as Node, d.clone())).collect(),
         globals,
+        fallback: vec![],
     };
     Ok(Group { slots: kept.into_iter().map(|(s, _)| s).collect(), whole, runs })
 }

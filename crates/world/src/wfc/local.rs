@@ -31,7 +31,8 @@ pub enum Global {
     Connected { scope: Vec<Node>, member: Vec<Variant>, sockets: Sockets, anchors: Vec<Node> },
 }
 
-/// A whole problem: what `Problem::new`, `pin` and `with` take, kept so windows can be cut.
+/// A whole problem: what `Problem::new`, `fall_back`, `pin` and `with` take, kept so windows
+/// can be cut.
 #[derive(Clone, Debug)]
 pub struct Whole {
     pub graph: Graph,
@@ -40,6 +41,8 @@ pub struct Whole {
     /// (node, the variants it may take)
     pub pins: Vec<(Node, Vec<Variant>)>,
     pub globals: Vec<Global>,
+    /// the variants drawn only when nothing else is left (`Problem::fall_back`)
+    pub fallback: Vec<Variant>,
 }
 
 /// How a window grows: first `r`, then `r + step`, up to `r_max`; each solve under `budgets`.
@@ -121,6 +124,7 @@ impl Whole {
     /// The whole problem, to solve all of it.
     pub fn problem(&self) -> Result<Problem, BuildError> {
         let mut p = Problem::new(self.graph.clone(), self.compat.clone(), self.weights.clone())?;
+        p.fall_back(&self.fallback)?;
         for (x, vs) in &self.pins {
             p.pin(*x, vs)?;
         }
@@ -142,6 +146,7 @@ impl Whole {
     pub fn window(&self, w: &Window, a: &[Variant]) -> Result<Option<Problem>, BuildError> {
         let graph = w.graph(&self.graph);
         let mut p = Problem::new(graph.clone(), self.compat.clone(), self.weights.clone())?;
+        p.fall_back(&self.fallback)?;
         for (x, vs) in &self.pins {
             if let Some(l) = w.local(*x) {
                 p.pin(l, vs)?;
@@ -277,7 +282,7 @@ mod tests {
                 }
             })
             .collect::<Option<Vec<_>>>()?;
-        Some(Whole { graph: p.graph().clone(), compat: p.compat().clone(), weights: p.weights().to_vec(), pins: inst.pins.clone(), globals })
+        Some(Whole { graph: p.graph().clone(), compat: p.compat().clone(), weights: p.weights().to_vec(), pins: inst.pins.clone(), globals, fallback: p.fallbacks() })
     }
 
     /// Naively, from the instance's own data: every edge allowed, every pin kept, every
@@ -424,7 +429,7 @@ mod tests {
                 c.allow_row(d, a, &[0, 1]);
             }
         }
-        Whole { graph: g.build().unwrap(), compat: c.build().unwrap(), weights: vec![1, 1], pins: vec![], globals: vec![] }
+        Whole { graph: g.build().unwrap(), compat: c.build().unwrap(), weights: vec![1, 1], pins: vec![], globals: vec![], fallback: vec![] }
     }
 
     #[test]

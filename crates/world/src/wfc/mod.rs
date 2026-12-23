@@ -24,8 +24,8 @@
 //!    tie-break per node at the start of each run, then one per decision.
 //! 5. No clock, thread, environment or address-dependent order (`Instant`, `SystemTime`,
 //!    `std::time`, `std::thread`, `std::env`, `rand`): budgets count steps.
-//! 6. The result depends only on graph, tables, weights, pins, propagators, seed and
-//!    budgets, never on how `Solver::run` is sliced.
+//! 6. The result depends only on graph, tables, weights, fall-backs, pins, propagators, seed
+//!    and budgets, never on how `Solver::run` is sliced.
 //! 7. Propagators keep no search state outside the store (see `propagator`).
 //!
 //! The tests check rules 1, 3 and 5 by reading this module's files.
@@ -39,7 +39,8 @@
 //! 3. `Problem::new(graph, compat, weights)`: one integer weight per variant, 1 to
 //!    `MAX_VARIANT_WEIGHT`. `pin` / `pin_mask` keep a node to some variants from the start
 //!    (fixed cells: restarts keep them). `with(Box<dyn Propagator>)` adds a global
-//!    constraint and returns its index.
+//!    constraint and returns its index. `fall_back` marks variants a decision draws only when
+//!    nothing else is left in the node's domain (the volume kit's plain modules).
 //! 4. `solve(problem, seed, budgets)` for one call, or `Solver::new` then `run(slice)` until
 //!    the status is `Solved` or `Failed`, then `solution()` or `conflict()`. Slicing never
 //!    changes the result, so a layer can spend a few thousand steps per frame.

@@ -278,7 +278,7 @@ fn solve_nodes(map: &WorldMap, rules: &Rules, freed: &[DualNode], also: &[DualNo
     // the kit's own constraints (its records' `count` and `walk`), then the rules' extra ones
     let mut globals = kit.declared_globals(&dual);
     globals.extend((rules.globals)(&dual));
-    let whole = Whole { graph: dual.graph.clone(), compat: kit.compat().clone(), weights: kit.weights().to_vec(), pins: vec![], globals };
+    let whole = Whole { graph: dual.graph.clone(), compat: kit.compat().clone(), weights: kit.weights().to_vec(), pins: vec![], globals, fallback: kit.fallbacks().to_vec() };
     let growth = &rules.growth;
     let mut r = growth.r;
     loop {
