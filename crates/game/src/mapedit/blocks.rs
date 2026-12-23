@@ -370,11 +370,8 @@ impl MapEditor {
             }
         };
         let was = self.map.modules[i].clone();
-        // the pieces that fill its blocks, as the solver's own domain has them; the next first
-        let code = world::volume::code(&self.map, n);
-        let fill: Vec<u32> = (0..kit.variants().len() as u32).filter(|&v| kit.variants()[v as usize].occupancy == code).collect();
-        let free: Vec<u32> = fill.iter().copied().filter(|&v| !kit.recipe_only(v)).collect();
-        let fill = if free.is_empty() { fill } else { free };
+        // the pieces Roof offers there (the ghost's own list); the next first
+        let fill = roof_choices(&kit, &self.content, &self.map, n);
         let now = kit.index_of(&was.module, was.turn, was.flip);
         let from = now.and_then(|v| fill.iter().position(|&f| f == v)).map_or(0, |k| k + 1);
         let tries: Vec<Option<u32>> = if shift { vec![None] } else { (0..fill.len()).map(|k| fill[(from + k) % fill.len()]).filter(|&v| Some(v) != now).map(Some).collect() };
@@ -826,16 +823,59 @@ impl MapEditor {
     }
 }
 
-/// The kit's pieces that fit a node's blocks (their occupancy is its code), in the kit's order.
-pub(super) fn roof_fits(kit: &Kit, map: &WorldMap, node: DualNode) -> Vec<(String, u8, bool)> {
-    let code = world::volume::code(map, node);
-    kit.variants().iter().filter(|v| v.layer == ModuleLayer::Volume && v.occupancy == code).map(|v| (v.module.clone(), v.turn, v.flip)).collect()
+/// The pieces Roof offers at a node, the click (`roof_at`) and the ghost (`roof_fits`,
+/// `roof_next`) alike, in the kit's order: those that fill its blocks (their occupancy is its
+/// code) as the solver's own domain has them, and the recipe-only ones (`Kit::recipe_only`)
+/// carrying a tag a recipe forces at this node (a set-back's ledge and skirt, a jetty's pieces,
+/// beside the plain block); every one that fills them when only recipe-only ones do. So a
+/// jetty's rim is never offered at a wall's foot, nor a kerb on a stair. Beside a node a recipe
+/// forces (and where no piece was put by hand), only the pieces one of its forced pieces can
+/// stand by: a stair's sides never meet a set-back's kerbs, so the click would pass it over
+/// there (unless that leaves none).
+pub(super) fn roof_choices(kit: &Kit, content: &Content, map: &WorldMap, node: DualNode) -> Vec<u32> {
+    let rules = Rules::new(kit, content);
+    let variant = |v: u32| &kit.variants()[v as usize];
+    let filling = |c: u8| (0..kit.variants().len() as u32).filter(move |&v| variant(v).layer == ModuleLayer::Volume && variant(v).occupancy == c);
+    let carries = |v: u32, tags: &[&str]| variant(v).faces.iter().flatten().any(|t| tags.contains(&t.name.as_str()));
+    let forced = window::forced(map, &rules.recipes, node);
+    let fill: Vec<u32> = filling(world::volume::code(map, node)).collect();
+    let free: Vec<u32> = fill.iter().copied().filter(|&v| !kit.recipe_only(v) || carries(v, &forced)).collect();
+    let offered = if free.is_empty() { fill } else { free };
+    // the forced neighbours' own pieces, by the face toward them (north, east, south, west, up, down)
+    let beside: Vec<(usize, Vec<u32>)> = [[0, -1, 0], [1, 0, 0], [0, 1, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1]]
+        .iter()
+        .enumerate()
+        .filter_map(|(face, d)| {
+            let m = DualNode { at: [node.at[0] + d[0], node.at[1] + d[1]], slab: node.slab + d[2] as Level };
+            if map.modules.iter().any(|p| p.layer == ModuleLayer::Volume && p.at == m.at && p.slab == m.slab && p.by_hand) {
+                return None;
+            }
+            let tags = window::forced(map, &rules.recipes, m);
+            let theirs: Vec<u32> = filling(world::volume::code(map, m)).filter(|&w| carries(w, &tags)).collect();
+            (!theirs.is_empty()).then_some((face, theirs))
+        })
+        .collect();
+    let meet: Vec<u32> = offered.iter().copied().filter(|&v| beside.iter().all(|(face, theirs)| theirs.iter().any(|&w| variant(v).mates(*face, variant(w))))).collect();
+    if meet.is_empty() {
+        offered
+    } else {
+        meet
+    }
 }
 
-/// The next piece for a node: of those that fit its blocks, the one after the piece laid
+/// The pieces Roof offers at a node (`roof_choices`), as module, turn and flip.
+pub(super) fn roof_fits(kit: &Kit, content: &Content, map: &WorldMap, node: DualNode) -> Vec<(String, u8, bool)> {
+    roof_choices(kit, content, map, node)
+        .into_iter()
+        .map(|v| &kit.variants()[v as usize])
+        .map(|v| (v.module.clone(), v.turn, v.flip))
+        .collect()
+}
+
+/// The next piece for a node: of those Roof offers there, the one after the piece laid
 /// there, wrapping round (the first when none of them is laid); none when none fits.
-pub(super) fn roof_next(kit: &Kit, map: &WorldMap, node: DualNode) -> Option<(String, u8, bool)> {
-    let fits = roof_fits(kit, map, node);
+pub(super) fn roof_next(kit: &Kit, content: &Content, map: &WorldMap, node: DualNode) -> Option<(String, u8, bool)> {
+    let fits = roof_fits(kit, content, map, node);
     let laid = map.modules.iter().find(|p| p.layer == ModuleLayer::Volume && p.at == node.at && p.slab == node.slab);
     // the laid piece as the kit keeps it (a turn it dropped as the same as another's)
     let laid = laid.and_then(|p| kit.index_of(&p.module, p.turn, p.flip)).and_then(|v| kit.key(v)).map(|(m, t, f)| (m.to_string(), t, f));
@@ -1335,6 +1375,68 @@ pub(super) mod tests {
         ed.roof_at(DualNode { at: [10, 9], slab: 0 }, false);
         assert_eq!(ed.undo.len(), steps, "no piece there: no undo step");
         assert!(ed.status.starts_with("Roof: no piece at"), "{}", ed.status);
+    }
+
+    /// Roof on a set-back's or a jetty's piece (laid only where their recipes force them)
+    /// offers their own pieces beside the free ones that fill the node's blocks, in the kit's
+    /// order: each click puts the next by hand, the map still fully laid, one undo step each, and
+    /// undo gives the pieces back; a re-roll lays them again, the set-back one kind all along and
+    /// the jetty whole.
+    #[test]
+    fn roof_cycles_the_set_back_and_jetty_pieces() {
+        let mut ed = editor(game_content());
+        // a storey of 8 by 4 cells, two slabs high, and over it one of 8 by 4 a cell further
+        // north: a jetty along the north front, a set-back along the south one
+        for (z0, z1, s0, s1) in [(3, 6, 0, 1), (2, 5, 2, 3)] {
+            for z in z0..=z1 {
+                for x in 2..=9 {
+                    for slab in s0..=s1 {
+                        ed.map.blocks.push(content::Block { at: [x, z], slab, style: String::new() });
+                    }
+                }
+            }
+        }
+        ed.map.blocks.sort_by_key(content::Block::key);
+        ed.map.wfc.insert(window::LAYER.into(), content::Wfc { seed: 0, v: content::WFC_VERSION });
+        let kit = world::volume::kit(&ed.content).unwrap();
+        let every = blocks(&ed);
+        window::relay(&mut ed.map, &Rules::new(&kit, &ed.content), &every).unwrap().unwrap_or_else(|u| panic!("{}", u.report));
+        assert!(fully_laid(&ed));
+        let at = |ed: &MapEditor, n: DualNode| ed.map.modules.iter().find(|p| p.layer == ModuleLayer::Volume && p.at == n.at && p.slab == n.slab).cloned().unwrap();
+        let (set_back, jetty) = (DualNode { at: [5, 6], slab: 1 }, DualNode { at: [5, 3], slab: 1 });
+        assert!(["ledge_run", "skirt_run"].contains(&at(&ed, set_back).module.as_str()), "{:?}", at(&ed, set_back));
+        assert_eq!(at(&ed, jetty).module, "jetty_back_run");
+        // round the cycle at each, back to the piece laid there; then undone step by step
+        let mut offered = vec![];
+        for n in [set_back, jetty] {
+            let (was, before, steps) = (at(&ed, n), ed.map.modules.clone(), ed.undo.len());
+            let mut seen: Vec<String> = vec![];
+            for _ in 0..16 {
+                ed.roof_at(n, false);
+                let now = at(&ed, n);
+                assert!(now.by_hand && fully_laid(&ed), "{}", ed.status);
+                seen.push(now.module.clone());
+                if (&now.module, now.turn, now.flip) == (&was.module, was.turn, was.flip) {
+                    break;
+                }
+            }
+            assert_eq!(ed.undo.len(), steps + seen.len(), "a step each: {seen:?}");
+            for _ in 0..seen.len() {
+                ed.undo();
+            }
+            assert_eq!(ed.map.modules, before, "undone, the pieces as they were");
+            offered.push(seen);
+        }
+        // (the stairs fill the set-back's blocks too, but a run's neighbours keep their side tags)
+        assert_eq!(offered, [vec!["skirt_run", "ground_run", "ledge_run"], vec!["block_1100_1111", "jetty_back_run"]], "the cycles");
+        // a re-roll lays them again: the set-back one kind all along, the jetty whole
+        ed.reroll_blocks();
+        assert!(fully_laid(&ed), "{}", ed.status);
+        let run: Vec<String> = (3..=9).map(|x| at(&ed, DualNode { at: [x, 6], slab: 1 }).module).collect();
+        assert!(run.iter().all(|m| m == "ledge_run") || run.iter().all(|m| m == "skirt_run"), "{run:?}");
+        for x in 3..=9 {
+            assert_eq!((at(&ed, DualNode { at: [x, 3], slab: 1 }).module, at(&ed, DualNode { at: [x, 2], slab: 1 }).module), ("jetty_back_run".into(), "jetty_under_run".into()));
+        }
     }
 
     /// Floor: the flooring picked laid on a block house's cells, its ground floor (the map's

@@ -1,0 +1,46 @@
+{
+  "id": "jetty_inner",
+  "layer": "volume",
+  "turns": true,
+  "pattern": [
+    {
+      "at": [0, 0, 0],
+      "occupancy": {
+        "low": "0111",
+        "high": "1111"
+      },
+      "tag": "jetty"
+    },
+    {
+      "at": [0, -1, 0],
+      "occupancy": {
+        "low": "0101",
+        "high": "1111"
+      },
+      "tag": "jetty"
+    },
+    {
+      "at": [-1, 0, 0],
+      "occupancy": {
+        "low": "0011",
+        "high": "1111"
+      },
+      "tag": "jetty"
+    },
+    {
+      "at": [-1, -1, 0],
+      "occupancy": {
+        "low": "0000",
+        "high": "0111"
+      },
+      "tag": "jetty"
+    },
+    {
+      "at": [-1, -1, 1],
+      "occupancy": {
+        "low": "0111",
+        "high": "0111"
+      }
+    }
+  ]
+}

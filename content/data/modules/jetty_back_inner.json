@@ -1,0 +1,15 @@
+{
+  "id": "jetty_back_inner",
+  "layer": "volume",
+  "mesh": "models/jetty_back_inner.glb",
+  "weight": 6,
+  "mirror": true,
+  "occupancy": {
+    "low": "0111",
+    "high": "1111"
+  },
+  "tags": {
+    "north": "jetty",
+    "west": "jetty"
+  }
+}

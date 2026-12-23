@@ -1,0 +1,15 @@
+{
+  "id": "jetty_back_corner",
+  "layer": "volume",
+  "mesh": "models/jetty_back_corner.glb",
+  "weight": 6,
+  "mirror": true,
+  "occupancy": {
+    "low": "0001",
+    "high": "1111"
+  },
+  "tags": {
+    "east": "jetty",
+    "south": "jetty"
+  }
+}

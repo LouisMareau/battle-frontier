@@ -46,7 +46,7 @@ fn the_recipe_map_builds_from_the_recipe() {
     let content = content();
     let kit = world::volume::kit(&content).unwrap();
     let rules = Rules::new(&kit, &content);
-    assert_eq!(rules.recipes.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["chimney"]);
+    assert_eq!(rules.recipes.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["chimney", "jetty", "jetty_corner", "jetty_inner", "setback", "setback_corner", "setback_inner"]);
     for seed in 0..16 {
         assert_eq!(chimneys(&laid(&content, &rules, seed)), [MIDDLE], "seed {seed}");
     }

@@ -712,7 +712,8 @@ mod tests {
     /// on the cube's walls only where its blocks are (so it meets any neighbour, whose piece
     /// carries the same blocks on), inside its blocks everywhere else but clear of the walls (a
     /// chimney rising from a roof), and no face on a wall (the block's inner faces merged, not a
-    /// box per block), within a triangle budget.
+    /// box per block), within a triangle budget. A piece with an `overhang` may stand that far
+    /// out of its blocks, walls included (a pent roof over a terrace, met by its own kind).
     #[test]
     fn the_kits_meshes_load_inside_their_blocks() {
         let root = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
@@ -725,13 +726,13 @@ mod tests {
             let bytes = std::fs::read(root.join("content/assets").join(&m.mesh)).unwrap();
             let model = crate::gltf_in::load_model(&bytes, &model_key(&m.id)).unwrap();
             let code = occupancy_code(m).unwrap();
-            // in a filled block: bit `slab * 4 + place`, places nw, ne, sw, se
-            let in_blocks = |p: Vec3| {
-                (0..8).filter(|b| code >> b & 1 == 1).any(|b| {
-                    let lo = Vec3::new(if b % 2 == 0 { -0.5 } else { 0.0 }, if b < 4 { -half } else { 0.0 }, if b % 4 < 2 { -0.5 } else { 0.0 });
-                    p.cmpge(lo - eps).all() && p.cmple(lo + size + eps).all()
-                })
-            };
+            // the filled blocks' low corners: bit `slab * 4 + place`, places nw, ne, sw, se
+            let filled: Vec<Vec3> = (0..8)
+                .filter(|b| code >> b & 1 == 1)
+                .map(|b| Vec3::new(if b % 2 == 0 { -0.5 } else { 0.0 }, if b < 4 { -half } else { 0.0 }, if b % 4 < 2 { -0.5 } else { 0.0 }))
+                .collect();
+            // in a filled block, or within the piece's overhang of one
+            let in_blocks = |p: Vec3| filled.iter().any(|&lo| p.distance(p.clamp(lo, lo + size)) <= m.overhang as f32 + eps);
             let on_wall = |p: Vec3| (p.abs() - size).abs().min_element() < eps;
             let mut tris = 0;
             for mesh in std::iter::once(&model.scene.plain).chain(model.scene.textured.values()) {

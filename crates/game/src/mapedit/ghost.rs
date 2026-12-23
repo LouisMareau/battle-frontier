@@ -275,17 +275,17 @@ impl MapEditor {
         Some(g)
     }
 
-    /// The Roof ghost: the next piece that fits the node under the pointer (`roof_target`,
-    /// `roof_next`), red when no other piece fits there.
+    /// The Roof ghost: the next piece Roof offers at the node under the pointer (`roof_target`,
+    /// `roof_next`, the click's own list), red when it offers no other piece there.
     fn roof_ghost(&self) -> Option<Ghost> {
         let node = self.roof_target()?;
         let kit = self.volume_kit()?;
         let cell = (node.at[0], node.at[1], node.slab);
         let mut g = Ghost { kind: GhostKind::Roof, cells: vec![cell], refused: vec![], reason: None, pieces: vec![], taken: vec![], amber: vec![], opening: None };
-        if let Some((id, turn, flip)) = roof_next(&kit, &self.map, node) {
+        if let Some((id, turn, flip)) = roof_next(&kit, &self.content, &self.map, node) {
             g.pieces.push((cell, id, turn, flip));
         }
-        if roof_fits(&kit, &self.map, node).len() <= 1 {
+        if roof_fits(&kit, &self.content, &self.map, node).len() <= 1 {
             g.refused.push((cell, Refusal::Says(NO_OTHER_PIECE)));
             g.reason = Some(NO_OTHER_PIECE);
         }
@@ -896,6 +896,65 @@ mod tests {
         assert_eq!(world::volume::code(&ed.map, node), code);
     }
 
+    /// Roof: the ghost goes round the click's own list (`roof_choices`). At a wall's foot on the
+    /// ground, whose blocks a jetty's rim fills too, it never shows a jetty piece; at a set-back
+    /// run it goes as the click does from the kerb laid there: the pent roof, the plain piece,
+    /// the kerb again.
+    #[test]
+    fn roof_next_offers_what_the_click_lays() {
+        let mut ed = editor(game_content());
+        let kit = world::volume::kit(&ed.content).unwrap();
+        // a wall two slabs high on the ground: its foot's node holds low 0000, high 0011
+        for x in 3..=6 {
+            for slab in 0..=1 {
+                ed.map.blocks.push(content::Block { at: [x, 5], slab, style: String::new() });
+            }
+        }
+        ed.map.blocks.sort_by_key(content::Block::key);
+        let foot = world::volume::DualNode { at: [5, 5], slab: -1 };
+        let code = world::volume::code(&ed.map, foot);
+        assert!(kit.variants().iter().any(|v| v.occupancy == code && v.module.starts_with("jetty_under_")), "a rim fills the foot's blocks");
+        // the plain piece alone, as before the rims came: the ghost red there, as the click has
+        // no other piece to put
+        let fits = roof_fits(&kit, &ed.content, &ed.map, foot);
+        assert_eq!(fits.len(), 1, "{fits:?}");
+        assert!(!fits[0].0.starts_with("jetty_"), "{fits:?}");
+        ed.map.modules.clear();
+        for _ in 0..=fits.len() {
+            let next = roof_next(&kit, &ed.content, &ed.map, foot).unwrap();
+            assert!(!next.0.starts_with("jetty_"), "{next:?}");
+            ed.map.modules = vec![content::ModulePut { layer: content::ModuleLayer::Volume, at: foot.at, slab: foot.slab, module: next.0, turn: next.1, flip: next.2, by_hand: true }];
+        }
+        // a storey of 8 by 4 cells and over it one of 8 by 4 a cell further north, laid as
+        // `roof_cycles_the_set_back_and_jetty_pieces` lays it: a set-back along the south front
+        ed.map.blocks.clear();
+        ed.map.modules.clear();
+        for (z0, z1, s0, s1) in [(3, 6, 0, 1), (2, 5, 2, 3)] {
+            for z in z0..=z1 {
+                for x in 2..=9 {
+                    for slab in s0..=s1 {
+                        ed.map.blocks.push(content::Block { at: [x, z], slab, style: String::new() });
+                    }
+                }
+            }
+        }
+        ed.map.blocks.sort_by_key(content::Block::key);
+        ed.map.wfc.insert(world::volume::window::LAYER.into(), content::Wfc { seed: 0, v: content::WFC_VERSION });
+        let every: Vec<(i32, i32, content::Level)> = ed.map.blocks.iter().map(|b| (b.at[0], b.at[1], b.slab)).collect();
+        world::volume::window::relay(&mut ed.map, &world::volume::window::Rules::new(&kit, &ed.content), &every).unwrap().unwrap_or_else(|u| panic!("{}", u.report));
+        let n = world::volume::DualNode { at: [5, 6], slab: 1 };
+        let i = ed.map.modules.iter().position(|p| p.layer == content::ModuleLayer::Volume && p.at == n.at && p.slab == n.slab).unwrap();
+        assert_eq!(ed.map.modules[i].module, "ledge_run");
+        let mut seen = vec![];
+        for _ in 0..3 {
+            let (module, turn, flip) = roof_next(&kit, &ed.content, &ed.map, n).unwrap();
+            seen.push(module.clone());
+            let p = &mut ed.map.modules[i];
+            (p.module, p.turn, p.flip) = (module, turn, flip);
+        }
+        assert_eq!(seen, ["skirt_run", "ground_run", "ledge_run"], "the click's order");
+    }
+
     /// Roof: with the game's kit, `roof_next` goes through every piece that fits a node's blocks
     /// and back to the first, one after the piece laid there; the ghost at the node under the
     /// pointer is that next piece, red with why where no other piece fits.
@@ -903,17 +962,19 @@ mod tests {
     fn roof_next_cycles_every_piece_of_a_nodes_blocks() {
         let mut ed = editor(game_content());
         let kit = world::volume::kit(&ed.content).unwrap();
-        let count = |code: u8| kit.variants().iter().filter(|v| v.occupancy == code).count();
+        // (a node holding the blocks alone: no recipe forces anything there, so a recipe's own
+        // pieces aren't offered)
+        let count = |code: u8| kit.variants().iter().enumerate().filter(|&(v, k)| k.occupancy == code && !kit.recipe_only(v as u32)).count();
         let many = (1..255u8).max_by_key(|&c| count(c)).unwrap();
         assert!(count(many) > 1, "some shape has more than one piece");
         let node = world::volume::DualNode { at: [5, 5], slab: 0 };
         holding(&mut ed, node, many);
-        let fits = roof_fits(&kit, &ed.map, node);
+        let fits = roof_fits(&kit, &ed.content, &ed.map, node);
         assert_eq!(fits.len(), count(many));
         let mut seen = vec![];
         ed.map.modules.clear();
         for _ in 0..=fits.len() {
-            let next = roof_next(&kit, &ed.map, node).unwrap();
+            let next = roof_next(&kit, &ed.content, &ed.map, node).unwrap();
             seen.push(next.clone());
             ed.map.modules = vec![content::ModulePut { layer: content::ModuleLayer::Volume, at: node.at, slab: node.slab, module: next.0, turn: next.1, flip: next.2, by_hand: true }];
         }

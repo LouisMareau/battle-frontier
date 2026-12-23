@@ -1,0 +1,29 @@
+{
+  "id": "setback_inner",
+  "layer": "volume",
+  "turns": true,
+  "pattern": [
+    {
+      "at": [0, 0, 0],
+      "occupancy": {
+        "low": "1111",
+        "high": "0111"
+      },
+      "tag": "setback"
+    },
+    {
+      "at": [0, 0, 1],
+      "occupancy": {
+        "low": "0111",
+        "high": "0111"
+      }
+    },
+    {
+      "at": [1, 1, 0],
+      "occupancy": {
+        "low": "1111",
+        "high": "1111"
+      }
+    }
+  ]
+}

@@ -304,7 +304,10 @@ fn bake_maps_renames_and_lays_again_only_the_maps_laying_the_id() {
         first.contains("maps/block_house.json: house_wall: 7 records (volume) named house_side")
             && first
                 .contains("maps/recipe_roofs.json: house_wall: 4 records (volume) named house_side")
-            && first.contains("2 maps put right"),
+            && first.contains(
+                "maps/setbacks_jetties.json: house_wall: 108 records (volume) named house_side"
+            )
+            && first.contains("3 maps put right"),
         "{first}"
     );
     assert_eq!(
@@ -327,7 +330,8 @@ fn bake_maps_renames_and_lays_again_only_the_maps_laying_the_id() {
     assert!(
         third.contains("maps/block_house.json: house_side: 7 records (volume) laid again\n")
             && third.contains("maps/recipe_roofs.json: house_side: 4 records (volume) laid again")
-            && third.contains("2 maps put right"),
+            && third.contains("maps/setbacks_jetties.json: house_side: 108 records (volume) laid again")
+            && third.contains("3 maps put right"),
         "{third}"
     );
     let c = content::disk::load(&root);

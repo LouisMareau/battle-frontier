@@ -13,6 +13,10 @@ use crate::socket::{class_key, occupancy_code, tag_problems, tags_mate, Dir, Sha
 /// A module's weight: 1 to this (the solver's `MAX_WEIGHT`; a world test ties the two).
 pub const MODULE_MAX_WEIGHT: u32 = 65_535;
 
+/// How far a volume module's mesh may stand out of its blocks, in cells: a pent roof over a
+/// terrace (`Module::overhang`; the mesh test in the world's `laid.rs` holds pieces to it).
+pub const MODULE_MAX_OVERHANG: f64 = 0.4;
+
 /// The layer a module is laid on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -163,6 +167,10 @@ fn is_zero(v: &u32) -> bool {
     *v == 0
 }
 
+fn no_overhang(v: &f64) -> bool {
+    *v == 0.0
+}
+
 /// Face names in the order of `FACES` (names that aren't faces last, by name).
 fn in_face_order<S: Serializer>(names: &[String], s: S) -> Result<S::Ok, S::Error> {
     let mut names: Vec<&String> = names.iter().collect();
@@ -228,6 +236,11 @@ pub struct Module {
     /// high blocks (volume layer; it fills its low slab and two side-by-side high blocks)
     #[serde(default, skip_serializing_if = "is_false")]
     pub stairs: bool,
+    /// how far its mesh stands out of its blocks into its node's empty ones, in cells (volume
+    /// layer, never a plain module; 0 for not at all, at most `MODULE_MAX_OVERHANG`): a pent
+    /// roof over a terrace. Where a run of it meets another kind of piece its end shows open
+    #[serde(default, skip_serializing_if = "no_overhang")]
+    pub overhang: f64,
     /// the blocks it fills (volume layer only)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub occupancy: Option<Occupancy>,
@@ -291,6 +304,7 @@ impl Default for Module {
             mirror: false,
             plain: false,
             stairs: false,
+            overhang: 0.0,
             occupancy: None,
             tags: Faces::default(),
             sockets: Faces::default(),
@@ -348,6 +362,15 @@ impl Module {
             });
             if !step {
                 out.push("stairs, but not a step: stairs fill their low slab and two side-by-side blocks of the high one (low 1111, high 0011 turned)".to_string());
+            }
+        }
+        if self.overhang != 0.0 {
+            if self.layer != ModuleLayer::Volume {
+                out.push(format!("overhang on the {layer} layer: only volume modules stand out of their blocks"));
+            } else if self.overhang.is_nan() || self.overhang < 0.0 || self.overhang > MODULE_MAX_OVERHANG {
+                out.push(format!("overhang {}: 0 to {MODULE_MAX_OVERHANG} of a cell out of its blocks (MAX_OVERHANG)", self.overhang));
+            } else if self.plain {
+                out.push("overhang on a plain module: the solver's fall-back stays inside its blocks".to_string());
             }
         }
         let detail = self.layer == ModuleLayer::Detail;
@@ -1589,6 +1612,24 @@ mod tests {
                 r#"modules/wall_outer_corner: no plain module fills its blocks (low 0001, high 0000) in every way it's laid: add one with "plain": true, for the solver to fall back on"#
             ]
         );
+    }
+
+    /// `overhang`: a volume piece may stand out of its blocks up to 0.4 of a cell, never a plain
+    /// one (the fall-back stays in its blocks) and never a piece of another layer; 0 is left out.
+    #[test]
+    fn an_overhang_is_checked() {
+        let known = |_: &str| true;
+        let skirt = Module { overhang: 0.4, ..corner() };
+        assert_eq!(skirt.problems(&known), Vec::<String>::new());
+        assert!(crate::to_text(&skirt).contains("\"overhang\": 0.4,"));
+        assert!(!crate::to_text(&corner()).contains("overhang"));
+        for (v, said) in [(0.5, "overhang 0.5: 0 to 0.4 of a cell out of its blocks (MAX_OVERHANG)"), (-0.1, "overhang -0.1: 0 to 0.4 of a cell out of its blocks (MAX_OVERHANG)")] {
+            assert_eq!(Module { overhang: v, ..corner() }.problems(&known), [said]);
+        }
+        let plain = Module { overhang: 0.2, plain: true, tags: Faces::default(), ..corner() };
+        assert_eq!(plain.problems(&known), ["overhang on a plain module: the solver's fall-back stays inside its blocks"]);
+        let rail = Module { layer: ModuleLayer::Stroke, occupancy: None, tags: Faces::default(), style: "fence".into(), overhang: 0.2, ..corner() };
+        assert!(rail.problems(&known).contains(&"overhang on the stroke layer: only volume modules stand out of their blocks".to_string()));
     }
 
     /// A module's mesh must be a file under its space's assets/; air and solid have none.

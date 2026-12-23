@@ -13,10 +13,15 @@ bevelled. Near a wall a piece's shape depends only on the four blocks on that wa
 meets whatever piece the neighbour lays. Pieces with a look of their own (by id, in `build`:
 house walls, windows, roofs, stairs, the chimney) add to that: insets and bands cut into the faces,
 never into a wall's outline, so every edge reaching a wall has the same bevel. Only the
-chimney rises into its empty eighths, away from the walls. Colours by family: plain stone
-(a lighter top), the sample walls' brick, the house's plaster and timber, the roof's tiles.
+chimney and the jetty's brackets stand in their empty eighths, away from the walls, and the
+set-back's pent roof (`skirt_*`) and kerb (`ledge_*`), out over its terrace as far as its
+record's `overhang` lets it, the same at every side wall so that it meets its own kind along a
+run, round an outer corner and into an inner one. Colours by family: plain
+stone (a lighter top), the sample walls' brick, the house's plaster and timber, the roof's
+tiles.
 """
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -46,6 +51,9 @@ FAMILIES = {
     "house": ("plaster", "plaster", "timber"),
     "roof": ("plaster", "roof", "roof"),
     "stairs": ("stone", "stone_top", "stone"),
+    "skirt": ("plaster", "stone_top", "timber"),
+    "ledge": ("plaster", "stone_top", "stone"),
+    "jetty": ("plaster", "plaster", "timber"),
 }
 BEVEL = 0.04
 
@@ -210,16 +218,185 @@ def chimney(bm, mats, half):
     bm.normal_update()
 
 
+# The set-back's pent roof (docs/research/build-mode.md C2 item 9): its node holds the whole low
+# slab and the high slab's south half, the upper storey's wall looking north over the terrace.
+# The pentice stands out over the terrace, as its record's `overhang` lets it (cut into the
+# wall instead, it read as a flat band from the game's camera): a soffit just over the
+# terrace, an eave board SKIRT_OUT from the wall, three tile courses rising back to the wall.
+SKIRT_OUT = 0.32
+SKIRT_PITCH = 0.84  # the tiles' rise over their run (about 40 degrees)
+SKIRT_LIP = 0.025  # the step at each tile course
+SKIRT_SOFFIT = 0.12  # the soffit's height over the terrace, in shares of half a level
+SKIRT_FASCIA = 0.2  # the eave board's height, the same way
+
+
+def skirt_profile(half):
+    """The wall's outline from its foot up: (z into the wall, out over the terrace below 0, y,
+    the material of the face up to the next point)."""
+    courses = 3
+    soffit, eave = SKIRT_SOFFIT * half, (SKIRT_SOFFIT + SKIRT_FASCIA) * half
+    out = [(0.0, 0.0, "plaster"), (0.0, soffit, "timber"), (-SKIRT_OUT, soffit, "timber"), (-SKIRT_OUT, eave, "roof")]
+    for k in range(1, courses + 1):
+        z = -SKIRT_OUT * (courses - k) / courses
+        y = eave + SKIRT_PITCH * SKIRT_OUT * k / courses + SKIRT_LIP * (k - 1)
+        out += [(z, y, "roof_ridge"), (z, y + SKIRT_LIP, "roof")] if k < courses else [(z, y, "plaster")]
+    assert out[-1][1] < half, "the slope's top under the node's top"
+    return out + [(0.0, half, None)]
+
+
+# The set-back's kerb (`ledge_*`): a stone plinth step at the upper wall's foot, standing
+# LEDGE_OUT over the terrace, and a timber sill plate painted on the wall over it.
+LEDGE_OUT = 0.1
+LEDGE_KERB = 0.28  # the kerb's height, in shares of half a level
+LEDGE_SILL = 0.1  # the sill plate's height, the same way
+
+
+def ledge_profile(half):
+    """As `skirt_profile`: the kerb's face, its top, the sill plate and the wall."""
+    kerb = LEDGE_KERB * half
+    return [(-LEDGE_OUT, 0.0, "stone"), (-LEDGE_OUT, kerb, "stone_top"), (0.0, kerb, "timber"),
+            (0.0, kerb + LEDGE_SILL * half, "plaster"), (0.0, half, None)]
+
+
+# The upper wall's foot on the terrace, by the high slab's blocks (the low slab is whole): from
+# one side wall of the cube to another, as (x, z) points at `d` out from the wall, so that the
+# wall's blocks are on the right going along it. A run looks north; an outer corner (the upper
+# storey's corner) looks north and west round its south-east block; an inner corner (the L's
+# notch) looks into its empty north-west block. Corners are mitred, at (-d, -d) both.
+SETBACK_PATHS = {
+    "0011": lambda d: [(-0.5, -d), (0.5, -d)],
+    "0001": lambda d: [(-d, 0.5), (-d, -d), (0.5, -d)],
+    "0111": lambda d: [(-0.5, -d), (-d, -d), (-d, -0.5)],
+}
+
+
+def sweep(bm, mats, profile, path):
+    """A profile swept along a path from a side wall to another, each face looking out of the
+    wall's blocks; open at the walls. Returns the edges along the path at each profile point,
+    as pairs of rounded game points."""
+    verts = {}
+    along = {}
+
+    def key(p):
+        return tuple(round(c, 5) for c in p)
+
+    def vert(p):
+        if key(p) not in verts:
+            verts[key(p)] = bm.verts.new(blender(p))
+        return verts[key(p)]
+
+    def at(i, z, y):
+        x, zz = path(-z)[i]
+        return (x, y, zz)
+
+    count = len(path(0.0))
+    for j, (z, y, _) in enumerate(profile):
+        along[j] = [frozenset((key(at(i, z, y)), key(at(i + 1, z, y)))) for i in range(count - 1)]
+    for (z0, y0, mat), (z1, y1, _) in zip(profile, profile[1:]):
+        for i in range(count - 1):
+            f = bm.faces.new([vert(at(i, z0, y0)), vert(at(i, z1, y1)), vert(at(i + 1, z1, y1)), vert(at(i + 1, z0, y0))])
+            f.material_index = mats[mat]
+    return along
+
+
+def setback(bm, mats, eighths, half, profile, sharp, edge):
+    """A set-back piece: the terrace (the low slab's top) and the profile swept along the upper
+    wall's foot in place of its flat faces, the profile's points `sharp` bevelled along the
+    path (in `edge`) as every edge reaching a wall is."""
+    high = next((h for h in SETBACK_PATHS if eighths == filled_eighths({"low": "1111", "high": h})), None)
+    assert high, "a set-back's blocks: low 1111, high 0011, 0001 or 0111"
+    shell(bm, eighths, half)
+    bmesh.ops.delete(bm, geom=[f for f in bm.faces if game(f.calc_center_median())[1] > EPS], context="FACES")
+    for f in bm.faces:
+        f.material_index = mats["stone_top"]
+    along = sweep(bm, mats, profile, SETBACK_PATHS[high])
+    bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=EPS)
+    bm.normal_update()
+    wanted = {e for j in sharp for e in along[j]}
+    edges = [e for e in bm.edges if frozenset(tuple(round(c, 5) for c in game(v.co)) for v in e.verts) in wanted]
+    for f in bevel(bm, edges, BEVEL, 2):
+        f.material_index = mats[edge]
+
+
+def bracket(bm, mats, at, look, half, front, back):
+    """A timber console under a soffit at y = 0, standing on the line from `at` (x, z) along
+    `look` (a unit (x, z)): its face looking back along the line at `front`, its underside a
+    quarter round rising to `back`; every vertex under the soffit more than 0.1 from the cube's
+    walls, its top open against the soffit."""
+    w = 0.08
+    deep, shallow = half * 0.6, half * 0.08
+    curve = [(front + (back - front) * math.sin(a), -shallow - (deep - shallow) * math.cos(a))
+             for a in (math.pi / 2 * k / 4 for k in range(5))]
+    outline = [(front, 0.0)] + curve + [(back, 0.0)]
+    (x, z), (dx, dz) = at, look
+
+    def point(t, y, s):
+        # t along the line, s across it (to the line's left looking along it: east for south)
+        return (x + dx * t + dz * s, y, z + dz * t - dx * s)
+
+    west = [bm.verts.new(blender(point(t, y, -w))) for t, y in outline]
+    east = [bm.verts.new(blender(point(t, y, w))) for t, y in outline]
+    faces = [bm.faces.new(west), bm.faces.new(east[::-1])]
+    for i in range(len(outline) - 1):
+        faces.append(bm.faces.new([east[i], east[i + 1], west[i + 1], west[i]]))
+    for f in faces:
+        f.material_index = mats["timber"]
+    bm.normal_update()
+
+
+# A block jetty, one cell deep: the upper storey's rim over air (`jetty_under_*`, high 0011,
+# 0001 or 0111 over nothing) and the lower storey's wall under its soffit (`jetty_back_*`, low
+# 0011, 0001 or 0111 under a whole high slab). Their brackets, as (at, look, front, back): the
+# rim's hang deepest just behind its face, half a cell apart so their row goes on from node to
+# node, one on the diagonal round an outer corner; the back's stand against the lower wall,
+# deepest there, one on the diagonal out of an inner corner (two would meet there).
+DIAGONAL = math.sqrt(0.5)
+JETTY_BRACKETS = {
+    "jetty_under_run": [((-0.25, 0.0), (0.0, 1.0), 0.06, 0.36), ((0.25, 0.0), (0.0, 1.0), 0.06, 0.36)],
+    "jetty_under_corner": [((0.0, 0.0), (DIAGONAL, DIAGONAL), 0.14, 0.42)],
+    "jetty_under_inner": [((-0.25, 0.0), (0.0, 1.0), 0.06, 0.36), ((0.0, -0.25), (1.0, 0.0), 0.06, 0.36)],
+    "jetty_back_run": [((-0.25, 0.0), (0.0, -1.0), 0.0, 0.3), ((0.25, 0.0), (0.0, -1.0), 0.0, 0.3)],
+    "jetty_back_corner": [((0.25, 0.0), (0.0, -1.0), 0.0, 0.3), ((0.0, 0.25), (-1.0, 0.0), 0.0, 0.3)],
+    "jetty_back_inner": [((0.0, 0.0), (-DIAGONAL, -DIAGONAL), 0.0, 0.3)],
+}
+
+
+def jetty(bm, mats, mid, half):
+    """A block jetty's piece: its soffit on the middle plane in timber, a bressumer along the
+    rim's face at its foot, and the piece's brackets under the soffit."""
+    for f in bm.faces:
+        if on_plane(f, 1, 0.0, -1):
+            f.material_index = mats["timber"]
+    if mid.startswith("jetty_under_"):
+        for axis, sign in [(2, -1), (2, 1), (0, -1), (0, 1)]:
+            band(bm, mats, axis, 0.0, sign, ((-0.5, 0.5), (0.0, half * 0.32)) if axis == 2 else
+                 ((0.0, half * 0.32), (-0.5, 0.5)), "timber")
+    for at, look, front, back in JETTY_BRACKETS[mid]:
+        bracket(bm, mats, at, look, half, front, back)
+
+
 def build(module, half):
     """The module's mesh as a new bmesh, and the materials its faces index."""
     mid = module["id"]
     family = ("house" if mid.startswith("house_") else "roof" if mid.startswith("roof_") else
-              "stairs" if mid == "stairs" else "plain" if module.get("plain") else "brick")
+              "stairs" if mid == "stairs" else "skirt" if mid.startswith("skirt_") else
+              "ledge" if mid.startswith("ledge_") else "jetty" if mid.startswith("jetty_") else
+              "plain" if module.get("plain") else "brick")
     side, top, edge = FAMILIES[family]
     names = sorted({side, top, edge} | ({"timber", "glass"} if family in ("house", "stairs") else set()) |
-                   ({"roof_ridge", "brick"} if family == "roof" else set()))
+                   ({"roof_ridge", "brick"} if family == "roof" else set()) |
+                   ({"roof", "roof_ridge"} if family == "skirt" else set()) |
+                   ({"timber"} if family == "ledge" else set()))
     mats = {n: i for i, n in enumerate(names)}
     bm = bmesh.new()
+    if family == "skirt":
+        # the eave board's two long edges
+        setback(bm, mats, filled_eighths(module["occupancy"]), half, skirt_profile(half), (2, 3), "timber")
+        return bm, names
+    if family == "ledge":
+        # the kerb's top edge
+        setback(bm, mats, filled_eighths(module["occupancy"]), half, ledge_profile(half), (1,), "stone")
+        return bm, names
     shell(bm, filled_eighths(module["occupancy"]), half)
     # one bevel for every piece: an edge running into a wall meets the neighbour's same edge
     bevelled = set(bevel(bm, [e for e in bm.edges if convex(e)], BEVEL, 2))
@@ -241,6 +418,8 @@ def build(module, half):
         band(bm, mats, 1, 0.0, 1, ((-0.5, 0.5), (-0.06, 0.06)), "roof_ridge")
     if mid == "roof_chimney":
         chimney(bm, mats, half)
+    if family == "jetty":
+        jetty(bm, mats, mid, half)
     if mid == "stairs":
         # the treads' shadows: grooves across the riser (filled south, looking north at z = 0)
         for k in range(1, 3):

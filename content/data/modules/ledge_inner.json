@@ -1,0 +1,17 @@
+{
+  "id": "ledge_inner",
+  "layer": "volume",
+  "mesh": "models/ledge_inner.glb",
+  "weight": 6,
+  "mirror": true,
+  "overhang": 0.15,
+  "occupancy": {
+    "low": "1111",
+    "high": "0111"
+  },
+  "tags": {
+    "north": "ledge",
+    "east": "setback",
+    "west": "ledge"
+  }
+}

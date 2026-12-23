@@ -1,0 +1,15 @@
+{
+  "id": "jetty_back_run",
+  "layer": "volume",
+  "mesh": "models/jetty_back_run.glb",
+  "weight": 6,
+  "mirror": true,
+  "occupancy": {
+    "low": "0011",
+    "high": "1111"
+  },
+  "tags": {
+    "east": "jetty",
+    "west": "jetty"
+  }
+}

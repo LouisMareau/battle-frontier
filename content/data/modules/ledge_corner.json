@@ -1,0 +1,17 @@
+{
+  "id": "ledge_corner",
+  "layer": "volume",
+  "mesh": "models/ledge_corner.glb",
+  "weight": 6,
+  "mirror": true,
+  "overhang": 0.15,
+  "occupancy": {
+    "low": "1111",
+    "high": "0001"
+  },
+  "tags": {
+    "north": "setback",
+    "east": "ledge",
+    "south": "ledge"
+  }
+}

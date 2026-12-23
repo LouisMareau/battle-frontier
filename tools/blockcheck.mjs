@@ -10,7 +10,8 @@
 // saying why, and makes no undo step; undo puts the block back and the saved file is the house's
 // byte for byte; undo again takes back the step (a click) and then the whole second course (a
 // drag), redo brings both again. The saved house opened again shows the same blocks and pieces
-// and saves the same bytes. With --webgl, the page without WebGPU (WebGL 2).
+// and saves the same bytes. The committed set-backs and jetties map opens with every piece it
+// lays shown and drawn. With --webgl, the page without WebGPU (WebGL 2).
 // Screenshots to screenshots/blocks-*.png (blocks-webgl-*.png). Exits 1 when something fails.
 //     node tools/blockcheck.mjs [--webgl]
 import { spawnSync } from 'node:child_process';
@@ -257,6 +258,24 @@ try {
   await cmd('view:6,6,16,25,40');
   await sleep(1500);
   await shot('3-reopened');
+
+  // 7. the sample map of storeys whose footprint changes, as committed: a tower narrowing over
+  // three storeys (set-back rings), a jetty along a front, round a corner and in an L's notch,
+  // every piece the file lays shown and drawn
+  const sample = JSON.parse(readFileSync(join(root, 'content', 'data', 'maps', 'setbacks_jetties.json'), 'utf8'));
+  const named = (re) => pieces(sample).filter((p) => re.test(p.module)).length;
+  check('the set-backs and jetties map: set-back rings round the tower', named(/^(ledge|skirt)_corner$/) === 8 && named(/^(ledge|skirt)_run$/) === 24, `${named(/^(ledge|skirt)_/)} set-back pieces`);
+  check('  a jetty along a front, round a corner, into a notch', named(/^jetty_back_corner$/) === 1 && named(/^jetty_under_corner$/) === 1 && named(/^jetty_back_inner$/) === 1 && named(/^jetty_under_inner$/) === 1 && named(/^jetty_/) === 46, `${named(/^jetty_/)} jetty pieces`);
+  await browser.goto(url);
+  await browser.waitFor('document.body.dataset.state === "menu"', { timeout: webgl ? 240000 : 90000, what: 'the menu' });
+  await cmd('map:setbacks_jetties');
+  await browser.waitFor('document.body.dataset.state === "maps" && document.body.dataset.map === "setbacks_jetties"', { timeout: 60000, what: 'the set-backs and jetties map' });
+  await sleep(1500);
+  check('  every piece of the file shown', Number(await data('volume')) === pieces(sample).length, `${await data('volume')} of ${pieces(sample).length}`);
+  check('  and drawn', Number(await data('moduleverts')) > 0, await data('moduleverts'));
+  await cmd('view:12,12,30,25,50');
+  await sleep(1500);
+  await shot('4-setbacks-jetties');
   if (browser.errors.length) {
     failed++;
     console.log('PAGE ERRORS:\n' + browser.errors.join('\n'));

@@ -1,0 +1,30 @@
+{
+  "id": "jetty",
+  "layer": "volume",
+  "turns": true,
+  "pattern": [
+    {
+      "at": [0, 0, 0],
+      "occupancy": {
+        "low": "0011",
+        "high": "1111"
+      },
+      "tag": "jetty"
+    },
+    {
+      "at": [0, -1, 0],
+      "occupancy": {
+        "low": "0000",
+        "high": "0011"
+      },
+      "tag": "jetty"
+    },
+    {
+      "at": [0, -1, 1],
+      "occupancy": {
+        "low": "0011",
+        "high": "0011"
+      }
+    }
+  ]
+}

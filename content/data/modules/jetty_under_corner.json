@@ -1,0 +1,15 @@
+{
+  "id": "jetty_under_corner",
+  "layer": "volume",
+  "mesh": "models/jetty_under_corner.glb",
+  "weight": 6,
+  "mirror": true,
+  "occupancy": {
+    "low": "0000",
+    "high": "0001"
+  },
+  "tags": {
+    "east": "jetty",
+    "south": "jetty"
+  }
+}
